@@ -1950,10 +1950,13 @@ cargo run --release -p firmware-pack --locked -- pack \
 ```
 
 Audit and dry-run the package as described above. Hold **Left + Right** to
-record (`MIN/PEAK 1s - L+R STOP`); hold them again to stop. Normal charging
-controls are unchanged. To export, disconnect the output, set the slider to
-**OFF/PASS**, then hold **Left + Right** (not Back) while connecting to a PC
-USB port at 5 V. The logger mounts as a read-only FAT12 drive:
+record (`MIN/PEAK 1s - L+R STOP`); hold them again to stop. A restart preserves
+saved readings but ends the recording. After a mode change that restarts the
+meter, start a new session with **Left + Right**.
+
+To export, disconnect the output, set the slider to **OFF/PASS**, then hold
+**Left + Right** (not Back) while connecting to a PC USB port at 5 V. The
+logger mounts as a read-only FAT12 drive:
 
 - `VIssss02.CSV`: `session,elapsed_ms,avg_voltage_mV,avg_current_mA,min_voltage_mV,peak_current_mA`.
   One-second windows are kept on a change of at least 100 mV or 100 mA in any
@@ -1965,8 +1968,11 @@ USB port at 5 V. The logger mounts as a read-only FAT12 drive:
   are omitted.
 - `STATUS.TXT` shows storage use; `STORAGE.BIN` is the raw journal area.
 
-When full (or after 32 sessions), copy the files off first. To clear the logs,
-use the same disconnected-output, OFF/PASS, PC 5 V setup, but hold
+If the PD log runs out of room, `PD FULL - VI RECORDING` means the PD file
+will end early but voltage/current recording continues. A new session can also
+record voltage/current alone if only that stream has space. When voltage/current
+storage is full (or after 32 sessions), copy the files off first. To clear the
+logs, use the same disconnected-output, OFF/PASS, PC 5 V setup, but hold
 **Left + Right + Back** at boot. At the erase prompt, release all buttons,
 then hold **OK** alone for two seconds. Back or any other button cancels.
 Only recognized charging log sectors are erased; unknown data is kept and can

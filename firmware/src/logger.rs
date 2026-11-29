@@ -25,6 +25,7 @@ const MAX_EVENT_ID: u32 = 0x00ff_ffff;
 const DROP_TAG: u32 = 8;
 const STOP_KIND: u32 = 9;
 const FULL: &str = "LOGGER FULL - EXPORT";
+const PD_FULL: &str = "PD FULL - VI RECORDING";
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
 static RECORDING: AtomicBool = AtomicBool::new(false);
 static DROPPED: AtomicU32 = AtomicU32::new(0);
@@ -91,6 +92,7 @@ pub struct Writer {
     last_summary: Option<selective_log::Summary>,
     active: bool,
     stopping: bool,
+    pd_full: bool,
     pd_base: usize,
     pd_index: usize,
     event_id: u32,
@@ -110,6 +112,7 @@ impl Writer {
             last_summary: None,
             active: false,
             stopping: false,
+            pd_full: false,
             pd_base: 0,
             pd_index: 0,
             event_id: 0,
@@ -137,16 +140,13 @@ impl Writer {
             return;
         }
         let vi = tail(false);
-        let pd = tail(true);
-        let needed = usize::from(vi.is_none()) + usize::from(pd.is_none());
-        let free = (START..END)
-            .step_by(flash::SECTOR)
-            .filter(|&b| available(b))
-            .count();
-        if free < needed {
+        // Give VI first claim on a free sector if it has no reusable tail.
+        let mut free = free_sectors();
+        if vi.is_none() && free.next().is_none() {
             self.message = FULL;
             return;
         }
+        let pd = tail(true);
         let latest = (START..END)
             .step_by(flash::SECTOR)
             .map(|b| format::latest_session(bytes(b)))
@@ -157,9 +157,10 @@ impl Writer {
             return;
         }
         let session = latest + 1;
-        while EVENTS.try_receive().is_ok() {}
+        EVENTS.clear();
         DROPPED.store(0, Ordering::Relaxed);
         self.stopping = false;
+        self.pd_full = pd.is_none() && free.next().is_none();
         (self.pd_base, self.pd_index) = pd.unwrap_or((0, 0));
         self.pd_pending = pd.is_some();
         self.event_id = 0;
@@ -173,8 +174,12 @@ impl Writer {
             self.last_summary = None;
         }
         self.active = true;
-        self.message = "MIN/PEAK 1s - L+R STOP";
-        RECORDING.store(true, Ordering::Relaxed);
+        self.message = if self.pd_full {
+            PD_FULL
+        } else {
+            "MIN/PEAK 1s - L+R STOP"
+        };
+        RECORDING.store(!self.pd_full, Ordering::Relaxed);
     }
     pub async fn sample(&mut self, now: u64, reading: Option<(u32, i32)>) {
         if !self.active {
@@ -204,19 +209,8 @@ impl Writer {
                 continue;
             }
             let bus = I2C3.lock().await;
-            // Reserve the whole packet before committing its first fragment.
-            let remaining = if self.pd_base == 0 {
-                0
-            } else {
-                format::SAMPLES - self.pd_index - usize::from(self.pd_pending)
-            };
-            if !format::packet_fits(
-                remaining,
-                event.count,
-                remaining < event.count && (START..END).step_by(flash::SECTOR).any(available),
-            ) {
-                self.fail(FULL);
-                return;
+            if !self.reserve_pd(event.count) {
+                break;
             }
             for i in 0..event.count {
                 let tag = (self.event_id << 8) | (event.kind + i as u32);
@@ -237,7 +231,10 @@ impl Writer {
             self.fail("LOGGER TIME LIMIT");
             return;
         }
-        if dropped != 0 && !self.append(true, format::record(elapsed, DROP_TAG, dropped as i32)) {
+        if dropped != 0
+            && self.reserve_pd(1)
+            && !self.append(true, format::record(elapsed, DROP_TAG, dropped as i32))
+        {
             return;
         }
         if self.stopping {
@@ -251,7 +248,11 @@ impl Writer {
             }
             self.active = false;
             self.stopping = false;
-            self.message = "LOGGER STOPPED - L+R START";
+            self.message = if self.pd_full {
+                "VI STOPPED - PD FULL"
+            } else {
+                "LOGGER STOPPED - L+R START"
+            };
             return;
         }
         {
@@ -269,6 +270,32 @@ impl Writer {
                 self.save_summary(summary);
             }
         }
+    }
+    fn reserve_pd(&mut self, words: usize) -> bool {
+        if self.pd_full {
+            return false;
+        }
+        let remaining = if self.pd_base == 0 {
+            0
+        } else {
+            format::SAMPLES - self.pd_index - usize::from(self.pd_pending)
+        };
+        // Reserve a whole packet before its first fragment, without taking the
+        // last free sector from VI if it has no writable tail.
+        let vi_needs_sector = self.base == 0 || self.index == format::SAMPLES;
+        if format::packet_fits(
+            remaining,
+            words,
+            remaining < words && free_sectors().nth(usize::from(vi_needs_sector)).is_some(),
+        ) {
+            return true;
+        }
+        RECORDING.store(false, Ordering::Relaxed);
+        EVENTS.clear();
+        DROPPED.store(0, Ordering::Relaxed);
+        self.pd_full = true;
+        self.message = PD_FULL;
+        false
     }
     fn save_summary(&mut self, s: selective_log::Summary) -> bool {
         if s.keep(self.last_summary) {
@@ -310,7 +337,7 @@ impl Writer {
             }
         }
         if base == 0 || index == format::SAMPLES {
-            let Some(free) = (START..END).step_by(flash::SECTOR).find(|&b| available(b)) else {
+            let Some(free) = free_sectors().next() else {
                 self.fail(FULL);
                 return false;
             };
@@ -342,8 +369,10 @@ impl Writer {
         self.message = message;
     }
 }
-fn available(base: usize) -> bool {
-    format::sector_free(sectors(), (base - START) / flash::SECTOR)
+fn free_sectors() -> impl Iterator<Item = usize> {
+    (START..END)
+        .step_by(flash::SECTOR)
+        .filter(|&base| format::sector_free(sectors(), (base - START) / flash::SECTOR))
 }
 /// The latest sector of each stream is the only append candidate. A torn tail
 /// seals that sector; a later header starts a fresh segment without overwriting it.
@@ -364,11 +393,6 @@ fn tail(event: bool) -> Option<(usize, usize)> {
     format::reusable_tail(bytes(base), event).map(|index| (base, index))
 }
 fn ready_message() -> &'static str {
-    let needed = usize::from(tail(false).is_none()) + usize::from(tail(true).is_none());
-    let free = (START..END)
-        .step_by(flash::SECTOR)
-        .filter(|&b| available(b))
-        .count();
     if (START..END)
         .step_by(flash::SECTOR)
         .map(|b| format::latest_session(bytes(b)))
@@ -377,7 +401,7 @@ fn ready_message() -> &'static str {
         >= format::MAX_SESSIONS
     {
         "LOGGER SESSION LIMIT"
-    } else if free >= needed {
+    } else if tail(false).is_some() || free_sectors().next().is_some() {
         "READY - HOLD L+R"
     } else {
         FULL
