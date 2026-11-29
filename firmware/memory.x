@@ -53,8 +53,8 @@ SECTIONS
     __supper = .;
     *(.text.*_5usbpd* .text.*_12usbpd_traits* .text.*_11pd_protocol* .text.*_10fusb302_pd* .text.*_8firmware7pd_task* .text.*_8microfft* .text.*_11qc_protocol* .text.*_21single_wire_protocols*);
     *(.rodata.*_5usbpd* .rodata.*_12usbpd_traits* .rodata.*_11pd_protocol* .rodata.*_10fusb302_pd* .rodata.*_8firmware7pd_task* .rodata.*_8microfft* .rodata.*_11qc_protocol* .rodata.*_21single_wire_protocols*);
-    /* Logger RX helpers are called only by the verified upper PD task. */
-    *(.text.*_8firmware6logger9pd_packet* .text.*_8firmware6logger10pd_stopped* .text.*_8firmware6logger7enqueue*);
+    /* These logger RX entry points are called only by the verified upper PD task. */
+    *(.text.*_8firmware6logger9pd_packet* .text.*_8firmware6logger10pd_stopped*);
     . = ALIGN(4);
     __eupper = .;
     /* Logger builds reserve the erase sectors starting at LOGGER_UPPER_END. */

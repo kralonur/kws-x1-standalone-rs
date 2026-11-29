@@ -118,6 +118,15 @@ impl Store {
         self.status
     }
 
+    /// Save the recording switch without committing settings still being edited.
+    #[cfg(feature = "logger")]
+    pub fn save_log_enabled(&mut self, enabled: bool) {
+        self.save(Settings {
+            log_enabled: enabled,
+            ..self.saved
+        });
+    }
+
     /// Append `settings` unless they are what was last attempted: the
     /// settings word, the calibration records and the FCP, AFC and timer
     /// records, each only if it changed. One attempt per change: a failed

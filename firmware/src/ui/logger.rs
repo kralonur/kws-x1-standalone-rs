@@ -1,23 +1,125 @@
 #![cfg(feature = "logger")]
 
 use super::*;
+use firmware_core::buttons::LogFocus;
 
-pub fn draw_logger_status<D: DrawTarget<Color = Rgb565>>(target: &mut D, message: &str) {
-    // Bottom 16 pixels, matching the logger's status strip.
-    const HEIGHT: u32 = 16;
-    const TOP: i32 = firmware_core::panel::HEIGHT as i32 - HEIGHT as i32;
-    Rectangle::new(Point::new(0, TOP), Size::new(WIDTH, HEIGHT))
-        .into_styled(PrimitiveStyle::with_fill(BLACK))
-        .draw(target)
-        .ok();
+pub fn draw_recording_badge<D: DrawTarget<Color = Rgb565>>(target: &mut D, badge: &str) {
+    // Clear of the Overview tab strip on the left and group dots on the right.
+    const BADGE_RIGHT: i32 = RIGHT - 3 * GROUP_DOT_PITCH;
+    text(
+        target,
+        &BOLD,
+        badge,
+        Point::new(BADGE_RIGHT, TITLE_BASELINE),
+        HorizontalAlignment::Right,
+        ORANGE,
+    );
+}
+
+#[inline(never)]
+pub fn draw_menu<D: DrawTarget<Color = Rgb565>>(
+    target: &mut D,
+    header: &Header<'_>,
+    focus: LogFocus,
+    recording: bool,
+    message: &str,
+    save: crate::settings_store::Status,
+    hold: u8,
+) {
+    draw_header(target, header);
+    if focus == LogFocus::Confirm {
+        let baseline = SETTINGS_BASELINE + SETTINGS_PITCH;
+        sweep(
+            target,
+            Rectangle::new(
+                Point::new(4, baseline - 13),
+                Size::new(232, SETTINGS_ROW_HEIGHT),
+            ),
+            hold,
+        );
+        text(
+            target,
+            &ROW,
+            "ERASE ALL CHARGING LOGS?",
+            Point::new(LEFT, baseline),
+            HorizontalAlignment::Left,
+            ORANGE,
+        );
+        text(
+            target,
+            &PLAIN,
+            "Export first. Use OFF/PASS at 5 V.",
+            Point::new(LEFT, baseline + SETTINGS_PITCH),
+            HorizontalAlignment::Left,
+            WHITE,
+        );
+        hint(target, header, "Hold OK 2s to erase  BACK cancel");
+        return;
+    }
+    text(
+        target,
+        &BOLD,
+        "CHARGING LOGS",
+        Point::new(LEFT, SETTINGS_BASELINE),
+        HorizontalAlignment::Left,
+        WHITE,
+    );
+    for (i, (row, label)) in [
+        (
+            LogFocus::Recording,
+            if recording {
+                "STOP RECORDING"
+            } else {
+                "START RECORDING"
+            },
+        ),
+        (LogFocus::Clear, "CLEAR LOGS"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let baseline = SETTINGS_BASELINE + (i as i32 + 1) * SETTINGS_PITCH;
+        if row == focus {
+            rounded_outline(
+                target,
+                Rectangle::new(
+                    Point::new(4, baseline - 13),
+                    Size::new(232, SETTINGS_ROW_HEIGHT),
+                ),
+                CORNER,
+                YELLOW,
+            );
+        }
+        text(
+            target,
+            &ROW,
+            label,
+            Point::new(LEFT + 14, baseline),
+            HorizontalAlignment::Left,
+            if row == focus { WHITE } else { MUTED },
+        );
+    }
     text(
         target,
         &PLAIN,
         message,
-        Point::new(LEFT, TOP + 13),
+        Point::new(LEFT, SETTINGS_BASELINE + 3 * SETTINGS_PITCH),
         HorizontalAlignment::Left,
         CYAN,
     );
+    text(
+        target,
+        &PLAIN,
+        if save == crate::settings_store::Status::Saved {
+            "Hold LEFT + RIGHT to start/stop"
+        } else {
+            "SETTINGS NOT SAVED"
+        },
+        Point::new(LEFT, STATUS_BASELINE),
+        HorizontalAlignment::Left,
+        MUTED,
+    );
+    hint(target, header, "< > choose  OK select  BACK exit");
 }
 
 pub fn draw_boot_notice<D: DrawTarget<Color = Rgb565>>(target: &mut D, title: &str, detail: &str) {

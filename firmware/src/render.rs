@@ -59,7 +59,7 @@ impl DrawTarget for Canvas<'_> {
 }
 
 /// `digits` decimal digits of `value` (the low ones) at `row[at..]`.
-fn decimal(row: &mut [u8; 24], at: usize, digits: usize, value: u32) {
+pub(crate) fn decimal(row: &mut [u8; 24], at: usize, digits: usize, value: u32) {
     let mut value = value;
     for cell in row[at..at + digits].iter_mut().rev() {
         *cell = b'0' + (value % 10) as u8;

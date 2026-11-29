@@ -59,10 +59,15 @@ pub async fn read_meter(reg: u8) -> Option<u16> {
         return None;
     }
     let mut guard = I2C3.lock().await;
+    read_meter_locked(&mut guard, reg).await
+}
+
+/// Read with I2C3 already locked, so a guarded flash operation can follow.
+pub async fn read_meter_locked(bus: &mut Option<embassy_hc32::i2c::I2c3>, reg: u8) -> Option<u16> {
     if bus_failed() {
         return None;
     }
-    let bus = guard.as_mut()?;
+    let bus = bus.as_mut()?;
     match bus.read_register(ina226::ADDRESS, reg).await {
         Ok(value) => {
             ASYNC_READS.fetch_add(1, Ordering::Relaxed);

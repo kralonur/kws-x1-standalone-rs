@@ -1,0 +1,66 @@
+#![cfg(feature = "logger")]
+
+use firmware_core::buttons::{
+    BACK, DEFAULT_THRESHOLD, LEFT, LOG_CHORD, LogFocus, Navigation, OK, POLL_MS, Page, RIGHT,
+    SettingsFocus,
+};
+use firmware_core::settings::{Item, Settings};
+
+#[test]
+fn recording_and_erase_are_separate_and_erase_requires_a_fresh_hold() {
+    let mut nav = Navigation::new(
+        Page::Settings(SettingsFocus::Row(Item::ChargingLogs)),
+        Settings::default(),
+    );
+    let mut sample = |mask, n| {
+        let mut input = nav.update(mask).0;
+        for _ in 1..n {
+            input = nav.update(mask).0;
+        }
+        input
+    };
+    let tap = u32::from(DEFAULT_THRESHOLD);
+    let second = 1000 / POLL_MS;
+
+    sample(OK, tap);
+    assert_eq!(
+        sample(0, tap).page,
+        Page::Settings(SettingsFocus::Logs(LogFocus::Recording))
+    );
+    sample(OK, tap);
+    let started = sample(0, tap);
+    assert!(started.settings.log_enabled);
+    assert_eq!(started.logs_clear, 0);
+
+    // The shortcut fires once and consumes the arrows so the selection stays put.
+    sample(LOG_CHORD, second);
+    sample(LEFT, tap);
+    let stopped = sample(0, tap);
+    assert!(!stopped.settings.log_enabled);
+    assert_eq!(stopped.logs_clear, 0);
+    assert_eq!(stopped.page, started.page);
+
+    sample(RIGHT, tap);
+    sample(0, tap);
+    sample(OK, 3 * second);
+    assert_eq!(
+        sample(0, tap).page,
+        Page::Settings(SettingsFocus::Logs(LogFocus::Confirm))
+    );
+    assert_eq!(sample(OK, second).logs_clear, 0);
+    assert_eq!(sample(BACK | OK, tap).logs_clear, 0);
+    sample(0, tap);
+
+    sample(OK, tap);
+    sample(0, tap);
+    assert_eq!(sample(OK, second).logs_clear, 0);
+    assert_eq!(sample(0, tap).logs_clear, 0);
+    assert_eq!(sample(OK, second).logs_clear, 0);
+    let cleared = sample(OK, 2 * second);
+    assert!(!cleared.settings.log_enabled);
+    assert_eq!(cleared.logs_clear, 1);
+    assert_eq!(
+        sample(0, tap).page,
+        Page::Settings(SettingsFocus::Logs(LogFocus::Clear))
+    );
+}

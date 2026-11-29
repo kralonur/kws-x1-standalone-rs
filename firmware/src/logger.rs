@@ -1,21 +1,20 @@
 //! The meter task owns the journal; the passive sniffer only queues receive events.
-use crate::{I2C3, Orientation, flash, framebuffer, ina226, panel, read_meter, render, ui};
+use crate::{
+    I2C3, Orientation, bus::read_meter_locked, flash, framebuffer, ina226, panel, read_meter,
+    render, ui,
+};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use embassy_hc32::gpio::InputPin;
-use embassy_time::{Duration, Instant, Timer};
+use embassy_hc32::gpio::{self, Port};
+use embassy_time::Timer;
+use firmware_core::charging_log as format;
 use firmware_core::selective_log;
-use firmware_core::{buttons, charging_log as format};
 use render::{Canvas, Frame};
 // Six reserved erase sectors starting at the logger build's upper end.
 const START: usize = firmware_image::LOGGER_UPPER_END as usize;
 const END: usize = START + format::SECTORS * flash::SECTOR;
 const _: () = assert!(flash::SECTOR == format::SECTOR);
-/// Physical L+R; a third button disqualifies the chord.
-pub const CHORD: u8 = buttons::LEFT | buttons::RIGHT;
-/// Boot-only clear request; it still requires explicit on-screen confirmation.
-pub const CLEAR_CHORD: u8 = CHORD | buttons::BACK;
-/// The reference hold time, in input polls, before toggling once per press.
-pub const HOLD_POLLS: u8 = (500 / buttons::POLL_MS) as u8;
+// Plausible PC VBUS window in millivolts, matching the export guard.
+const PC_VBUS_MV: core::ops::RangeInclusive<u32> = 4400..=5500;
 // Queue capacity and per-meter-pass drain bound for asynchronous PD RX.
 const QUEUE_CAPACITY: usize = 32;
 const DRAIN_LIMIT: usize = 4;
@@ -26,7 +25,18 @@ const DROP_TAG: u32 = 8;
 const STOP_KIND: u32 = 9;
 const FULL: &str = "LOGGER FULL - EXPORT";
 const PD_FULL: &str = "PD FULL - VI RECORDING";
-use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
+use embassy_sync::{
+    blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel, signal::Signal,
+};
+/// PD asks the meter to finish its journal before attempting a planned reset.
+pub static FLUSH_FOR_RESTART: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+pub static RESTART_READY: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+#[inline(never)]
+pub async fn prepare_restart() {
+    FLUSH_FOR_RESTART.signal(());
+    RESTART_READY.wait().await;
+}
 static RECORDING: AtomicBool = AtomicBool::new(false);
 static DROPPED: AtomicU32 = AtomicU32::new(0);
 struct Event {
@@ -81,11 +91,6 @@ fn enqueue(event: Event) {
         DROPPED.fetch_add(1, Ordering::Relaxed);
     }
 }
-static TOGGLE: AtomicBool = AtomicBool::new(false);
-
-pub fn toggle() {
-    TOGGLE.store(true, Ordering::Relaxed);
-}
 
 pub struct Writer {
     window: selective_log::Window,
@@ -129,16 +134,11 @@ impl Writer {
     pub fn message(&self) -> &'static str {
         self.message
     }
-    pub fn handle_request(&mut self, now: u64) {
-        if !TOGGLE.swap(false, Ordering::Relaxed) {
-            return;
-        }
-        if self.active {
-            RECORDING.store(false, Ordering::Relaxed);
-            self.stopping = true;
-            self.message = "LOGGER STOPPING";
-            return;
-        }
+    pub fn badge(&self) -> Option<&'static str> {
+        self.active
+            .then_some(if self.pd_full { "REC V/I" } else { "REC" })
+    }
+    pub fn start(&mut self, now: u64) {
         let vi = tail(false);
         // Give VI first claim on a free sector if it has no reusable tail.
         let mut free = free_sectors();
@@ -147,11 +147,7 @@ impl Writer {
             return;
         }
         let pd = tail(true);
-        let latest = (START..END)
-            .step_by(flash::SECTOR)
-            .map(|b| format::latest_session(bytes(b)))
-            .max()
-            .unwrap_or(0);
+        let latest = latest_session();
         if latest >= format::MAX_SESSIONS {
             self.message = "LOGGER SESSION LIMIT";
             return;
@@ -173,14 +169,78 @@ impl Writer {
             self.window = Default::default();
             self.last_summary = None;
         }
+        self.record();
+    }
+    fn record(&mut self) {
         self.active = true;
-        self.message = if self.pd_full {
-            PD_FULL
-        } else {
-            "MIN/PEAK 1s - L+R STOP"
-        };
+        self.message = if self.pd_full { PD_FULL } else { "RECORDING" };
         RECORDING.store(!self.pd_full, Ordering::Relaxed);
     }
+
+    pub async fn flush(&mut self, now: u64, restart: bool) {
+        if !self.active {
+            return;
+        }
+        RECORDING.store(false, Ordering::Relaxed);
+        self.stopping = true;
+        if restart {
+            // Keep the final partial window even when the readings were quiet.
+            self.last_summary = None;
+        }
+        while self.active {
+            self.sample(now, None).await;
+        }
+        // A failed restart must not stop an otherwise healthy recording.
+        // A failed flush leaves `stopping` set.
+        if restart && !self.stopping {
+            self.record();
+        }
+    }
+
+    pub async fn clear(&mut self, enabled: bool, passthrough_boot: bool) {
+        self.message = if enabled {
+            "STOP RECORDING FIRST"
+        } else if !passthrough_boot {
+            "RESTART IN OFF/PASS AT 5V"
+        } else {
+            clear_owned().await
+        };
+    }
+
+    pub fn system_lines(&self) -> ui::Lines {
+        let mut lines = [[b' '; 24]; 8];
+        render::put(&mut lines[0], b"CHARGING LOGS");
+        render::put(
+            &mut lines[1],
+            if self.active {
+                b"RECORDING"
+            } else {
+                b"NOT RECORDING"
+            },
+        );
+        render::put(&mut lines[2], b"SESSIONS: 00/00");
+        render::decimal(&mut lines[2], 10, 2, latest_session());
+        render::decimal(&mut lines[2], 13, 2, format::MAX_SESSIONS);
+        let free = free_sectors().count();
+        render::put(&mut lines[3], b"FREE SECTORS: 0/0");
+        render::decimal(&mut lines[3], 14, 1, free as u32);
+        render::decimal(&mut lines[3], 16, 1, format::SECTORS as u32);
+        // A new session may reuse partially filled sectors. Give VI first
+        // claim on an unused sector, just as when starting.
+        let vi_tail = tail(false).is_some();
+        if !vi_tail && free == 0 {
+            render::put(&mut lines[4], b"VOLT/CURRENT FULL");
+        }
+        if if self.active {
+            self.pd_full
+        } else {
+            free <= usize::from(!vi_tail) && tail(true).is_none()
+        } {
+            render::put(&mut lines[5], b"PD STORAGE FULL");
+        }
+        lines
+    }
+
     pub async fn sample(&mut self, now: u64, reading: Option<(u32, i32)>) {
         if !self.active {
             return;
@@ -251,7 +311,7 @@ impl Writer {
             self.message = if self.pd_full {
                 "VI STOPPED - PD FULL"
             } else {
-                "LOGGER STOPPED - L+R START"
+                "RECORDING STOPPED"
             };
             return;
         }
@@ -392,17 +452,18 @@ fn tail(event: bool) -> Option<(usize, usize)> {
         })?;
     format::reusable_tail(bytes(base), event).map(|index| (base, index))
 }
-fn ready_message() -> &'static str {
-    if (START..END)
+fn latest_session() -> u32 {
+    (START..END)
         .step_by(flash::SECTOR)
         .map(|b| format::latest_session(bytes(b)))
         .max()
         .unwrap_or(0)
-        >= format::MAX_SESSIONS
-    {
+}
+fn ready_message() -> &'static str {
+    if latest_session() >= format::MAX_SESSIONS {
         "LOGGER SESSION LIMIT"
     } else if tail(false).is_some() || free_sectors().next().is_some() {
-        "READY - HOLD L+R"
+        "READY"
     } else {
         FULL
     }
@@ -427,66 +488,17 @@ pub fn export_disk() -> format::Disk<'static> {
     format::Disk::new(sectors())
 }
 
-pub fn button_mask(inputs: &[InputPin; 4]) -> u8 {
-    inputs
-        .iter()
-        .enumerate()
-        .fold(0, |mask, (i, pin)| mask | (u8::from(pin.is_low()) << i))
+fn slider_off() -> bool {
+    gpio::read_port(Port::C) & (1 << crate::MODE_SLIDER_PIN) != 0
 }
 
-pub async fn at_pc_voltage(slider: &InputPin) -> bool {
-    // Plausible PC VBUS window in millivolts, matching the export guard.
-    const PC_VBUS_MV: core::ops::RangeInclusive<u32> = 4400..=5500;
-    read_meter(ina226::BUS_VOLTAGE)
-        .await
-        .map(ina226::bus_millivolts)
+fn pc_voltage(raw: Option<u16>) -> bool {
+    raw.map(ina226::bus_millivolts)
         .is_some_and(|mv| PC_VBUS_MV.contains(&mv))
-        && !slider.is_low()
 }
 
-/// Only called during clear boot, with exclusive use of the display and flash.
-pub async fn confirm_clear(inputs: &[InputPin; 4], slider: &InputPin, allowed: bool) {
-    if !allowed {
-        boot_notice("CLEAR BLOCKED", "Use OFF/PASS at PC 5 V").await;
-        return;
-    }
-    if !boot_notice("ERASE ALL CHARGING LOGS?", "Hold OK 2s; BACK cancels").await {
-        return;
-    }
-    let title = if !clear_confirmed(inputs).await {
-        "CLEAR CANCELLED"
-    } else if !at_pc_voltage(slider).await {
-        "CLEAR BLOCKED"
-    } else {
-        match erase_owned() {
-            Some(true) => "CLEARED - UNKNOWN KEPT",
-            Some(false) => "LOGS CLEARED",
-            None => "CLEAR FAILED",
-        }
-    };
-    boot_notice(title, "Unplug to restart").await;
-}
-
-async fn clear_confirmed(inputs: &[InputPin; 4]) -> bool {
-    // The reference requires a fresh, continuous two-second OK hold.
-    const HOLD: Duration = Duration::from_secs(2);
-    let poll = Duration::from_millis(u64::from(buttons::POLL_MS));
-    while button_mask(inputs) != 0 {
-        Timer::after(poll).await;
-    }
-    let mut held = None;
-    loop {
-        match button_mask(inputs) {
-            0 => held = None,
-            buttons::OK => {
-                if held.get_or_insert_with(Instant::now).elapsed() >= HOLD {
-                    return true;
-                }
-            }
-            _ => return false,
-        }
-        Timer::after(poll).await;
-    }
+pub async fn at_pc_voltage() -> bool {
+    pc_voltage(read_meter(ina226::BUS_VOLTAGE).await) && slider_off()
 }
 
 pub async fn boot_notice(title: &str, detail: &str) -> bool {
@@ -500,29 +512,43 @@ pub async fn boot_notice(title: &str, detail: &str) -> bool {
     }
 }
 
-/// Returns whether any foreign sectors were kept, or None on erase failure.
-#[inline(never)]
-fn erase_owned() -> Option<bool> {
+fn clear_plan() -> ([bool; format::SECTORS], bool) {
     let snapshot = sectors();
     let mask = format::clear_mask(snapshot);
     let kept = mask
         .iter()
         .enumerate()
         .any(|(i, &owned)| !owned && !format::sector_free(snapshot, i));
-    let erase = core::hint::black_box(flash::erase_sector as unsafe extern "C" fn(u32) -> u32);
+    (mask, kept)
+}
+
+#[inline(never)]
+async fn clear_owned() -> &'static str {
+    let (mask, kept) = clear_plan();
     for (i, owned) in mask.into_iter().enumerate() {
         if !owned {
             continue;
         }
-        let base = START + i * flash::SECTOR;
-        // SAFETY: the flash snapshot is no longer borrowed. Only the confirmed
-        // clear boot calls this, with all other flash users idle and erases
-        // limited to the six positively identified sectors. Code runs from RAM.
-        let errors = cortex_m::interrupt::free(|_| unsafe { erase(base as u32) });
-        let blank = flash::blank(base);
-        if errors != 0 || !blank {
-            return None;
+        let mut bus = I2C3.lock().await;
+        if !pc_voltage(read_meter_locked(&mut bus, ina226::BUS_VOLTAGE).await) || !slider_off() {
+            return "CLEAR NEEDS OFF/PASS AT 5V";
         }
+        let base = START + i * flash::SECTOR;
+        let erase = core::hint::black_box(flash::erase_sector as unsafe extern "C" fn(u32) -> u32);
+        // SAFETY: the idle journal and panel are owned by this task.
+        // No journal slices survive clear_plan, and I2C is idle and locked.
+        // The erase runs from RAM with interrupts masked, only on owned sectors.
+        let errors = cortex_m::interrupt::free(|_| unsafe { erase(base as u32) });
+        if errors != 0 || !flash::blank(base) {
+            return "CLEAR FAILED";
+        }
+        drop(bus);
+        // Bound the pause to one sector before letting other tasks run.
+        Timer::after_millis(1).await;
     }
-    Some(kept)
+    if kept {
+        "CLEARED - UNKNOWN KEPT"
+    } else {
+        "LOGS CLEARED"
+    }
 }

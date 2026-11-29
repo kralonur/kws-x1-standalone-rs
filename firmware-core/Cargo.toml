@@ -10,6 +10,9 @@ publish = false
 test = false
 bench = false
 
+[features]
+logger = []
+
 [dependencies]
 fusb302-pd.workspace = true
 libm.workspace = true

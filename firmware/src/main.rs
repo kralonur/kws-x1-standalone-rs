@@ -810,10 +810,10 @@ async fn button_task(
     let mut rotation = saved.rotation;
     // A PD restart must not race an SCP control transaction or shutdown.
     let mut restart_pending = false;
+    #[cfg(feature = "logger")]
+    let mut log_enabled = saved.log_enabled;
     let mut previous = Instant::now();
     let mut gap = WindowPeak::new(&BUTTON_GAP_MS);
-    #[cfg(feature = "logger")]
-    let mut logger_hold = 0u8;
     loop {
         let now = Instant::now();
         gap.add(now, now.duration_since(previous).as_millis() as u32);
@@ -824,27 +824,6 @@ async fn button_task(
         let mut raw = inputs.iter().enumerate().fold(0u8, |mask, (index, pin)| {
             mask | (u8::from(pin.is_low()) << index)
         });
-        #[cfg(feature = "logger")]
-        {
-            if raw == logger::CHORD {
-                if logger_hold < logger::HOLD_POLLS {
-                    logger_hold += 1;
-                    if logger_hold == logger::HOLD_POLLS {
-                        logger::toggle();
-                    }
-                }
-            } else if logger_hold != 0 {
-                // Do not restart the hold until both arrows have been released.
-                logger_hold = u8::MAX;
-            }
-            if logger_hold != 0 {
-                navigation.consume_arrows();
-                if raw & logger::CHORD == 0 {
-                    logger_hold = 0;
-                }
-                raw &= !logger::CHORD;
-            }
-        }
         // The arrows follow the screen: turned over, the viewer's left button
         // is the Right one.
         if screen_orientation(rotation, sensed_rotation) == Orientation::Inverted {
@@ -925,10 +904,25 @@ async fn button_task(
         let (input, command) = navigation.update(if restart_pending { 0 } else { raw });
         let command = scan_end.or(command);
         rotation = input.settings.rotation;
-        // Save once a value is no longer being changed, and before a restart
-        // (a scrolling list counts as editing) so the next boot sees it.
-        if !input.page.editing() || command == Some(firmware_core::buttons::PdCommand::Restart) {
-            store.save(input.settings);
+        #[cfg(feature = "logger")]
+        let log_changed = log_enabled != input.settings.log_enabled;
+        #[cfg(feature = "logger")]
+        {
+            log_enabled = input.settings.log_enabled;
+        }
+        #[cfg(not(feature = "logger"))]
+        let log_changed = false;
+        // Save once editing finishes, or before a restart. The recording
+        // shortcut saves its own switch even while another value is being edited.
+        let save_settings =
+            !input.page.editing() || command == Some(firmware_core::buttons::PdCommand::Restart);
+        if save_settings || log_changed {
+            if save_settings {
+                store.save(input.settings);
+            } else {
+                #[cfg(feature = "logger")]
+                store.save_log_enabled(log_enabled);
+            }
             SETTINGS_SAVE.sender().send_if_modified(|current| {
                 let status = store.status();
                 let changed = *current != Some(status);
@@ -1170,6 +1164,11 @@ async fn meter_task(
         }
     }
 
+    #[cfg(feature = "logger")]
+    if saved.log_enabled {
+        journal.start(Instant::now().as_millis());
+    }
+
     loop {
         let now = Instant::now();
         #[cfg(feature = "cable-log")]
@@ -1179,13 +1178,23 @@ async fn meter_task(
         }
 
         // The input task owns debounce/navigation, independently of this frame.
-        #[cfg(feature = "logger")]
-        {
-            let old = journal.message();
-            journal.handle_request(now.as_millis());
-            dirty |= old != journal.message();
-        }
         if let Some(update) = input_updates.try_changed() {
+            #[cfg(feature = "logger")]
+            {
+                let enabled = update.settings.log_enabled;
+                if input.settings.log_enabled != enabled {
+                    if enabled {
+                        journal.start(now.as_millis());
+                    } else {
+                        journal.flush(now.as_millis(), false).await;
+                    }
+                }
+                if input.logs_clear != update.logs_clear {
+                    journal
+                        .clear(enabled, latest_observation().pc13_high == Some(true))
+                        .await;
+                }
+            }
             input = update;
             // A fresh QC result supersedes the previous boot's full scan.
             // Keep this invalidation after cancellation too: falling back
@@ -1195,6 +1204,12 @@ async fn meter_task(
                 carried_fcp = None;
                 carried_afc = None;
             }
+            dirty = true;
+        }
+        #[cfg(feature = "logger")]
+        if logger::FLUSH_FOR_RESTART.try_take().is_some() {
+            journal.flush(now.as_millis(), true).await;
+            logger::RESTART_READY.signal(());
             dirty = true;
         }
         let page = input.page;
@@ -1460,6 +1475,10 @@ async fn meter_task(
                             reset_hold: input.reset_hold,
                         },
                     );
+                    #[cfg(feature = "logger")]
+                    if let Some(badge) = journal.badge() {
+                        ui::logger::draw_recording_badge(&mut Canvas(frame), badge);
+                    }
                 }
                 View::Graph(focus) => {
                     ui::draw_graph(
@@ -1638,6 +1657,18 @@ async fn meter_task(
                         reading(last_raw_v, last_raw_i, wizard.pending),
                     );
                 }
+                #[cfg(feature = "logger")]
+                View::Settings(button_logic::SettingsFocus::Logs(focus)) => {
+                    ui::logger::draw_menu(
+                        &mut Canvas(frame),
+                        &header,
+                        focus,
+                        input.settings.log_enabled,
+                        journal.message(),
+                        SETTINGS_SAVE.try_get().unwrap_or_default(),
+                        input.reset_hold,
+                    );
+                }
                 View::Settings(focus) => {
                     ui::draw_settings(
                         &mut Canvas(frame),
@@ -1787,6 +1818,9 @@ async fn meter_task(
                             )
                             .into_iter()
                             .chain([storage_diag::lines()]);
+                            #[cfg(feature = "logger")]
+                            let sections =
+                                sections.chain(core::iter::once_with(|| journal.system_lines()));
                             #[cfg(feature = "flash-probe")]
                             let sections = sections.chain([flash_probe::lines()]);
                             ui::draw_detail(canvas, &header, detail, sections, top, scrolling)
@@ -1799,8 +1833,6 @@ async fn meter_task(
                     });
                 }
             }
-            #[cfg(feature = "logger")]
-            ui::logger::draw_logger_status(&mut Canvas(frame), journal.message());
             let frame_start = Instant::now();
             unsafe {
                 panel::flush(fb, current_rotation).await;
@@ -1815,6 +1847,8 @@ async fn meter_task(
 /// PB14 and PB15 pin functions: Func48 I2C3_SDA and Func49 I2C3_SCL in
 /// Func_Grp2 (HC32 Datasheet Tables 2-1 and 2-2).
 const I2C3_SDA: u8 = 48;
+/// Mode slider's input pin on port C.
+const MODE_SLIDER_PIN: u8 = 13;
 const I2C3_SCL: u8 = 49;
 
 /// SRAM wait control, wait protection and check protection registers (RM 8.2).
@@ -1895,9 +1929,11 @@ async fn main(spawner: Spawner) {
         ]
     };
     #[cfg(feature = "logger")]
-    let boot_buttons = logger::button_mask(&button_inputs);
-    #[cfg(feature = "logger")]
-    let logger_boot = matches!(boot_buttons, logger::CHORD | logger::CLEAR_CHORD);
+    let logger_boot = button_inputs
+        .iter()
+        .enumerate()
+        .fold(0, |mask, (i, pin)| mask | (u8::from(pin.is_low()) << i))
+        == button_logic::LOG_CHORD;
     #[cfg(all(
         feature = "logger",
         any(feature = "pd-boot-diagnostic", feature = "cable-log")
@@ -1995,7 +2031,7 @@ async fn main(spawner: Spawner) {
         // PC13 input + pull-up, no INTE, as the original firmware configures it.
         // Read-only slider sense (the original shows "Switch To Sink Mode" while
         // it reads high; observed low with the slider ON).
-        pc13_input = InputPin::new_pull_up(Port::C, 13);
+        pc13_input = InputPin::new_pull_up(Port::C, MODE_SLIDER_PIN);
         // PA5, PA6, PA7, PB0 and PB1 become analog inputs owned by ADC2.
         let Ok(adc) =
             line_adc::LineAdc::new(hc32f460_pac::Adc2::steal(), DM_LINE, DM_PRIORITY).await
@@ -2102,15 +2138,8 @@ async fn main(spawner: Spawner) {
             // Wait for the first INA226 average (~141 ms), as in the tested export.
             const SETTLE_MS: u64 = 160;
             Timer::after_millis(SETTLE_MS).await;
-            let allowed = logger::at_pc_voltage(&pc13_input).await;
-            let panel_ready = panel::init(backlight.1).await;
-            if boot_buttons == logger::CLEAR_CHORD {
-                if panel_ready {
-                    logger::confirm_clear(&button_inputs, &pc13_input, allowed).await;
-                }
-                return;
-            }
-            if panel_ready {
+            let allowed = logger::at_pc_voltage().await;
+            if panel::init(backlight.1).await {
                 let detail = if allowed {
                     "Read-only - copy logs to PC"
                 } else {

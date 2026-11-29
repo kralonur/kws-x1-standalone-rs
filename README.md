@@ -1949,10 +1949,14 @@ cargo run --release -p firmware-pack --locked -- pack \
   --out build/logger/firmware.X1C
 ```
 
-Audit and dry-run the package as described above. Hold **Left + Right** to
-record (`MIN/PEAK 1s - L+R STOP`); hold them again to stop. A restart preserves
-saved readings but ends the recording. After a mode change that restarts the
-meter, start a new session with **Left + Right**.
+Audit and dry-run the package as described above. From Overview, press **Back**,
+then open **Settings → Charging Logs** to start or stop recording. Holding
+**Left + Right** is a shortcut. Overview shows `REC` while recording, and
+**Info → System → Charging Logs** shows saved sessions and storage status.
+Recording stays enabled until you press Stop. After a mode restart or power
+loss, a normal boot starts a new session. A planned mode restart saves pending
+readings first; a sudden power cut keeps only readings that reached flash.
+Export mode is read-only and does not start a session.
 
 To export, disconnect the output, set the slider to **OFF/PASS**, then hold
 **Left + Right** (not Back) while connecting to a PC USB port at 5 V. The
@@ -1968,16 +1972,16 @@ logger mounts as a read-only FAT12 drive:
   are omitted.
 - `STATUS.TXT` shows storage use; `STORAGE.BIN` is the raw journal area.
 
-If the PD log runs out of room, `PD FULL - VI RECORDING` means the PD file
-will end early but voltage/current recording continues. A new session can also
+If the PD log runs out of room, Overview shows `REC V/I`: the PD file ends
+early but voltage/current recording continues. A new session can also
 record voltage/current alone if only that stream has space. When voltage/current
 storage is full (or after 32 sessions), copy the files off first. To clear the
-logs, use the same disconnected-output, OFF/PASS, PC 5 V setup, but hold
-**Left + Right + Back** at boot. At the erase prompt, release all buttons,
-then hold **OK** alone for two seconds. Back or any other button cancels.
-Only recognized charging log sectors are erased; unknown data is kept and can
-still limit capacity. Unplug to restart. Export before installing non-logger
-firmware, which can use part of this range for code.
+logs, disconnect the output and boot normally in **OFF/PASS** at 5 V.
+With recording stopped, choose **Settings → Charging Logs → Clear Logs**,
+then hold **OK** alone for two seconds. Back cancels. Only recognized charging
+log sectors are erased; unknown data is kept and can still limit capacity.
+You can start a new recording without unplugging. Export before installing
+non-logger firmware, which can use part of this range for code.
 
 ### Firmware builds and release downloads
 

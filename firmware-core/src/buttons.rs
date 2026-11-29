@@ -86,6 +86,15 @@ const RESET_DELAY_SAMPLES: u32 = 200 / POLL_MS;
 const RESET_SWEEP_SAMPLES: u32 = 1000 / POLL_MS;
 /// The sweep's progress steps; each redraws the page, so they stay coarse.
 pub const RESET_STEPS: u8 = 12;
+
+#[cfg(feature = "logger")]
+pub const LOG_CHORD: u8 = LEFT | RIGHT;
+/// Logger shortcut hold, 500 ms in button polls.
+#[cfg(feature = "logger")]
+const LOG_SHORTCUT_SAMPLES: u8 = (500 / POLL_MS) as u8;
+/// Logger erase requires a fresh two-second hold, in button polls.
+#[cfg(feature = "logger")]
+const LOG_CLEAR_SAMPLES: u32 = 2000 / POLL_MS;
 /// A held Left or Right repeats after this delay, at this period.
 const REPEAT_DELAY_SAMPLES: u32 = 500 / POLL_MS;
 const REPEAT_SAMPLES: u32 = 100 / POLL_MS;
@@ -690,6 +699,16 @@ pub enum SettingsFocus {
     TimerMode,
     /// The calibration steps run; Back cancels them.
     Calibrate(Wizard),
+    #[cfg(feature = "logger")]
+    Logs(LogFocus),
+}
+
+#[cfg(feature = "logger")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogFocus {
+    Recording,
+    Clear,
+    Confirm,
 }
 
 impl Default for SettingsFocus {
@@ -708,6 +727,8 @@ impl SettingsFocus {
             Self::EnergyMemory => Item::EnergyMemory,
             Self::TimerMode => Item::TimerMode,
             Self::Calibrate(_) => Item::Calibration,
+            #[cfg(feature = "logger")]
+            Self::Logs(_) => Item::ChargingLogs,
         }
     }
 }
@@ -944,6 +965,8 @@ pub struct Input {
     /// How far the reset hold has swept, out of [`RESET_STEPS`]; 0 when none
     /// shows.
     pub reset_hold: u8,
+    #[cfg(feature = "logger")]
+    pub logs_clear: u8,
     pub qc: QcOffer,
     /// What the Quick Charge trigger asks of the charger, kept while other
     /// tabs show; `None` leaves D+/D− undriven. A PD contract (the charger
@@ -1038,6 +1061,8 @@ pub struct Navigation {
     /// Samples OK has been held, and whether that hold already acted.
     ok_held: u32,
     ok_long: bool,
+    #[cfg(feature = "logger")]
+    log_shortcut: u8,
     /// A sink session runs, so the PD and PPS pages can select.
     selectable: bool,
     /// The meter's plug sits in the charger, and whether this boot runs the
@@ -1327,17 +1352,42 @@ impl Navigation {
         self.mean = mean;
     }
 
-    /// A reserved chord consumed the arrow presses and their releases.
-    pub fn consume_arrows(&mut self) {
-        self.debounce.stable &= !(LEFT | RIGHT);
+    #[cfg(feature = "logger")]
+    fn log_shortcut(&mut self, raw: u8) -> u8 {
+        if raw == LOG_CHORD {
+            if self.log_shortcut < LOG_SHORTCUT_SAMPLES {
+                self.log_shortcut += 1;
+                if self.log_shortcut == LOG_SHORTCUT_SAMPLES {
+                    self.input.settings.log_enabled = !self.input.settings.log_enabled;
+                }
+            }
+        } else if self.log_shortcut != 0 {
+            // Both arrows must be released before another hold counts.
+            self.log_shortcut = u8::MAX;
+        }
+        if self.log_shortcut == 0 {
+            return raw;
+        }
+        self.debounce.stable &= !LOG_CHORD;
         self.debounce.counters[..2].fill(0);
         self.held = 0;
         self.repeated = false;
+        if raw & LOG_CHORD == 0 {
+            self.log_shortcut = 0;
+        }
+        raw & !LOG_CHORD
     }
 
     /// Feed one sample; returns the input state and any PD session request.
     pub fn update(&mut self, raw_pressed: u8) -> (Input, Option<PdCommand>) {
         let page_before = self.input.page;
+        #[cfg(feature = "logger")]
+        if page_before == Page::Settings(SettingsFocus::Logs(LogFocus::Confirm)) {
+            self.confirm_log_clear(raw_pressed);
+            return (self.input, None);
+        }
+        #[cfg(feature = "logger")]
+        let raw_pressed = self.log_shortcut(raw_pressed);
         let before = self.debounce.stable();
         let after = self.debounce.update(raw_pressed, DEFAULT_THRESHOLD);
         let rising = after & !before;
@@ -1442,6 +1492,35 @@ impl Navigation {
             self.input.trigger = None;
         }
         (self.input, command)
+    }
+
+    #[cfg(feature = "logger")]
+    fn confirm_log_clear(&mut self, raw: u8) {
+        let stable = self.debounce.update(raw, DEFAULT_THRESHOLD);
+        self.input.pressed = stable;
+        if raw & !OK != 0 {
+            self.input.page = Page::Settings(SettingsFocus::Logs(LogFocus::Clear));
+            self.ok_held = 0;
+            self.ok_long = true;
+            self.input.reset_hold = 0;
+            // The cancellation consumes Back and any arrows until release.
+            self.debounce.stable |= raw & BACK;
+            self.log_shortcut = u8::MAX;
+        } else if raw == OK && stable == OK {
+            self.ok_held += 1;
+            if self.ok_held == LOG_CLEAR_SAMPLES {
+                self.input.logs_clear = self.input.logs_clear.wrapping_add(1);
+                self.input.page = Page::Settings(SettingsFocus::Logs(LogFocus::Clear));
+                self.ok_long = true;
+                self.input.reset_hold = 0;
+            } else {
+                self.input.reset_hold =
+                    (self.ok_held * u32::from(RESET_STEPS) / LOG_CLEAR_SAMPLES) as u8;
+            }
+        } else {
+            self.ok_held = 0;
+            self.input.reset_hold = 0;
+        }
     }
 
     /// A completed OK hold resets something on the shown page.
@@ -1608,6 +1687,14 @@ impl Navigation {
             }
             Page::Settings(SettingsFocus::TimerMode) => input.settings.toggle_timer_mode(),
             Page::Settings(SettingsFocus::Calibrate(wizard)) => wizard.step(forward, repeat),
+            #[cfg(feature = "logger")]
+            Page::Settings(SettingsFocus::Logs(focus)) => {
+                *focus = if *focus == LogFocus::Recording {
+                    LogFocus::Clear
+                } else {
+                    LogFocus::Recording
+                };
+            }
             Page::Open(Open::Fixed) => return Some(PdCommand::StepFixed(sign as i8)),
             Page::Open(Open::Qc2(preview)) => {
                 let all = Qc2Choice::ALL;
@@ -1869,9 +1956,20 @@ impl Navigation {
                     Item::Calibration => {
                         SettingsFocus::Calibrate(Wizard::new(input.settings.calibration))
                     }
+                    #[cfg(feature = "logger")]
+                    Item::ChargingLogs => SettingsFocus::Logs(LogFocus::Recording),
                 }),
                 None,
             ),
+            #[cfg(feature = "logger")]
+            page @ Page::Settings(SettingsFocus::Logs(LogFocus::Recording)) => {
+                input.settings.log_enabled = !input.settings.log_enabled;
+                (page, None)
+            }
+            #[cfg(feature = "logger")]
+            Page::Settings(SettingsFocus::Logs(LogFocus::Clear)) => {
+                (Page::Settings(SettingsFocus::Logs(LogFocus::Confirm)), None)
+            }
             // The last step's OK applies the calibration.
             Page::Settings(SettingsFocus::Calibrate(mut wizard)) => {
                 let focus = match wizard.ok(self.mean) {

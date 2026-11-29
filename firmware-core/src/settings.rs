@@ -461,6 +461,9 @@ pub struct Settings {
     /// The screen the next boot opens on; it lasts as long as `next_boot`
     /// (see [`Self::finish_boot`]).
     pub resume: Option<Screen>,
+    /// Record on normal boots until the user presses Stop.
+    #[cfg(feature = "logger")]
+    pub log_enabled: bool,
     /// Kept in records of its own beside the settings word
     /// ([`Calibration::records`]); [`Self::encode`] leaves it out.
     pub calibration: Calibration,
@@ -479,6 +482,8 @@ impl Default for Settings {
             fcp_findings: None,
             afc_findings: None,
             resume: None,
+            #[cfg(feature = "logger")]
+            log_enabled: false,
             calibration: Calibration::default(),
         }
     }
@@ -487,6 +492,8 @@ impl Default for Settings {
 /// Record tag in the top byte of an encoded settings word, so a blank or
 /// foreign word never decodes.
 const RECORD_TAG: u32 = 0x5f;
+/// Same settings layout as RECORD_TAG, with charging logs enabled.
+const LOG_ENABLED_TAG: u32 = 0xdf;
 /// The QC-only layout used tag 0x5e with bits 7..6 reserved and screen IDs
 /// up to 13. Keep reading those records, but do not reinterpret another
 /// experimental layout's evidence or screen ID as an SCP result.
@@ -500,8 +507,8 @@ impl Settings {
         self.resume = resume;
     }
 
-    /// Clear what only this boot needed: a one-boot mode, and the resume
-    /// screen unless the mode outlasts the charger's restarts.
+    /// Consume one-boot requests and clear the resume screen unless the mode
+    /// outlasts the charger's restarts.
     pub fn finish_boot(&mut self) {
         if self.next_boot.one_boot() {
             self.next_boot = NextBoot::Normal;
@@ -573,7 +580,14 @@ impl Settings {
             .iter()
             .position(|boot| *boot == self.next_boot)
             .unwrap_or(0) as u32;
-        RECORD_TAG << 24
+        let tag = RECORD_TAG;
+        #[cfg(feature = "logger")]
+        let tag = if self.log_enabled {
+            LOG_ENABLED_TAG
+        } else {
+            tag
+        };
+        tag << 24
             | QcFindings::encode(self.qc_findings) << FINDINGS_SHIFT
             | next_boot << NEXT_BOOT_SHIFT
             | Screen::encode(self.resume) << RESUME_SHIFT
@@ -587,7 +601,7 @@ impl Settings {
     /// anything else is `None`.
     pub fn decode(word: u32) -> Option<Self> {
         match word >> 24 {
-            RECORD_TAG => {}
+            RECORD_TAG | LOG_ENABLED_TAG => {}
             LEGACY_RECORD_TAG
                 if word >> SCP_SHIFT & SCP_MASK == 0
                     && word >> RESUME_SHIFT & RESUME_MASK <= LEGACY_SCREEN_MAX => {}
@@ -612,6 +626,8 @@ impl Settings {
             fcp_findings: None,
             afc_findings: None,
             resume,
+            #[cfg(feature = "logger")]
+            log_enabled: word >> 24 == LOG_ENABLED_TAG,
             calibration: Calibration::default(),
         })
     }
@@ -626,15 +642,19 @@ pub enum Item {
     EnergyMemory,
     TimerMode,
     Calibration,
+    #[cfg(feature = "logger")]
+    ChargingLogs,
 }
 
 impl Item {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 5 + cfg!(feature = "logger") as usize] = [
         Self::Brightness,
         Self::Rotation,
         Self::EnergyMemory,
         Self::TimerMode,
         Self::Calibration,
+        #[cfg(feature = "logger")]
+        Self::ChargingLogs,
     ];
 }
 
@@ -660,7 +680,7 @@ mod tests {
                     scp_findings: None,
                     fcp_findings: None,
                     afc_findings: None,
-                    calibration: Calibration::default(),
+                    ..Settings::default()
                 };
                 assert_eq!(Settings::decode(settings.encode()), Some(settings));
             }

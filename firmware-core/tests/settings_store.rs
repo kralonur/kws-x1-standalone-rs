@@ -100,6 +100,38 @@ fn failed_claim_failed_record_and_full_storage_never_report_saved() {
     assert_eq!(Store::open().1, Some(changed));
 }
 
+#[cfg(feature = "logger")]
+#[test]
+fn recording_stays_enabled_after_boot_until_stopped() {
+    use firmware_core::settings::NextBoot;
+    use settings_store::Store;
+
+    let _turn = flash_turn();
+    flash::reset(flash::BLANK, usize::MAX);
+    let (mut store, saved) = Store::open();
+    assert!(!saved.unwrap_or_default().log_enabled);
+    store.save_log_enabled(true);
+    let writes = flash::WRITES.load(Ordering::Relaxed);
+    let (mut store, saved) = Store::open();
+    let mut saved = saved.unwrap();
+    saved.finish_boot();
+    assert!(saved.log_enabled);
+    assert!(store.save(saved));
+    assert_eq!(flash::WRITES.load(Ordering::Relaxed), writes);
+
+    saved.next_boot = NextBoot::ScanPd;
+    assert!(store.save(saved));
+    let (mut store, saved) = Store::open();
+    let mut saved = saved.unwrap();
+    saved.finish_boot();
+    assert_eq!(saved.next_boot, NextBoot::Normal);
+    assert!(saved.log_enabled);
+    assert!(store.save(saved));
+
+    store.save_log_enabled(false);
+    assert!(!Store::open().1.unwrap().log_enabled);
+}
+
 #[test]
 fn calibration_survives_reopening_and_moving_to_a_new_sector() {
     use firmware_core::calibration::Calibration;

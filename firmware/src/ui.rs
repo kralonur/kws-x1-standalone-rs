@@ -889,6 +889,7 @@ fn labelled_outline<D: DrawTarget<Color = Rgb565>>(
 }
 
 /// The overview page.
+#[cfg_attr(feature = "logger", inline(never))]
 pub fn draw_meter<D: DrawTarget<Color = Rgb565>>(
     target: &mut D,
     header: &Header<'_>,
@@ -1098,6 +1099,7 @@ fn width(font: &FontRenderer, content: &str) -> i32 {
 /// The graph: `trace` over the last `window`, newest on the right, from zero
 /// to a round full scale above the window's highest second. `focus` is what Left/Right
 /// change, once opened; `reset_hold` the reset hold's progress.
+#[cfg_attr(feature = "logger", inline(never))]
 pub fn draw_graph<D: DrawTarget<Color = Rgb565>>(
     target: &mut D,
     header: &Header<'_>,
@@ -1245,6 +1247,7 @@ const ENERGY_VALUE: i32 = outlined_value(ENERGY_CARD_HEIGHT, READING_INK);
 /// Totals remain visible on their own monitor tab without displacing live
 /// readings or peaks on the overview; `reset_hold` is the reset hold's
 /// progress over them.
+#[cfg_attr(feature = "logger", inline(never))]
 pub fn draw_energy<D: DrawTarget<Color = Rgb565>>(
     target: &mut D,
     header: &Header<'_>,
@@ -1462,6 +1465,7 @@ pub struct Ripple<'a> {
 const RIPPLE_STATUS_GAP: i32 = 6;
 
 /// Estimated voltage scale and nominal clock-derived timebase, not calibration.
+#[cfg_attr(feature = "logger", inline(never))]
 pub fn draw_ripple<D: DrawTarget<Color = Rgb565>>(
     target: &mut D,
     header: &Header<'_>,
@@ -3272,9 +3276,10 @@ fn arrows<D: DrawTarget<Color = Rgb565>>(target: &mut D, area: Rectangle, color:
 
 /// Settings rows: first baseline and pitch.
 const SETTINGS_BASELINE: i32 = 35;
-const SETTINGS_PITCH: i32 = 16;
+// Fit the sixth row above the existing save warning and footer in logger builds.
+const SETTINGS_PITCH: i32 = if cfg!(feature = "logger") { 14 } else { 16 };
 /// Settings row highlight and edit frame height.
-const SETTINGS_ROW_HEIGHT: u32 = 17;
+const SETTINGS_ROW_HEIGHT: u32 = SETTINGS_PITCH as u32 + 1;
 
 /// The frame round a settings value while Left/Right change it.
 fn value_frame<D: DrawTarget<Color = Rgb565>>(target: &mut D, left: i32, baseline: i32) {
@@ -3293,6 +3298,7 @@ const STATUS_BASELINE: i32 = 117;
 
 /// The settings page: the cursor row is highlighted, and the value being
 /// changed is framed.
+#[cfg_attr(feature = "logger", inline(never))]
 pub fn draw_settings<D: DrawTarget<Color = Rgb565>>(
     target: &mut D,
     header: &Header<'_>,
@@ -3348,6 +3354,8 @@ pub fn draw_settings<D: DrawTarget<Color = Rgb565>>(
             Item::EnergyMemory => "ENERGY MEMORY",
             Item::TimerMode => "TIMER",
             Item::Calibration => "CALIBRATION",
+            #[cfg(feature = "logger")]
+            Item::ChargingLogs => "CHARGING LOGS",
         };
         text(
             target,
@@ -3423,6 +3431,8 @@ pub fn draw_settings<D: DrawTarget<Color = Rgb565>>(
                     if selected { YELLOW } else { MUTED },
                 );
             }
+            #[cfg(feature = "logger")]
+            Item::ChargingLogs => {}
         }
     }
     // A failed save stays visible instead of silently promising persistence.
@@ -3450,6 +3460,8 @@ pub fn draw_settings<D: DrawTarget<Color = Rgb565>>(
             SettingsFocus::EnergyMemory => "< > interval  OK done (shorter wears)",
             SettingsFocus::TimerMode => "< > elapsed/active  OK done",
             SettingsFocus::Row(Item::Calibration) => "OK calibrate  hold OK factory reset",
+            #[cfg(feature = "logger")]
+            SettingsFocus::Row(Item::ChargingLogs) => "OK open  BACK exit",
             _ => "< > choose  OK change  BACK exit",
         },
     );
@@ -3466,6 +3478,7 @@ const CALIBRATION_LIVE: i32 = 104;
 /// The calibration steps: the zero step shows the live current; the
 /// current and voltage steps an entry box starting at this meter's
 /// average, with the live reading under it. A refusal shows in orange.
+#[cfg_attr(feature = "logger", inline(never))]
 pub fn draw_calibration<D: DrawTarget<Color = Rgb565>>(
     target: &mut D,
     header: &Header<'_>,
@@ -3660,6 +3673,7 @@ fn scrollbar<D: DrawTarget<Color = Rgb565>>(
 /// A detail page in `page`'s colour: the non-blank rows of `sections` from
 /// row `top`, with a scrollbar lit while `scrolling`. Rows are [`Lines`]
 /// wide, or up to [`WIDE_COLUMNS`].
+#[cfg_attr(feature = "logger", inline(never))]
 pub fn draw_detail<D: DrawTarget<Color = Rgb565>, const WIDTH: usize>(
     target: &mut D,
     header: &Header<'_>,
