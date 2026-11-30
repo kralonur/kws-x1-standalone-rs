@@ -1954,9 +1954,12 @@ then open **Settings → Charging Logs** to start or stop recording. Holding
 **Left + Right** is a shortcut. Overview shows `REC` while recording, and
 **Info → System → Charging Logs** shows saved sessions and storage status.
 Recording stays enabled until you press Stop. After a mode restart or power
-loss, a normal boot starts a new session. A planned mode restart saves pending
-readings first; a sudden power cut keeps only readings that reached flash.
-Export mode is read-only and does not start a session.
+loss, a normal boot starts a new session with boot-relative timestamps. In
+OFF/PASS, the logger can buffer passive PD packets while the display starts.
+A planned mode restart saves pending readings first; a sudden power cut keeps
+only readings that reached flash. If the menu shows `SETTINGS NOT SAVED`
+after Start or Stop, the switch may revert on reboot. Export mode is read-only
+and does not start a session.
 
 To export, disconnect the output, set the slider to **OFF/PASS**, then hold
 **Left + Right** (not Back) while connecting to a PC USB port at 5 V. The
@@ -1974,9 +1977,10 @@ logger mounts as a read-only FAT12 drive:
 
 If the PD log runs out of room, Overview shows `REC V/I`: the PD file ends
 early but voltage/current recording continues. A new session can also
-record voltage/current alone if only that stream has space. When voltage/current
-storage is full (or after 32 sessions), copy the files off first. To clear the
-logs, disconnect the output and boot normally in **OFF/PASS** at 5 V.
+record voltage/current alone if only that stream has space. `LOG FULL` means
+recording is enabled but cannot continue: voltage/current storage is full or
+the 32-session limit was reached. Copy the files off first. To clear the logs,
+disconnect the output and boot normally in **OFF/PASS** at 5 V.
 With recording stopped, choose **Settings → Charging Logs → Clear Logs**,
 then hold **OK** alone for two seconds. Back cancels. Only recognized charging
 log sectors are erased; unknown data is kept and can still limit capacity.
@@ -1989,7 +1993,8 @@ non-logger firmware, which can use part of this range for code.
 runs and **`firmware-v*` tags**, independently of flasher releases. It checks
 formatting, firmware Clippy (including diagnostics), and the offline packaging
 regressions, then builds normal release firmware **without diagnostic features**
-for `thumbv7em-none-eabihf`.
+for `thumbv7em-none-eabihf`. It also builds and audits the optional charging
+logger separately without publishing that image.
 
 Every run packs the release `.X1C` from those builds, runs the offline image audit,
 and validates it with the Rust flasher's `--dry-run`. No original firmware file,

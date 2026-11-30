@@ -3,6 +3,8 @@
 //! relies on the result, and failed brightness saves must remain visible.
 
 use std::sync::Mutex;
+#[cfg(feature = "logger")]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod flash {
@@ -15,11 +17,24 @@ mod flash {
     static WORDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
     pub static WRITES: AtomicUsize = AtomicUsize::new(0);
     static FAIL_AT: AtomicUsize = AtomicUsize::new(usize::MAX);
+    #[cfg(feature = "logger")]
+    static TEAR_NEXT_WRITE: AtomicBool = AtomicBool::new(false);
 
     pub fn reset(fill: u32, fail_at: usize) {
         *WORDS.lock().unwrap() = vec![fill; SECTOR / 4 * SECTORS.len()];
         WRITES.store(0, Ordering::Relaxed);
-        FAIL_AT.store(fail_at, Ordering::Relaxed);
+        fail_at_write(fail_at);
+        #[cfg(feature = "logger")]
+        TEAR_NEXT_WRITE.store(false, Ordering::Relaxed);
+    }
+
+    pub fn fail_at_write(attempt: usize) {
+        FAIL_AT.store(attempt, Ordering::Relaxed);
+    }
+
+    #[cfg(feature = "logger")]
+    pub fn tear_next_write() {
+        TEAR_NEXT_WRITE.store(true, Ordering::Relaxed);
     }
 
     pub fn read(address: usize) -> u32 {
@@ -40,6 +55,11 @@ mod flash {
         assert!(SECTORS.contains(&base));
         assert!(address >= base && address + words.len() * 4 <= base + SECTOR);
         let mut flash = WORDS.lock().unwrap();
+        #[cfg(feature = "logger")]
+        if TEAR_NEXT_WRITE.swap(false, Ordering::Relaxed) {
+            flash[address / 4] = words[0];
+            return false;
+        }
         for (index, word) in words.iter().enumerate() {
             let slot = &mut flash[address / 4 + index];
             assert_eq!(*slot, BLANK);
@@ -130,6 +150,37 @@ fn recording_stays_enabled_after_boot_until_stopped() {
 
     store.save_log_enabled(false);
     assert!(!Store::open().1.unwrap().log_enabled);
+}
+
+#[cfg(feature = "logger")]
+#[test]
+fn later_timer_save_does_not_hide_failed_stop() {
+    use firmware_core::settings::TimerMode;
+    use settings_store::{Status, Store};
+
+    let _turn = flash_turn();
+    for torn in [false, true] {
+        flash::reset(flash::BLANK, usize::MAX);
+        let (mut store, _) = Store::open();
+        store.save_log_enabled(true);
+        let mut settings = Store::open().1.unwrap();
+        assert!(settings.log_enabled);
+
+        if torn {
+            flash::tear_next_write();
+        } else {
+            flash::fail_at_write(flash::WRITES.load(Ordering::Relaxed));
+        }
+        store.save_log_enabled(false);
+        assert_eq!(store.status(), Status::WriteFailed);
+        assert!(Store::open().1.unwrap().log_enabled);
+        flash::fail_at_write(usize::MAX);
+
+        settings.log_enabled = false;
+        settings.timer_mode = TimerMode::Active;
+        assert!(store.save(settings));
+        assert_eq!(Store::open().1, Some(settings));
+    }
 }
 
 #[test]

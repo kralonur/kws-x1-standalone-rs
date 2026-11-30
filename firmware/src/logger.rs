@@ -24,6 +24,7 @@ const MAX_EVENT_ID: u32 = 0x00ff_ffff;
 const DROP_TAG: u32 = 8;
 const STOP_KIND: u32 = 9;
 const FULL: &str = "LOGGER FULL - EXPORT";
+const SESSION_LIMIT: &str = "LOGGER SESSION LIMIT";
 const PD_FULL: &str = "PD FULL - VI RECORDING";
 use embassy_sync::{
     blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel, signal::Signal,
@@ -46,6 +47,18 @@ struct Event {
     kind: u32,
 }
 static EVENTS: Channel<CriticalSectionRawMutex, Event, QUEUE_CAPACITY> = Channel::new();
+
+/// Queue PD packets while the display starts, before the writer can drain them.
+pub fn arm_boot_capture() {
+    RECORDING.store(true, Ordering::Relaxed);
+}
+
+fn discard_pd_capture() {
+    RECORDING.store(false, Ordering::Relaxed);
+    EVENTS.clear();
+    DROPPED.store(0, Ordering::Relaxed);
+}
+
 /// Called only by the passive sniffer: copy checked RX bytes, never wait or write flash.
 #[inline(never)]
 pub fn pd_packet(bytes: &[u8]) {
@@ -97,6 +110,7 @@ pub struct Writer {
     last_summary: Option<selective_log::Summary>,
     active: bool,
     stopping: bool,
+    full: bool,
     pd_full: bool,
     pd_base: usize,
     pd_index: usize,
@@ -117,6 +131,7 @@ impl Writer {
             last_summary: None,
             active: false,
             stopping: false,
+            full: false,
             pd_full: false,
             pd_base: 0,
             pd_index: 0,
@@ -134,27 +149,30 @@ impl Writer {
     pub fn message(&self) -> &'static str {
         self.message
     }
-    pub fn badge(&self) -> Option<&'static str> {
-        self.active
-            .then_some(if self.pd_full { "REC V/I" } else { "REC" })
+    pub fn badge(&self, enabled: bool) -> Option<&'static str> {
+        if self.active {
+            Some(if self.pd_full { "REC V/I" } else { "REC" })
+        } else {
+            (enabled && self.full).then_some("LOG FULL")
+        }
     }
     pub fn start(&mut self, now: u64) {
         let vi = tail(false);
         // Give VI first claim on a free sector if it has no reusable tail.
         let mut free = free_sectors();
         if vi.is_none() && free.next().is_none() {
-            self.message = FULL;
+            self.fail_full(FULL);
             return;
         }
         let pd = tail(true);
         let latest = latest_session();
         if latest >= format::MAX_SESSIONS {
-            self.message = "LOGGER SESSION LIMIT";
+            self.fail_full(SESSION_LIMIT);
             return;
         }
+        // On an auto-resumed boot the queue can already hold early packets.
         let session = latest + 1;
-        EVENTS.clear();
-        DROPPED.store(0, Ordering::Relaxed);
+        self.full = false;
         self.stopping = false;
         self.pd_full = pd.is_none() && free.next().is_none();
         (self.pd_base, self.pd_index) = pd.unwrap_or((0, 0));
@@ -174,7 +192,11 @@ impl Writer {
     fn record(&mut self) {
         self.active = true;
         self.message = if self.pd_full { PD_FULL } else { "RECORDING" };
-        RECORDING.store(!self.pd_full, Ordering::Relaxed);
+        if self.pd_full {
+            discard_pd_capture();
+        } else {
+            RECORDING.store(true, Ordering::Relaxed);
+        }
     }
 
     pub async fn flush(&mut self, now: u64, restart: bool) {
@@ -350,9 +372,7 @@ impl Writer {
         ) {
             return true;
         }
-        RECORDING.store(false, Ordering::Relaxed);
-        EVENTS.clear();
-        DROPPED.store(0, Ordering::Relaxed);
+        discard_pd_capture();
         self.pd_full = true;
         self.message = PD_FULL;
         false
@@ -398,7 +418,7 @@ impl Writer {
         }
         if base == 0 || index == format::SAMPLES {
             let Some(free) = free_sectors().next() else {
-                self.fail(FULL);
+                self.fail_full(FULL);
                 return false;
             };
             base = free;
@@ -423,8 +443,12 @@ impl Writer {
         }
         true
     }
+    fn fail_full(&mut self, message: &'static str) {
+        self.full = true;
+        self.fail(message);
+    }
     fn fail(&mut self, message: &'static str) {
-        RECORDING.store(false, Ordering::Relaxed);
+        discard_pd_capture();
         self.active = false;
         self.message = message;
     }
@@ -461,7 +485,7 @@ fn latest_session() -> u32 {
 }
 fn ready_message() -> &'static str {
     if latest_session() >= format::MAX_SESSIONS {
-        "LOGGER SESSION LIMIT"
+        SESSION_LIMIT
     } else if tail(false).is_some() || free_sectors().next().is_some() {
         "READY"
     } else {

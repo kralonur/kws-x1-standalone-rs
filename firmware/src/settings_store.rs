@@ -35,7 +35,9 @@ pub enum Status {
 pub struct Store {
     /// Sector base and the next free record, `None` when no claimed sector has room.
     next: Option<(usize, usize)>,
-    saved: Settings,
+    attempted: Settings,
+    /// Last verified settings word, including the recording switch.
+    saved_word: u32,
     status: Status,
 }
 
@@ -106,9 +108,11 @@ impl Store {
             timer_mode: found.timer.unwrap_or_default(),
             ..found.settings.unwrap_or_default()
         });
+        let attempted = loaded.unwrap_or_default();
         let store = Self {
             next,
-            saved: loaded.unwrap_or_default(),
+            attempted,
+            saved_word: attempted.encode(),
             status: Status::Saved,
         };
         (store, loaded)
@@ -123,16 +127,14 @@ impl Store {
     pub fn save_log_enabled(&mut self, enabled: bool) {
         self.save(Settings {
             log_enabled: enabled,
-            ..self.saved
+            ..self.attempted
         });
     }
 
-    /// Append `settings` unless they are what was last attempted: the
-    /// settings word, the calibration records and the FCP, AFC and timer
-    /// records, each only if it changed. One attempt per change: a failed
-    /// write is not retried, the settings stay in RAM.
+    /// Append changed records. Polling the same settings never retries a
+    /// failure, but the next change retries any uncommitted settings word.
     pub fn save(&mut self, settings: Settings) -> bool {
-        if settings == self.saved {
+        if settings == self.attempted {
             return self.status == Status::Saved;
         }
         let word = settings.encode();
@@ -148,12 +150,12 @@ impl Store {
         let mut changed = [0; 4 + FIELDS];
         let mut count = 0;
         for (record, keep) in records.iter().zip(
-            [word != self.saved.encode()]
+            [word != self.saved_word]
                 .into_iter()
-                .chain([settings.calibration != self.saved.calibration; FIELDS])
-                .chain([fcp != FcpFindings::record(self.saved.fcp_findings)])
-                .chain([afc != AfcFindings::record(self.saved.afc_findings)])
-                .chain([timer != TimerMode::record(self.saved.timer_mode)]),
+                .chain([settings.calibration != self.attempted.calibration; FIELDS])
+                .chain([fcp != FcpFindings::record(self.attempted.fcp_findings)])
+                .chain([afc != AfcFindings::record(self.attempted.afc_findings)])
+                .chain([timer != TimerMode::record(self.attempted.timer_mode)]),
         ) {
             if keep {
                 changed[count] = *record;
@@ -161,7 +163,11 @@ impl Store {
             }
         }
         let changed = &changed[..count];
-        self.saved = settings;
+        self.attempted = settings;
+        if changed.is_empty() {
+            self.status = Status::Saved;
+            return true;
+        }
         self.status = Status::NoSpace;
         let (base, mut slot, records) = match self.next {
             Some((base, slot)) if slot + RECORD * changed.len() <= base + SECTOR => {
@@ -195,8 +201,14 @@ impl Store {
         let mut written = true;
         for &record in records {
             written = write(base, slot, &[record, !record]);
-            // Move past the slot even after a failure: it may be partly programmed.
-            slot += RECORD;
+            if written && record == word {
+                self.saved_word = word;
+            }
+            // Skip a torn record, but never leave a blank slot before later
+            // writes: a reboot's scan stops at the first blank slot.
+            if written || read(slot) != BLANK || read(slot + 4) != BLANK {
+                slot += RECORD;
+            }
             if !written {
                 break;
             }

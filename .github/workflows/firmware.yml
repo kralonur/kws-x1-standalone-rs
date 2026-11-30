@@ -34,6 +34,8 @@ jobs:
           cargo clippy -p firmware --all-features --target thumbv7em-none-eabihf --locked -- -D warnings
           cargo clippy --workspace --exclude firmware --all-targets --locked -- -D warnings
           cargo test -p firmware-pack --test cli --locked
+          cargo test -p firmware-core --features logger --locked \
+            --test charging_logger --test logger_controls --test settings_store
       - name: Build release firmware and both unpackers
         run: |
           cargo build --release -p firmware --target thumbv7em-none-eabihf --locked
@@ -58,6 +60,25 @@ jobs:
           cp LICENSE-MIT LICENSE-APACHE dist/
           cd dist
           sha256sum firmware.X1C LICENSE-MIT LICENSE-APACHE > SHA256SUMS
+      - name: Build and audit the optional charging logger offline
+        run: |
+          arch=thumbv7em-none-eabihf
+          cargo build --release -p firmware --target "$arch" \
+            --target-dir target/logger --features logger --locked
+          cargo build --release -p firmware --bin unpacker --target "$arch" \
+            --target-dir target/logger-usb --features logger,usb-install --locked
+          elf=target/logger/$arch/release
+          usb=target/logger-usb/$arch/release/unpacker
+          image=target/logger/firmware.X1C
+          cargo run --release -p firmware-pack --locked -- pack \
+            --firmware "$elf/firmware" --unpacker "$elf/unpacker" --usb-unpacker "$usb" \
+            --out "$image"
+          sha=$(sha256sum "$image" | cut -d ' ' -f 1)
+          cargo run --release -p firmware-pack --locked -- audit \
+            --image "$image" --confirm-sha256 "$sha" \
+            --firmware "$elf/firmware" --unpacker "$elf/unpacker" --usb-unpacker "$usb"
+          cargo run --release -p flasher --locked -- \
+            --dry-run --image "$image" --confirm-sha256 "$sha"
       - name: Check whether the image can be distributed
         id: distribution
         working-directory: dist

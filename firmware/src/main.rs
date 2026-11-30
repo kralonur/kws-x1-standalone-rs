@@ -1166,7 +1166,9 @@ async fn meter_task(
 
     #[cfg(feature = "logger")]
     if saved.log_enabled {
-        journal.start(Instant::now().as_millis());
+        // Auto-resumed sessions use boot-relative time, including PD packets
+        // buffered before the display was ready.
+        journal.start(Instant::MIN.as_millis());
     }
 
     loop {
@@ -1476,7 +1478,7 @@ async fn meter_task(
                         },
                     );
                     #[cfg(feature = "logger")]
-                    if let Some(badge) = journal.badge() {
+                    if let Some(badge) = journal.badge(input.settings.log_enabled) {
                         ui::logger::draw_recording_badge(&mut Canvas(frame), badge);
                     }
                 }
@@ -1691,7 +1693,7 @@ async fn meter_task(
                             canvas,
                             &header,
                             detail,
-                            core::iter::once(pd::lines(observation))
+                            &mut core::iter::once(pd::lines(observation))
                                 .chain(pd::startup_lines(observation))
                                 .chain(pd::caps_lines(observation))
                                 .map(pd::widen)
@@ -1734,7 +1736,7 @@ async fn meter_task(
                                 canvas,
                                 &header,
                                 detail,
-                                (0..partner + qc_sections + 3).map(|section| {
+                                &mut (0..partner + qc_sections + 3).map(|section| {
                                     if section < offer {
                                         pd::partner_lines(observation, section)
                                     } else if section < scp_section {
@@ -1779,7 +1781,7 @@ async fn meter_task(
                             canvas,
                             &header,
                             detail,
-                            (0..pd::cable_sections(observation)).map(|section| {
+                            &mut (0..pd::cable_sections(observation)).map(|section| {
                                 let svid =
                                     pd::cable_svid_index(observation, section).and_then(|index| {
                                         firmware_core::pd_svids::Store::at(&CABLE_SVID_STORE, index)
@@ -1823,7 +1825,8 @@ async fn meter_task(
                                 sections.chain(core::iter::once_with(|| journal.system_lines()));
                             #[cfg(feature = "flash-probe")]
                             let sections = sections.chain([flash_probe::lines()]);
-                            ui::draw_detail(canvas, &header, detail, sections, top, scrolling)
+                            let mut sections = sections;
+                            ui::draw_detail(canvas, &header, detail, &mut sections, top, scrolling)
                         }
                     };
                     detail_sender.send_if_modified(|current| {
@@ -2169,6 +2172,10 @@ async fn main(spawner: Spawner) {
             PD_EXECUTOR_PRIORITY << (u8::BITS as u8 - hc32f460_pac::NVIC_PRIO_BITS),
         );
         if upper_installed {
+            #[cfg(feature = "logger")]
+            if settings.log_enabled {
+                logger::arm_boot_capture();
+            }
             PD_EXECUTOR.start(PD_EXECUTOR_LINE).spawn(
                 pd_task::run(pd_input, pc13_input, boot, cable_test_skipped).expect(ONE_SPAWN),
             );

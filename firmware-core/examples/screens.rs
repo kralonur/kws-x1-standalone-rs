@@ -809,7 +809,7 @@ fn detail<const W: usize>(
         canvas,
         &tabs(Tab::detail(page), Level::Page, passthrough, &mut strip),
         page,
-        sections,
+        &mut sections.into_iter(),
         top,
         true,
     );

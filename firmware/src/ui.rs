@@ -3672,13 +3672,14 @@ fn scrollbar<D: DrawTarget<Color = Rgb565>>(
 
 /// A detail page in `page`'s colour: the non-blank rows of `sections` from
 /// row `top`, with a scrollbar lit while `scrolling`. Rows are [`Lines`]
-/// wide, or up to [`WIDE_COLUMNS`].
-#[cfg_attr(feature = "logger", inline(never))]
+/// wide, or up to [`WIDE_COLUMNS`]. Share the renderer between pages with
+/// the same row width rather than compiling it for each section iterator.
+#[inline(never)]
 pub fn draw_detail<D: DrawTarget<Color = Rgb565>, const WIDTH: usize>(
     target: &mut D,
     header: &Header<'_>,
     page: Detail,
-    sections: impl IntoIterator<Item = [[u8; WIDTH]; 8]>,
+    sections: &mut dyn Iterator<Item = [[u8; WIDTH]; 8]>,
     top: u16,
     scrolling: bool,
 ) -> ListView {
@@ -3687,7 +3688,7 @@ pub fn draw_detail<D: DrawTarget<Color = Rgb565>, const WIDTH: usize>(
     draw_header(target, header);
     let mut rows = 0u16;
     let mut view = ListView::default();
-    for (section, lines) in sections.into_iter().enumerate() {
+    for (section, lines) in sections.enumerate() {
         for (index, line) in lines.iter().enumerate() {
             let mut printable = [b' '; WIDTH];
             for (cell, &byte) in printable.iter_mut().zip(line) {
