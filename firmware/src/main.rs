@@ -608,8 +608,8 @@ async fn tilt_task(input: InputPin) {
     // One physical tilt makes the LIS3DH emit a burst of short pulses, and the
     // gaps inside that burst can exceed any short pre-flip window (a longer one
     // produced three flips per tilt). So the flip happens *immediately* on the
-    // first edge — the sensor threshold is then reconfigured, which is what
-    // actually ends the burst — and everything that follows is suppressed by a
+    // first edge (the sensor threshold is then reconfigured, which is what
+    // actually ends the burst), and everything that follows is suppressed by a
     // refractory lockout. Edges latched during the lockout are drained so the
     // next tilt starts clean.
     //

@@ -169,7 +169,7 @@ pub fn sink_tx_allowed(status0: u8, status1: u8, rp_required: bool) -> bool {
 /// A refused sample that is only SinkTxNG: quiet line, empty RX FIFO and Rp
 /// 1.5 A.
 ///
-/// **NOT STANDARD — deliberate deviation from USB PD section 7.2** ("the Sink
+/// **NOT STANDARD: deliberate deviation from USB PD section 7.2** ("the Sink
 /// Shall Not initiate an AMS" while Rp is SinkTxNG). This requires explicit
 /// caller policy; see `docs/SAFETY.md`.
 ///

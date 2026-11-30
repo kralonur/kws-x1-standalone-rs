@@ -1,0 +1,285 @@
+# Charging protocols and charger tests
+
+[Project home](../README.md) · [Meter guide](meter-guide.md) · [Safety contract](SAFETY.md)
+
+- [SCP](#scp), [FCP](#fcp), and [AFC](#afc)
+- [Quick Charge](#quick-charge)
+- [Full charger offer and 5 A without a cable](#full-charger-offer-and-5-a-without-a-cable)
+
+## SCP
+
+The [SCP screen](meter-guide.md#11-scp) shows each field. Open **Trigger → SCP** and press OK. Under PD, the first OK switches to a
+PD-silent boot; press OK on SCP again to test. The probe performs BC1.2 entry,
+checks its D+ drive against 2.6–3.0 V, then reads adapter type 0x7E, with
+0x80/0x81 fallback when appropriate, and the read-only rating registers
+(voltage and current ranges, steps and rated power). Each read gets up to
+three attempts. Rated power is shown only when the charger reports it. Back
+stops the probe.
+
+### Output control
+
+When the charger reports complete ratings (voltage and current ranges, both
+steps and rated power), OK on the SCP page opens the setpoint: Left/Right
+change the voltage like PPS (20 mV, 100 mV held, rounded up to whole
+reported steps), OK moves to the current limit (50 mA, 250 mA held), and a
+final OK applies it. Nothing is written before that
+OK. The meter then re-enters SCP, re-reads the ratings, checks the request
+against them, the rated power and its own 4–30 V / 5 A envelope, and enables
+protocol output mode with D+ and temperature protection left on and a 2 s
+watchdog. Current is lowered before a voltage change and raised only after
+it. Every write is read back and never retried. The session is refreshed
+every 500 ms.
+
+The output counts as `ACTIVE` once VBUS is within 5% of the setpoint; it
+must get there within 2 s and stay there. A missed setpoint, protection or
+mode loss, readback mismatch or failed transaction ends the request and
+releases the lines, so the charger's D+ protection and watchdog return it to
+5 V; OK starts a new request. Back only cancels an edit, restoring the
+preview to the output in force, or leaves the page: like Quick Charge, the
+output stays in force on other screens. Hold OK on the SCP page stops it:
+the meter restores ordinary output mode and releases the lines, which pass
+to Quick Charge only once VBUS is back at 5 V or 4 s have passed. No authentication registers are written.
+
+Charger info retains the result; the overview says `SCP` / `detected, 5V`
+only with confirmed evidence at default VBUS, not as an active SCP power
+contract. Existing PD and QC requests take precedence. Full scans run this
+identification after QC and before PD/cable checks. Failures remain unverified.
+
+This is an active digital probe, not passive voltage-signature detection.
+`LINE LEVEL CHECK FAILED`
+means the drive/idle check refused transmission; `EDGE TIMING FAILED` or
+`NO DIGITAL RESPONSE` does not establish that the charger lacks SCP.
+
+The portable detector lives in the `scp` module of `single-wire-protocols`
+in the charging-protocols workspace. Its source is selected in the root
+`Cargo.toml`. Nothing is flashed automatically.
+
+## FCP
+
+The [FCP screen](meter-guide.md#12-fcp) shows each field. Open **Trigger → FCP** and press OK. Under PD, the first OK switches to a
+PD-silent boot; press OK on FCP again to test. The probe uses the same entry
+and line checks as SCP, then reads the charger's FCP capability (0x21), each
+output voltage it lists (0x30 onwards) and its rated power (0x22). A charger
+that rejects those registers or lists voltages out of order shows `NO FCP`
+with `NO FCP VOLTAGES`. Back stops the probe. The result also shows on the
+Charger page, and the full scan runs this probe after SCP.
+
+Once a charger is found, the page lists its voltages and `OFF`. OK opens the
+choice and a second OK requests the previewed voltage. The meter re-enters
+FCP, clears the charger's latched fault flags (0x28), writes the voltage
+(0x2C), reads it back and applies it (0x2B), then checks the flags every
+500 ms and before each change. The lowest voltage is usually 5.2 V, the
+draft standard's default. The
+output counts as `ACTIVE` once VBUS is within 5% of the voltage; it must get
+there within 2 s and stay there. A fault flag, readback mismatch, missed
+voltage or failed transaction ends the request and releases the lines; the
+reason shows at the bottom. `OFF` or hold OK sets the lowest voltage again
+and releases the lines, which pass to Quick Charge only once VBUS is back at
+5 V or 4 s have passed.
+
+Registers and sequencing follow Huawei's public FCP driver, cited in
+the `fcp` module of `single-wire-protocols`. Not yet tried on hardware.
+
+## AFC
+
+The [AFC screen](meter-guide.md#13-afc) shows each field. Open **Trigger → AFC** and press
+OK. Under PD, the first OK switches to a PD-silent boot and automatically
+starts AFC detection after the restart. The probe uses the same BC1.2 entry
+as SCP but keeps D+ at
+0.6 V rather than raising it, checks D+ is there, then
+sends AFC's 5 V request (`0x08`) over the same electrical interface, but
+with AFC-specific framing. Detection requires the complete response-ping
+sequence, not just one ping. As in Samsung's driver, response data is skipped
+rather than interpreted as an acknowledgement or capability byte. Nothing
+answering the initial ping shows `NO AFC` with `NO DIGITAL RESPONSE`; an
+incomplete exchange leaves support unverified. Back stops the probe. The
+result also shows on the Charger page, and the full scan runs this probe
+after FCP.
+
+Once a charger is found, the page lists 5 V, 9 V and `OFF`. OK opens the
+choice and a second OK requests the previewed voltage: the meter re-enters
+and sends 5 V's `0x08` or 9 V's `0x46`. This AFC path reads no status
+registers and configures no watchdog. If an acknowledged request does not
+change VBUS to the target, it repeats up to five request groups in total,
+at least 300 ms apart, without restarting the original 2 s deadline.
+The output counts as `ACTIVE` once VBUS is within 5% of the voltage and
+must stay there; an applied output gets no periodic AFC traffic. A missed voltage or failed exchange ends the request and
+sends a best-effort reset and releases the lines; the reason shows at the
+bottom. `OFF` or hold OK uses Samsung's 100-UI (16 ms) D− reset pulse and
+releases the lines. Shutdown waits for 5 V for at most 4 s; that timeout
+releases ownership but does not authorize a Quick Charge entry while VBUS
+is still raised or unmeasured.
+
+Request bytes, 160 µs UI, UI-spaced response-ping sampling and count bounds,
+trailing sync, the 2 ms response-data skip, 200 µs final gap and reset pulse
+are based on the nominal values in the
+[public AFC driver](https://github.com/gta7lite/android_kernel_samsung_mt6765/blob/de3c7f5140460fd449a970613f94f7c16c7f579c/drivers/power/supply/afc_charger_intf.c)
+and [header](https://github.com/gta7lite/android_kernel_samsung_mt6765/blob/de3c7f5140460fd449a970613f94f7c16c7f579c/drivers/power/supply/afc_charger_intf.h).
+These are community-hosted implementation references, not a public normative
+AFC specification. The reference's delay macro is platform-tuned; this PHY
+uses nominal intervals rather than copying its delay compensation.
+AFC detection and 5 V/9 V switching have been tested on a charger; this is
+not broad charger compatibility or electrical qualification.
+
+## Quick Charge
+
+Quick Charge asks the charger for a higher voltage over D+ and D− instead of
+PD. The QC 2.0 and QC 3.0 screens drive it; the overview names it while the
+charger follows.
+
+**Switching out of PD.** Under a PD contract a USB-C charger ignores Quick
+Charge, so the Quick Charge screens show only `PD MODE`, and the PD Profiles
+and PPS screens stay in use. OK there (`< > tabs  OK switch to QC, up to 20V`)
+switches: the meter restarts the charger with a Hard Reset and boots with PD
+silent (Rd held, nothing acknowledged), so the charger falls back to non-PD
+5 V and takes Quick Charge. The charger may restart one or two more times
+before it settles. The meter comes back on the Quick Charge screen it left
+and tests the charger at once. OK on the PD Profiles or PPS screen
+(`LEGACY MODE`) switches back the same way, into PD, and the meter comes back on
+that screen. The meter stops saving the switch once the charger had 10 s to
+settle, so the next plug-in starts with PD again.
+
+**The test** (`TESTING THE CHARGER`) runs the first time Quick Charge starts
+in a boot, without a PD contract on OK, or straight after the switch out of
+PD. It holds D+ at 0.6 V until the charger releases D−, then requests Quick
+Charge 3.0 continuous mode and three 200 mV steps up from 5 V, then 5 V
+again (a charger ignored fixed requests sent straight from continuous mode),
+9, 12 and 20 V, and ends at 5 V. The checked requests all raise the output,
+so a slowly falling VBUS cannot hide the steps. **It puts up to 20 V on the
+output port**, so disconnect anything that cannot take that first. It ends
+in `NO CHARGING PORT` (D+ and D− are not shorted) or `NO QUICK CHARGE` (D−
+never went low) when the charger has no Quick Charge.
+
+**Fixed voltages (2.0).** After the test the QC 2.0 choice opens at 5 V:
+Left/Right choose among the voltages the charger took, and OK requests one and
+closes the choice; Back closes it without a request. OK reopens it at the
+voltage in force. The request stays in force while other screens show, so the
+overview can watch it. `OFF` releases D+/D−, and the charger returns to plain
+USB at 5 V.
+
+**Steps (3.0).** On the QC 3.0 screen OK starts continuous mode at 5 V;
+Left/Right then move the output by 0.2 V (held, they repeat), from 3.6 V up
+to 12 V (20 V on a Class B charger), one step per 100 ms scan. OK or Back
+stops adjusting; the output stays where the steps put it while other screens
+show. OK reopens it there, and `OFF` on the QC 2.0 screen ends the steps.
+
+**Checking the output.** Quick Charge never confirms a request, so the meter
+watches VBUS: a request whose output has not moved halfway after 610 ms (the
+charger's 60 ms filter plus PD's 550 ms supply transition limit) shows
+`IGNORED`.
+
+## Full charger offer and 5 A without a cable
+
+**The full scan.** Hold OK on the Charger screen (`HOLD OK: FULL RESCAN`). A
+charger ignores Quick Charge under a PD contract, so the meter:
+
+1. Restarts the charger with a Hard Reset into a boot with PD silent, and
+   runs the Quick Charge test on the QC 2.0 screen (it may restart once or
+   twice more first; it carries on). Back abandons the scan.
+2. Keeps the QC result, performs read-only SCP, FCP and then AFC
+   identification, releasing the data lines and checking VBUS at 5 V after
+   each. Source restarts resume the stage they interrupt.
+3. Saves the results, restarts the charger into PD, asks for the EPR offer by
+   itself, and opens the Charger screen with the offer, the EPR offer, the
+   QC, SCP, FCP and AFC sections and the charger's answers. With the plug in the charger
+   that boot is the 5 A cable test below.
+
+Without PD, QC, SCP, FCP and AFC identification run directly and finish on Charger
+info, without a PD restart.
+
+The output goes up to 20 V during the scan.
+
+USB PD chargers only offer more than 3 A (for example 20 V 5 A, or PPS 5 A)
+when they know the cable can carry it. A 5 A cable proves that with an
+electronic marker ("e-marker"): a small chip in the plug that answers the
+charger's SOP' `Discover Identity` question with a Passive Cable VDO saying
+"5 A". Without that answer the charger caps every object at 3 A.
+
+When the meter's own plug sits directly in the charger, there is no cable:
+the meter's plug *is* the cable. For a capability test the meter can answer
+that question itself, as the source firmware did. It does so only in the
+**5 A cable test**. Otherwise it stays silent, and the charger offers what it
+would through any 3 A cable.
+
+**Running the test.** It is the last part of the full scan: on the charger
+page, hold OK (`HOLD OK: FULL RESCAN`). The charger asks the cable question only
+right after plug-in, so the meter restarts the charger to be asked again:
+
+1. After the scan's Quick Charge part, it saves a one-boot "cable test" mode
+   with the settings.
+2. It sends a Hard Reset. The charger removes VBUS and VCONN, which powers the
+   meter off, then turns them back on and starts over as at plug-in.
+3. That boot reads and clears the mode. It opens the charger page, answers the
+   cable question as a 5 A cable, and asks for the EPR list by itself.
+
+During the test the meter stays on the charger page at the boot's 5 V: it
+only scrolls, asks for the EPR list again (hold OK) or ends the test. Other
+pages and profile selection are locked out, in the buttons and again in the PD
+session.
+
+During the test the `CAPABILITIES` heading also names how that boot started:
+`POWER` alone is the expected power cycle. The test runs only on a boot that
+follows a power-up, after its one-boot mode was cleared and read back. A boot
+after any reset without power loss (for example one during that clear), or a
+failed clear, runs normally on the charger page with `5A TEST DID NOT START`;
+the mode is then cleared once the meter is up, and holding OK tries again. So
+no reset can repeat the test.
+
+**Back** on the charger page during the test restarts the same way into normal
+mode. A meter powered another way through the VBUS drop sees VBUS go and come
+back, then resets itself.
+
+Releasing Rd instead, so the charger would see an unplug, does not work: the
+charger kept VBUS on, and the meter's next boot got no Source_Capabilities
+(`ERR:0028`).
+
+Answering is a deliberate stretch of USB PD: only a real, certified cable's
+e-marker is meant to answer SOP'. It also tells the charger that the whole path
+can carry 5 A, so a load on the meter's output must then be connected with a
+5 A cable.
+
+In the test:
+
+1. **Spot the setup at startup.** A charger drives Rp on both CC pins of its
+   receptacle, so the meter sees Rp on both. The charger also powers VCONN on
+   the plug's second CC pin, the pin a cable's e-marker would use. The CC check
+   compares each pin against a 2.1 V threshold, which is above any valid
+   Rd-line level (max 2.04 V). One pin above it is the VCONN pin, so the charger
+   talks on the other pin.
+2. **Start immediately.** The charger asks the cable question only in the first
+   moments after attach and gives up after about 20 unanswered tries. So the
+   meter picks the talking pin from the voltages instead of listening for
+   traffic first, and starts its PD session at once with SOP' reception on.
+3. **Answer as a 5 A passive cable.** A SOP' `Discover Identity` from the
+   charger is acknowledged and answered with an ACK carrying the Cable Plug
+   flag, an ID Header (passive cable, Type-C plug), and a Passive Cable VDO for
+   5 A, 20 V, USB 2.0 (`firmware/src/pd_spr_phy.rs`, `EMARKER`). Other SOP'
+   messages get their GoodCRC and no reply, like a cable without modes.
+4. **The charger raises its offer.** From then on Source_Capabilities show the
+   5 A objects, as with a real 5 A cable.
+
+**EPR objects.** The 28 V and higher objects are sent only on request. Once a
+charger whose first object sets EPR Mode Capable gives a contract, the meter
+sends `EPR_Get_Source_Cap` by itself, then collects the chunked
+`EPR_Source_Capabilities` answer. The page then lists every object the charger
+has. The query alone does not enter EPR mode.
+Confirming a supported 28 V or EPR AVS profile starts entry and reports entry
+failure in the UI. Selecting an SPR profile exits through an SPR-object
+EPR_Request; stopping first establishes a 5 V SPR contract and exits EPR mode,
+and completes even if Back is released during the exit. A real EPR cable is
+required; the fake marker is unchanged. With the meter's plug straight in the
+charger there is no cable, so the profile and AVS pages leave EPR out; the
+charger page still lists it. If the charger keeps the line busy, the
+query is retried a bounded number of times, and the page then says to hold OK
+again.
+
+**Sending while the plug sits in the charger.** In this setup the talking pin can
+show the plain default Rp level instead of the PD 3 "you may send" level. A
+quiet default level for 100 ms is treated like the already-approved stale
+"wait" level, so the meter can still start its own requests.
+
+The meter itself is rated 4-30 V, 0-12 A, so 5 A through its plug is within
+its rating. This is only done with the meter's plug in the charger and during
+the test; with a real cable in between, the cable answers for itself. Without
+the test, the cable page reads `NOT ACTING AS 5A CABLE`, and the charger page
+marks objects that are only offered at 5 A with `*`.
