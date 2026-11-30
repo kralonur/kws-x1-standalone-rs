@@ -29,9 +29,6 @@ struct Args {
     /// Query mode without flashing. Performs device I/O.
     #[arg(long)]
     info: bool,
-    /// Exact USB manufacturer label used when building a two-stage image.
-    #[arg(long, conflicts_with = "info")]
-    installer_manufacturer: Option<String>,
     /// Exact HIDAPI path (not necessarily a Linux /dev path).
     #[arg(long)]
     device: Option<String>,
@@ -114,9 +111,12 @@ fn run(args: Args) -> Result<()> {
         return Ok(());
     }
     let usb = if let Some(part) = &plan.usb {
-        let manufacturer = args.installer_manufacturer.as_deref()
+        let manufacturer = option_env!("KWS_INSTALLER_MANUFACTURER")
             .filter(|label| !label.trim().is_empty())
-            .context("Two-stage images require --installer-manufacturer matching KWS_INSTALLER_MANUFACTURER used to build the unpacker")?;
+            .context(
+                "This flasher has no two-stage installer identity. Use the official flasher \
+                 or rebuild with the same KWS_INSTALLER_MANUFACTURER as the USB unpacker",
+            )?;
         Some((part, manufacturer))
     } else {
         None

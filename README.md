@@ -1866,9 +1866,9 @@ hash-confirmed image against the supplied builds. Both emit JSON reports to
 stdout and never access USB hardware.
 
 For the optional two-stage fallback below, export `KWS_INSTALLER_MANUFACTURER`
-with a domain you own or an email address you control. There is no built-in
-identity. For a standalone-only build, skip the USB unpacker build and omit
-`--usb-unpacker "$USB"` from both commands.
+with a domain you own or an email address you control. Build both the USB
+unpacker and flasher with that value. For a standalone-only build, skip the
+USB unpacker build and omit `--usb-unpacker "$USB"` from both commands.
 
 ```sh
 cargo fw
@@ -1899,16 +1899,16 @@ in the release, and `release` breaks the sizes down per region.
 
 If the standalone image won't fit, the packer appends the upper region for the
 flasher to send over USB after the bootloader step. The format is selected
-at packaging time; the [flashing command](#validate-query-and-flash) requires
-the matching manufacturer label for two-stage images.
+at packaging time; the [flashing command](#validate-query-and-flash) is the same
+for both formats.
 
 <details>
 <summary>Force a two-stage build for local testing</summary>
 
 Use the commands above, replacing `--unpacker "$ELF/unpacker" --usb-unpacker "$USB"`
 with `--unpacker "$USB" --usb-install` in both `pack` and `audit`. For hardware
-validation, build the USB unpacker with your own `KWS_INSTALLER_MANUFACTURER`
-and pass the same label to the flasher. Do not redistribute these test builds.
+validation, build both the USB unpacker and flasher with your own
+`KWS_INSTALLER_MANUFACTURER`. Do not redistribute these test builds.
 
 On one meter under Linux, a two-stage build with a private test ID completed
 in one flasher run and booted. A separate test paused after erasing the first
@@ -2129,8 +2129,8 @@ and needs separate authorization; mode `0` means bootloader. It cannot be combin
 The flasher identifies the image format and shows progress for each stage.
 Add `--verbose` (or `-v`) for image details and per-batch USB diagnostics.
 
-For a two-stage image, add `--installer-manufacturer "<exact-label>"` to the
-flash command, using the label compiled into that image's USB unpacker.
+For a two-stage image, use a flasher built with the same installer identity
+as the firmware. Release builds use the same CI setting automatically.
 Connect only one meter. The flasher stops before writing if it sees both a
 bootloader and a matching waiting installer. For a standalone
 image, if multiple matching HID paths are found, use `--device "<HIDAPI-path>"`
@@ -2197,8 +2197,10 @@ only after validation and every package job succeed. Flasher releases are
 independently versioned; `firmware-v*` tags do not trigger this workflow.
 Each archive listed above gets a `.sha256` checksum file.
 
-After committing and pushing the release source, use an unused version matching
-the flasher package version, for example:
+Set the `KWS_INSTALLER_MANUFACTURER` GitHub Actions repository variable before
+publishing a flasher release. CI compiles this same value into the flasher and
+the USB unpacker. After committing and pushing the release source, use an unused
+version matching the flasher package version, for example:
 
 ```sh
 git tag flasher-v0.1.1

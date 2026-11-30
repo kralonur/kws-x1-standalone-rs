@@ -21,12 +21,22 @@ on:
 permissions:
   contents: read
 
+env:
+  KWS_INSTALLER_MANUFACTURER: ${{ vars.KWS_INSTALLER_MANUFACTURER }}
+
 jobs:
   check:
     runs-on: ubuntu-24.04
     # Bound validation time without the default six-hour runner budget.
     timeout-minutes: 20
     steps:
+      - name: Require the installer identity for release builds
+        if: startsWith(github.ref, 'refs/tags/flasher-v')
+        run: |
+          if [[ ! "$KWS_INSTALLER_MANUFACTURER" =~ [^[:space:]] ]]; then
+            echo 'Set the KWS_INSTALLER_MANUFACTURER repository variable before releasing.' >&2
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

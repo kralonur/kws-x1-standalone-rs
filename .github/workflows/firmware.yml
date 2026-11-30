@@ -16,8 +16,8 @@ jobs:
     # Bound compilation and offline packaging without the six-hour default.
     timeout-minutes: 20
     env:
-      # Offline checks only; the distribution step rejects two-stage images.
-      KWS_INSTALLER_MANUFACTURER: ci-only.invalid
+      # Use the same identity as the flasher; the fallback is for offline checks.
+      KWS_INSTALLER_MANUFACTURER: ${{ vars.KWS_INSTALLER_MANUFACTURER || 'ci-only.invalid' }}
     defaults:
       run:
         shell: bash
