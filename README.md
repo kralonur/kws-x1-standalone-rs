@@ -1937,10 +1937,11 @@ follow the [flashing error guidance](#recover-from-an-interrupted-update).
 An offline audit is not runtime or safety qualification; neither an audit nor
 a matching hash authorizes flashing.
 
-### Optional charging logger
+### Charging Logs
 
-The `logger` feature is off by default. Use unstripped ELFs and the guarded
-unpackers built with the same feature:
+Firmware releases from v0.13.0 include Charging Logs, with recording initially
+off. For source builds, enable the `logger` feature explicitly. Use unstripped
+ELFs and the unpackers built with the same feature:
 
 ```sh
 cargo build --release -p firmware --target thumbv7em-none-eabihf --features logger --locked
@@ -1997,23 +1998,23 @@ non-logger firmware, which can use part of this range for code.
 `.github/workflows/firmware.yml` runs on pull requests, pushes to `main`, manual
 runs and **`firmware-v*` tags**, independently of flasher releases. It checks
 formatting, firmware Clippy (including diagnostics), and the offline packaging
-regressions, then builds normal release firmware **without diagnostic features**
-for `thumbv7em-none-eabihf`. It also builds and audits the optional charging
-logger separately without publishing that image.
+regressions, then builds release firmware with Charging Logs and **without
+diagnostic features** for `thumbv7em-none-eabihf`. It also builds and audits
+firmware without Charging Logs separately.
 
 Every run packs the release `.X1C` from those builds, runs the offline image audit,
-and validates it with the Rust flasher's `--dry-run`. No original firmware file,
-download URL, firmware-specific repository variables or secrets are needed.
-It never opens USB hardware or flashes a device. Invalid applications, containers
-or failed audits block publication. Generated release files live in the ignored
-`dist/` directory; it is build output, not source code.
+and validates it with the Rust flasher's `--dry-run`. CI never opens USB hardware
+or flashes a device. Invalid applications, containers or failed audits block
+publication. Generated release files live in the ignored `dist/` directory.
 
-For standalone images, CI provides a `firmware` build artifact with the image
-and packaging/audit JSON reports. CI audits two-stage images but does not upload
-or release them until the final USB ID is validated and a compatible flasher
-has been released. Pushing an unused `firmware-v` tag publishes an eligible
-build as a [GitHub Release](https://github.com/kralonur/kws-x1-standalone-rs/releases)
-after all checks pass. For example, after committing and pushing the source:
+The `firmware` CI artifact contains the image, checksums, and packaging/audit
+reports. Before tagging a two-stage release, test the candidate image on the
+meter with the published flasher, check that it boots normally, and set the
+`KWS_APPROVED_TWO_STAGE_SHA256` GitHub Actions repository variable to that image's
+lowercase SHA-256. Publication fails if the tagged build differs from the
+tested image. Pushing an unused `firmware-v` tag publishes an eligible build
+as a [GitHub Release](https://github.com/kralonur/kws-x1-standalone-rs/releases)
+after the checks pass. For example, after committing and pushing the source:
 
 ```sh
 git tag firmware-v0.1.0
@@ -2129,8 +2130,9 @@ and needs separate authorization; mode `0` means bootloader. It cannot be combin
 The flasher identifies the image format and shows progress for each stage.
 Add `--verbose` (or `-v`) for image details and per-batch USB diagnostics.
 
-For a two-stage image, use a flasher built with the same installer identity
-as the firmware. Release builds use the same CI setting automatically.
+For two-stage firmware releases, use flasher **v0.3.1 or newer**. For local
+two-stage builds, compile the flasher with the same installer identity as
+the USB unpacker.
 Connect only one meter. The flasher stops before writing if it sees both a
 bootloader and a matching waiting installer. For a standalone
 image, if multiple matching HID paths are found, use `--device "<HIDAPI-path>"`
