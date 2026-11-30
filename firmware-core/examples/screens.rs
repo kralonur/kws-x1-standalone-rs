@@ -1,11 +1,9 @@
-//! Draws the README screenshots with the firmware's own page code, included
-//! from `firmware/src` unchanged. Each page gets the values a photo of the
-//! meter showed, so a screenshot shows what the meter showed then, laid out
-//! as the current firmware draws it. Calibration, with no photo, gets
-//! example values.
+//! Draws the documentation screenshots using the firmware's page code from
+//! `firmware/src`. Values come from meter photos where available; some screens
+//! use illustrative values or states.
 //!
-//! `cargo run -p firmware-core --example screens --locked -- <directory>`
-//! writes one lossless WebP per page into `<directory>`.
+//! `cargo run -p firmware-core --example screens --features logger --locked -- <directory>`
+//! writes lossless WebPs with the release firmware's Charging Logs UI.
 
 use std::convert::Infallible;
 use std::fs::File;
@@ -117,7 +115,7 @@ static FRAME_MS: AtomicU32 = AtomicU32::new(6);
 static BUTTON_GAP_MS: AtomicU32 = AtomicU32::new(18);
 
 /// Each panel pixel becomes a square this many pixels wide, so the small
-/// fonts stay sharp at the README's display width.
+/// fonts stay sharp at the guides' display width.
 const SCALE: u32 = 4;
 /// The heartbeat dot's colour on a healthy bus (`ui`'s cyan).
 const HEARTBEAT: Rgb565 = Rgb565::new(6, 54, 31);
@@ -1109,6 +1107,31 @@ fn settings(canvas: &mut Canvas) -> Result<()> {
     Ok(())
 }
 
+/// Charging Logs menu with recording enabled.
+#[cfg(feature = "logger")]
+fn charging_logs(canvas: &mut Canvas) -> Result<()> {
+    use firmware_core::buttons::LogFocus;
+
+    ui::logger::draw_menu(
+        canvas,
+        &Header::Settings,
+        LogFocus::Recording,
+        true,
+        "RECORDING",
+        settings_store::Status::Saved,
+        0,
+    );
+    Ok(())
+}
+
+/// Passthrough Overview with an active recording, as drawn after the meter page.
+#[cfg(feature = "logger")]
+fn recording_overview(canvas: &mut Canvas) -> Result<()> {
+    passthrough_overview(canvas)?;
+    ui::logger::draw_recording_badge(canvas, "REC");
+    Ok(())
+}
+
 /// No photo yet: the current step, a reference meter reading 2.000 A while
 /// this one reads 2.016 A.
 fn calibration(canvas: &mut Canvas) -> Result<()> {
@@ -1147,7 +1170,7 @@ fn main() -> Result<()> {
             .nth(1)
             .context("usage: screens <output directory>")?,
     );
-    let pages: [(&str, Draw); 27] = [
+    let pages: &[(&str, Draw)] = &[
         ("overview_screen", overview),
         ("lines_screen", lines),
         ("energy_screen", energy),
@@ -1172,11 +1195,15 @@ fn main() -> Result<()> {
         ("cable_details_screen", cable_details),
         ("system_screen", system),
         ("settings_screen", settings),
+        #[cfg(feature = "logger")]
+        ("charging_logs_screen", charging_logs),
         ("calibration_screen", calibration),
         ("passthrough_overview_screen", passthrough_overview),
+        #[cfg(feature = "logger")]
+        ("recording_overview_screen", recording_overview),
         ("pd_sniff_screen", pd_sniff),
     ];
-    for (name, draw) in pages {
+    for &(name, draw) in pages {
         let mut canvas = Canvas::new();
         draw(&mut canvas)?;
         save(&directory, name, &canvas)?;
@@ -1188,10 +1215,7 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
     use firmware_core::settings::ScpFindings;
-    use pd_protocol::{
-        pd_partner::Answer,
-        pd_port::{Identity, Objects},
-    };
+    use pd_protocol::{pd_partner::Answer, pd_port::Identity};
 
     // Moving the serial must preserve the stock format for erased, short and
     // full-width serial words, without truncating identification data.

@@ -2792,8 +2792,7 @@ pub fn draw_upper_missing<D: DrawTarget<Color = Rgb565>>(target: &mut D) {
     );
 }
 
-// The host screen example includes this module without firmware features.
-#[cfg(target_os = "none")]
+#[cfg(feature = "logger")]
 pub mod logger;
 
 fn notice<D: DrawTarget<Color = Rgb565>>(target: &mut D, title: &str, detail: &str, color: Rgb565) {

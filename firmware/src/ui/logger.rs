@@ -1,5 +1,3 @@
-#![cfg(feature = "logger")]
-
 use super::*;
 use firmware_core::buttons::LogFocus;
 
