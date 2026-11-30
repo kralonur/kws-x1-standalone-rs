@@ -10,8 +10,7 @@ use crate::{
 /// Shared generic HID ID; the flasher also matches both strings.
 pub const VID: u16 = 0x16c0;
 pub const PID: u16 = 0x05df;
-pub const MANUFACTURER: &str = "usb.pd.epr.240w@gmail.com";
-pub const PRODUCT: &str = "KWS-X1 Installer";
+pub const PRODUCT: &str = "KWS X1 Standalone Flasher";
 
 pub const REPORT_BYTES: usize = 64;
 /// Region bytes carried by one DATA report, after its 8-byte header.

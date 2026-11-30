@@ -4,7 +4,7 @@ use crate::report_progress;
 use anyhow::{Context, Result, bail, ensure};
 use firmware_image::{
     SECTOR_BYTES,
-    link::{self, DATA_BYTES, Identity, MANUFACTURER, PID, PRODUCT, Reply, Report, Status, VID},
+    link::{self, DATA_BYTES, Identity, PID, PRODUCT, Reply, Report, Status, VID},
 };
 use hidapi::{HidApi, HidDevice};
 use std::{
@@ -159,16 +159,19 @@ pub fn install(port: &impl Port, part: &Part) -> Result<Outcome> {
     bail!("The upper region is empty")
 }
 
+/// Product label of already-built two-stage images, for installer recovery.
+const LEGACY_PRODUCT: &str = "KWS-X1 Installer";
+
 /// Paths of attached installers.
-pub fn installers(api: &mut HidApi) -> Result<Vec<String>> {
+pub fn installers(api: &mut HidApi, manufacturer: &str) -> Result<Vec<String>> {
     api.refresh_devices().context("Listing HID devices")?;
     Ok(api
         .device_list()
         .filter(|device| {
             device.vendor_id() == VID
                 && device.product_id() == PID
-                && device.manufacturer_string() == Some(MANUFACTURER)
-                && device.product_string() == Some(PRODUCT)
+                && device.manufacturer_string() == Some(manufacturer)
+                && matches!(device.product_string(), Some(PRODUCT | LEGACY_PRODUCT))
         })
         .map(|device| device.path().to_string_lossy().into_owned())
         .collect())
@@ -186,12 +189,12 @@ pub fn open(api: &HidApi, path: &str) -> Result<HidDevice> {
 }
 
 /// Wait for the installer to enumerate, then send it the region.
-pub fn run(api: &mut HidApi, part: &Part) -> Result<Outcome> {
+pub fn run(api: &mut HidApi, part: &Part, manufacturer: &str) -> Result<Outcome> {
     tracing::info!("  Waiting for the meter's installer. Keep the cable connected.");
     let deadline = Instant::now() + APPEAR_TIMEOUT;
     let mut last_error = None;
     while Instant::now() < deadline {
-        match installers(api)?.as_slice() {
+        match installers(api, manufacturer)?.as_slice() {
             [] => {}
             [path] => match open(api, path) {
                 Ok(device) => return install(&device, part),

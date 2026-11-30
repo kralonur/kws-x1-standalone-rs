@@ -29,6 +29,9 @@ struct Args {
     /// Query mode without flashing. Performs device I/O.
     #[arg(long)]
     info: bool,
+    /// Exact USB manufacturer label used when building a two-stage image.
+    #[arg(long, conflicts_with = "info")]
+    installer_manufacturer: Option<String>,
     /// Exact HIDAPI path (not necessarily a Linux /dev path).
     #[arg(long)]
     device: Option<String>,
@@ -110,17 +113,25 @@ fn run(args: Args) -> Result<()> {
         tracing::info!("Dry run: no device was opened and nothing was written.");
         return Ok(());
     }
+    let usb = if let Some(part) = &plan.usb {
+        let manufacturer = args.installer_manufacturer.as_deref()
+            .filter(|label| !label.trim().is_empty())
+            .context("Two-stage images require --installer-manufacturer matching KWS_INSTALLER_MANUFACTURER used to build the unpacker")?;
+        Some((part, manufacturer))
+    } else {
+        None
+    };
     let mut api = HidApi::new().context("Initializing HID access")?;
-    if let Some(usb) = &plan.usb
+    if let Some((part, manufacturer)) = usb
         && let Some(path) = link::resume(
-            &link::installers(&mut api)?,
+            &link::installers(&mut api, manufacturer)?,
             bootloaders(&api).next().is_some(),
             args.device.as_deref(),
         )?
     {
         tracing::info!("[2/2] USB installer (resuming)");
         tracing::debug!(device = path, "Found waiting installer");
-        finish(link::install(&link::open(&api, &path)?, usb)?);
+        finish(link::install(&link::open(&api, &path)?, part)?);
         return Ok(());
     }
     tracing::info!("[1/{stages}] Factory bootloader");
@@ -129,10 +140,10 @@ fn run(args: Args) -> Result<()> {
     for attempt in 1..=FLASH_ATTEMPTS {
         match protocol::flash(&plan, &device)? {
             protocol::Finish::Accepted => {
-                if let Some(usb) = &plan.usb {
+                if let Some((part, manufacturer)) = usb {
                     drop(device);
                     tracing::info!("[2/2] USB installer");
-                    finish(link::run(&mut api, usb)?);
+                    finish(link::run(&mut api, part, manufacturer)?);
                 } else {
                     keep_connected("The meter is restarting.");
                 }

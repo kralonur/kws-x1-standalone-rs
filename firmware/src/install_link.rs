@@ -115,6 +115,15 @@ pub(crate) unsafe fn serve(
     mut program: impl FnMut(usize, &[u8]) -> bool,
     mut verify: impl FnMut() -> bool,
 ) -> bool {
+    const MANUFACTURER: &str = env!(
+        "KWS_INSTALLER_MANUFACTURER",
+        "set KWS_INSTALLER_MANUFACTURER to a domain you own or an email address you control"
+    );
+    const _: () = assert!(
+        !MANUFACTURER.is_empty(),
+        "the installer manufacturer cannot be empty"
+    );
+
     // SAFETY: the USB PHY owns PA11/PA12.
     let _data_pins = unsafe { [AnalogPin::new(Port::A, 11), AnalogPin::new(Port::A, 12)] };
     // SAFETY: the caller gives this image the USB controller.
@@ -132,7 +141,7 @@ pub(crate) unsafe fn serve(
         .max_packet_size_0(REPORT_BYTES as u8)
         .unwrap()
         .strings(&[StringDescriptors::default()
-            .manufacturer(link::MANUFACTURER)
+            .manufacturer(MANUFACTURER)
             .product(link::PRODUCT)])
         .unwrap()
         .max_power(100)

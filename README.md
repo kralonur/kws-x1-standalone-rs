@@ -1832,7 +1832,8 @@ cargo fmt --all -- --check
 cargo check --locked --workspace --exclude firmware
 cargo check --locked -p firmware --target thumbv7em-none-eabihf
 cargo clippy --locked --workspace --exclude firmware --all-targets -- -D warnings
-cargo clippy --locked -p firmware --all-features --target thumbv7em-none-eabihf -- -D warnings
+KWS_INSTALLER_MANUFACTURER=ci-only.invalid \
+  cargo clippy --locked -p firmware --all-features --target thumbv7em-none-eabihf -- -D warnings
 cargo test --locked -p fusb302-pd --lib
 cargo test --locked -p firmware-core --lib
 cargo test --locked -p firmware-core --test settings_store --test temperature
@@ -1862,8 +1863,12 @@ followed by the upper-flash code and the main firmware, both compressed
 with LZMA2. No baseline image, template file or download is required. `pack`
 refuses existing outputs rather than overwriting them; `audit` checks an exact
 hash-confirmed image against the supplied builds. Both emit JSON reports to
-stdout and never access USB hardware. The build below also supplies the USB
-unpacker, which is used only when the standalone image won't fit.
+stdout and never access USB hardware.
+
+For the optional two-stage fallback below, export `KWS_INSTALLER_MANUFACTURER`
+with a domain you own or an email address you control. There is no built-in
+identity. For a standalone-only build, skip the USB unpacker build and omit
+`--usb-unpacker "$USB"` from both commands.
 
 ```sh
 cargo fw
@@ -1894,16 +1899,16 @@ in the release, and `release` breaks the sizes down per region.
 
 If the standalone image won't fit, the packer appends the upper region for the
 flasher to send over USB after the bootloader step. The format is selected
-at packaging time; the [flashing command](#validate-query-and-flash) is the same.
+at packaging time; the [flashing command](#validate-query-and-flash) requires
+the matching manufacturer label for two-stage images.
 
 <details>
 <summary>Force a two-stage build for local testing</summary>
 
 Use the commands above, replacing `--unpacker "$ELF/unpacker" --usb-unpacker "$USB"`
 with `--unpacker "$USB" --usb-install` in both `pack` and `audit`. For hardware
-validation, configure a private test USB ID in [`firmware-image/src/link.rs`](firmware-image/src/link.rs),
-then rebuild the USB unpacker and flasher with the same ID. Do not redistribute
-these test builds.
+validation, build the USB unpacker with your own `KWS_INSTALLER_MANUFACTURER`
+and pass the same label to the flasher. Do not redistribute these test builds.
 
 On one meter under Linux, a two-stage build with a private test ID completed
 in one flasher run and booted. A separate test paused after erasing the first
@@ -2041,10 +2046,9 @@ flasher tags do not trigger the firmware workflow.
 meter into the computer. The meter then starts in its bootloader, ready to be
 flashed, instead of the firmware.
 
-Use the project's `flasher`. The same command handles standalone and two-stage
-`.X1C` images; there is no flag or manual reconnect for the second stage. A
-local two-stage build needs a compatible flasher, not an older version or the
-vendor tool.
+Use the project's `flasher`. It handles standalone and two-stage `.X1C` images
+without a manual reconnect. A local two-stage build needs a compatible flasher,
+not an older version or the vendor tool.
 
 #### Download and prerequisites
 
@@ -2125,8 +2129,10 @@ and needs separate authorization; mode `0` means bootloader. It cannot be combin
 The flasher identifies the image format and shows progress for each stage.
 Add `--verbose` (or `-v`) for image details and per-batch USB diagnostics.
 
-For a two-stage image, connect only one meter. The flasher stops before
-writing if it sees both a bootloader and a waiting installer. For a standalone
+For a two-stage image, add `--installer-manufacturer "<exact-label>"` to the
+flash command, using the label compiled into that image's USB unpacker.
+Connect only one meter. The flasher stops before writing if it sees both a
+bootloader and a matching waiting installer. For a standalone
 image, if multiple matching HID paths are found, use `--device "<HIDAPI-path>"`
 with an exact path shown by the error. `--device` selects the starting
 bootloader, not the installer, and disables resuming a waiting installer.
