@@ -26,7 +26,7 @@ firmware-image = { path = "firmware-image" }
 fusb302-pd = { path = "fusb302-pd" }
 hc32f460-pac = { git = "https://github.com/kralonur/hc32f460-embassy-rs", rev = "08a2603185d5acd05fda156e9cef468d47526be1" }
 hidapi = "2.6.7"
-image-webp = "0.2.4"
+image-webp = "0.2.5"
 libm = "0.2.16"
 lzma-rust2 = "0.22.0"
 # Only the 1024-point FFT tables: members enable `size-1024`.
@@ -37,13 +37,13 @@ pd-protocol = { git = "https://github.com/kralonur/embedded-charging-protocols-r
 qc-protocol = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "2c3d511cb7214f1db9f5e3528900e1fd9d1bc323" }
 serde = "1.0.229"
 serde_json = "1.0.154"
-sha2 = "0.11.2"
+sha2 = "0.11.3"
 single-wire-protocols = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "cdd11012eab7dffd00ca90942014c64c9bf39f1c" }
 tempfile = "3.27.0"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 u8g2-fonts = "0.8.0"
-usb-device = { version = "0.3.2", default-features = false }
+usb-device = { version = "0.3.3", default-features = false }
 usbpd = { git = "https://github.com/kralonur/usbpd", rev = "16b13a23dafad6c5dd0c18801ee978b785730f83" }
 usbpd-traits = { git = "https://github.com/kralonur/usbpd", rev = "16b13a23dafad6c5dd0c18801ee978b785730f83" }
 
