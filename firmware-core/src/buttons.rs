@@ -1151,6 +1151,7 @@ impl Navigation {
             ) {
                 self.input.settings.qc_findings = None;
                 self.input.settings.scp_findings = None;
+                self.input.settings.scp_ratings = None;
                 self.input.settings.fcp_findings = None;
                 self.input.settings.afc_findings = None;
             }
@@ -1244,6 +1245,7 @@ impl Navigation {
         }
         self.input.settings.qc_findings = Some(findings);
         self.input.settings.scp_findings = None;
+        self.input.settings.scp_ratings = None;
         self.input.settings.fcp_findings = None;
         self.input.settings.afc_findings = None;
         self.input.scp_selection = None;
@@ -1264,6 +1266,9 @@ impl Navigation {
     /// Accept ratings only from the current explicit detection attempt.
     pub fn set_scp_adapter(&mut self, attempt: u8, adapter: single_wire_protocols::scp::Adapter) {
         if attempt == self.input.scp_attempt && self.input.page == Page::Open(Open::Scp) {
+            if self.scanning() {
+                self.input.settings.scp_ratings = adapter.capabilities;
+            }
             self.input.scp_selection = crate::scp::Selection::new(adapter);
         }
     }
@@ -1353,6 +1358,9 @@ impl Navigation {
             return None;
         }
         self.input.settings.scp_findings = Some(findings);
+        if findings != ScpFindings::Confirmed {
+            self.input.settings.scp_ratings = None;
+        }
         self.input.trigger = None;
         if !self.scp_scanning() {
             self.clear_quick_charge_boot();
@@ -1676,6 +1684,7 @@ impl Navigation {
             // ignores it under a PD contract), then PD again with its EPR
             // offer, ending here.
             Detail::Charger if self.selectable => {
+                self.input.settings.scp_ratings = None;
                 self.input.settings.set_next_boot(
                     NextBoot::ScanQuickCharge {
                         then_cable_test: self.plug_in_charger,

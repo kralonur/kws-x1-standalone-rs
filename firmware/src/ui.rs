@@ -1867,6 +1867,7 @@ fn scp_range(cap: single_wire_protocols::scp::Capabilities) -> Label {
 
 pub fn scp_charger_lines(
     findings: Option<ScpFindings>,
+    ratings: Option<single_wire_protocols::scp::Capabilities>,
     status: Option<crate::single_wire_drive::Status>,
 ) -> Lines {
     let mut rows = [[b' '; 24]; 8];
@@ -1882,7 +1883,7 @@ pub fn scp_charger_lines(
     line(b"SUPERCHARGE (SCP)");
     match findings {
         Some(ScpFindings::Confirmed) => {
-            if let Some(crate::single_wire_drive::Status::Detected(
+            let ratings = if let Some(crate::single_wire_drive::Status::Detected(
                 crate::single_wire_drive::Adapter::Scp(adapter),
             )) = status
             {
@@ -1891,45 +1892,45 @@ pub fn scp_charger_lines(
                     single_wire_protocols::scp::Modes::HighVoltage => b"SCP DETECTED (HVC)",
                     single_wire_protocols::scp::Modes::Both => b"SCP DETECTED (LVC+HVC)",
                 });
-                if let Some(cap) = adapter.capabilities {
-                    let vout = Label::new()
-                        .push(b"VOUT: ")
-                        .fixed(u32::from(cap.min_mv) / 100, 1)
-                        .push(b"-")
-                        .fixed(u32::from(cap.max_mv) / 100, 1)
-                        .push(b"V");
-                    line(vout.as_str().as_bytes());
-                    let iout = Label::new()
-                        .push(b"IOUT: ")
-                        .hundredths(u32::from(cap.min_ma))
-                        .push(b"-")
-                        .hundredths(u32::from(cap.max_ma))
-                        .push(b"A");
-                    line(iout.as_str().as_bytes());
-                    if let (Some(vstep), Some(istep)) = (cap.vstep_mv, cap.istep_ma) {
-                        let step = Label::new()
-                            .push(b"STEP: ")
-                            .fixed(u32::from(vstep), 0)
-                            .push(b"MV / ")
-                            .fixed(u32::from(istep), 0)
-                            .push(b"MA");
-                        line(step.as_str().as_bytes());
-                    }
-                    if let Some(dw) = cap.max_power_dw {
-                        let power = Label::new()
-                            .push(b"MAX POWER: ")
-                            .fixed(u32::from(dw), 1)
-                            .push(b"W");
-                        line(power.as_str().as_bytes());
-                    }
-                } else {
-                    line(b"TYPE REGISTER VERIFIED");
-                    line(b"NO OUTPUT REQUESTED");
-                }
+                adapter.capabilities
             } else {
                 line(b"SCP DETECTED");
+                ratings
+            };
+            if let Some(cap) = ratings {
+                let vout = Label::new()
+                    .push(b"RATED V: ")
+                    .fixed(u32::from(cap.min_mv) / 100, 1)
+                    .push(b"-")
+                    .fixed(u32::from(cap.max_mv) / 100, 1)
+                    .push(b"V");
+                line(vout.as_str().as_bytes());
+                let iout = Label::new()
+                    .push(b"RATED I: ")
+                    .hundredths(u32::from(cap.min_ma))
+                    .push(b"-")
+                    .hundredths(u32::from(cap.max_ma))
+                    .push(b"A");
+                line(iout.as_str().as_bytes());
+                if let (Some(vstep), Some(istep)) = (cap.vstep_mv, cap.istep_ma) {
+                    let step = Label::new()
+                        .push(b"STEP: ")
+                        .fixed(u32::from(vstep), 0)
+                        .push(b"MV / ")
+                        .fixed(u32::from(istep), 0)
+                        .push(b"MA");
+                    line(step.as_str().as_bytes());
+                }
+                if let Some(dw) = cap.max_power_dw {
+                    let power = Label::new()
+                        .push(b"MAX POWER: ")
+                        .fixed(u32::from(dw), 1)
+                        .push(b"W");
+                    line(power.as_str().as_bytes());
+                }
+            } else {
                 line(b"TYPE REGISTER VERIFIED");
-                line(b"NO OUTPUT REQUESTED");
+                line(b"RATINGS NOT AVAILABLE");
             }
         }
         Some(ScpFindings::Unverified) => {
@@ -2048,7 +2049,7 @@ pub fn afc_charger_lines(
         Some(AfcFindings::Detected) => {
             line(b"AFC DETECTED");
             line(b"5V EXCHANGE CHECKED");
-            line(b"REQUESTS: 5.0V / 9.0V");
+            line(b"9V NOT TESTED");
         }
         Some(AfcFindings::Unverified) => {
             line(b"AFC NOT VERIFIED");

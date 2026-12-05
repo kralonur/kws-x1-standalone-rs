@@ -77,6 +77,7 @@ use panel::Orientation;
 #[cfg(not(any(feature = "pd-boot-diagnostic", feature = "cable-log")))]
 use panic_halt as _;
 use render::{Canvas, Counters, Frame};
+use single_wire_protocols::scp::Capabilities as ScpRatings;
 
 /// Return addresses the walk accepts: the application image after its initial
 /// stack pointer word, up to the end of the flash tool's application erase
@@ -1064,13 +1065,19 @@ fn backlight_compare(settings: firmware_core::settings::Settings) -> u16 {
 /// How long the missing-upper notice sleeps between wakes; it never changes.
 const UPPER_MISSING_IDLE_S: u64 = 3600;
 
+#[derive(Default)]
+struct ScpScan {
+    findings: Option<ScpFindings>,
+    ratings: Option<ScpRatings>,
+}
+
 #[embassy_executor::task]
 async fn meter_task(
     mut backlight: embassy_hc32::pwm::TimerA4Pwm,
     // Legacy results carried into the full scan's PD/cable part.
     findings: (
         Option<QcFindings>,
-        Option<ScpFindings>,
+        ScpScan,
         Option<FcpFindings>,
         Option<AfcFindings>,
     ),
@@ -1202,7 +1209,7 @@ async fn meter_task(
             // Keep this invalidation after cancellation too: falling back
             // must not resurrect single-wire results the rescan discarded.
             if input.settings.qc_findings.is_some() {
-                carried_scp = None;
+                carried_scp = ScpScan::default();
                 carried_fcp = None;
                 carried_afc = None;
             }
@@ -1467,7 +1474,7 @@ async fn meter_task(
                                 driven,
                                 qc: qc_status,
                                 findings: qc_findings,
-                                scp: input.settings.scp_findings.or(carried_scp),
+                                scp: input.settings.scp_findings.or(carried_scp.findings),
                                 vbus_mv: reading.map(|reading| reading.mv),
                             }),
                             cc: pd::attached_cc(&observation),
@@ -1535,7 +1542,7 @@ async fn meter_task(
                         &ui::Scp {
                             probing,
                             mode: qc_mode(latest_observation()),
-                            findings: input.settings.scp_findings.or(carried_scp),
+                            findings: input.settings.scp_findings.or(carried_scp.findings),
                             status: match qc_status {
                                 qc_drive::Status::Scp(attempt, status)
                                     if attempt == input.scp_attempt =>
@@ -1712,11 +1719,12 @@ async fn meter_task(
                             let mode = qc_mode(observation);
                             // A running scan shows only what it found so far.
                             let scanning = input.wire_scanning();
-                            let scp = if scanning {
-                                input.settings.scp_findings
-                            } else {
-                                input.settings.scp_findings.or(carried_scp)
-                            };
+                            let (scp, scp_ratings) =
+                                if scanning || input.settings.scp_findings.is_some() {
+                                    (input.settings.scp_findings, input.settings.scp_ratings)
+                                } else {
+                                    (carried_scp.findings, carried_scp.ratings)
+                                };
                             let fcp = if scanning {
                                 input.settings.fcp_findings
                             } else {
@@ -1744,6 +1752,7 @@ async fn meter_task(
                                     } else if section == scp_section {
                                         ui::scp_charger_lines(
                                             scp,
+                                            scp_ratings,
                                             scp_status
                                                 .filter(|(attempt, _)| {
                                                     *attempt == input.scp_attempt
@@ -1979,6 +1988,9 @@ async fn main(spawner: Spawner) {
         NextBoot::ScanQuickCharge { .. } | NextBoot::ScanPd | NextBoot::CableTest
     );
     let scp_findings = settings.scp_findings.filter(|_| scan);
+    let scp_ratings = settings
+        .scp_ratings
+        .filter(|_| scp_findings == Some(ScpFindings::Confirmed));
     let fcp_findings = settings.fcp_findings.filter(|_| scan);
     let afc_findings = settings.afc_findings.filter(|_| scan);
     // Retain QC across source restarts during the SCP, FCP and AFC stages. The
@@ -1986,6 +1998,7 @@ async fn main(spawner: Spawner) {
     if !matches!(requested, NextBoot::ScanQuickCharge { .. }) {
         settings.qc_findings = None;
         settings.scp_findings = None;
+        settings.scp_ratings = None;
         settings.fcp_findings = None;
         settings.afc_findings = None;
     }
@@ -2193,7 +2206,15 @@ async fn main(spawner: Spawner) {
     spawner.spawn(
         meter_task(
             backlight_pwm,
-            (qc_findings, scp_findings, fcp_findings, afc_findings),
+            (
+                qc_findings,
+                ScpScan {
+                    findings: scp_findings,
+                    ratings: scp_ratings,
+                },
+                fcp_findings,
+                afc_findings,
+            ),
             upper_installed,
             settings,
             energy_store,

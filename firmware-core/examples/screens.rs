@@ -753,9 +753,8 @@ fn charger_scp(canvas: &mut Canvas) -> Result<()> {
         [
             ui::scp_charger_lines(
                 Some(firmware_core::settings::ScpFindings::Confirmed),
-                Some(single_wire_drive::Status::Detected(
-                    single_wire_drive::Adapter::Scp(scp_fixture_adapter()),
-                )),
+                scp_fixture_adapter().capabilities,
+                None,
             ),
             ui::fcp_charger_lines(
                 Some(firmware_core::settings::FcpFindings::detected(
@@ -947,7 +946,7 @@ fn charger_sections(observation: Observation) -> Vec<[[u8; 24]; 8]> {
             (0..ui::qc_charger_sections(None))
                 .map(|section| ui::qc_charger_lines(None, QcMode::Pd, section)),
         )
-        .chain(core::iter::once(ui::scp_charger_lines(None, None)))
+        .chain(core::iter::once(ui::scp_charger_lines(None, None, None)))
         .chain(core::iter::once(ui::fcp_charger_lines(None, None, None)))
         .chain(core::iter::once(ui::afc_charger_lines(None, None)))
         .chain((offer..partner).map(|section| pd::partner_lines(observation, section)))
@@ -1403,7 +1402,7 @@ mod tests {
         let text = String::from_utf8(rows.into_iter().flatten().collect()).unwrap();
         assert!(text.contains("AFC DETECTED"));
         assert!(text.contains("5V EXCHANGE CHECKED"));
-        assert!(text.contains("REQUESTS: 5.0V / 9.0V"));
+        assert!(text.contains("9V NOT TESTED"));
         assert!(!text.contains("VOUT:"));
     }
 
@@ -1412,15 +1411,25 @@ mod tests {
         for (findings, expected) in [
             (None, "NOT TESTED YET"),
             (Some(ScpFindings::Unverified), "SUPPORT NOT DETERMINED"),
-            (Some(ScpFindings::Confirmed), "TYPE REGISTER VERIFIED"),
+            (Some(ScpFindings::Confirmed), "RATINGS NOT AVAILABLE"),
             (Some(ScpFindings::Absent), "NO SCP"),
         ] {
-            let rows = ui::scp_charger_lines(findings, None);
+            let rows = ui::scp_charger_lines(findings, None, None);
             let text = String::from_utf8(rows.into_iter().flatten().collect()).unwrap();
             assert!(!text.contains("EXPERIMENTAL"));
             assert!(text.contains(expected));
             assert!(!text.contains("NOT SUPPORTED"));
         }
+        let rows = ui::scp_charger_lines(
+            Some(ScpFindings::Confirmed),
+            super::scp_fixture_adapter().capabilities,
+            None,
+        );
+        let text = String::from_utf8(rows.into_iter().flatten().collect()).unwrap();
+        assert!(text.contains("RATED V:"));
+        assert!(text.contains("RATED I:"));
+        assert!(!text.contains("RATINGS NOT AVAILABLE"));
+
         let observation = Observation::new();
         let mut sources = Sources {
             observation: &observation,

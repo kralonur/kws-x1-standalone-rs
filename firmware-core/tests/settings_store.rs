@@ -265,3 +265,48 @@ fn timer_mode_survives_reopening_and_a_new_sector() {
     assert!(flash::write(0, 8, &[word, !word]));
     assert_eq!(Store::open().1, Some(Settings::default()));
 }
+
+// A half-written ratings group must not display a mix of two chargers' limits.
+#[test]
+fn scp_ratings_survive_reboot_but_an_incomplete_group_is_not_reported() {
+    use firmware_core::settings::{NextBoot, ScpFindings, Settings};
+    use settings_store::Store;
+    use single_wire_protocols::scp::Capabilities;
+
+    let _turn = flash_turn();
+    flash::reset(flash::BLANK, usize::MAX);
+    let (mut store, _) = Store::open();
+    let mut ratings = Capabilities {
+        min_mv: 5_500,
+        max_mv: 11_000,
+        min_ma: 300,
+        max_ma: 3_200,
+        vstep_mv: Some(20),
+        istep_ma: None,
+        max_power_dw: Some(350),
+    };
+    let mut settings = Settings {
+        next_boot: NextBoot::ScanPd,
+        scp_findings: Some(ScpFindings::Confirmed),
+        scp_ratings: Some(ratings),
+        ..Default::default()
+    };
+    assert!(store.save(settings));
+    assert_eq!(Store::open().1, Some(settings));
+
+    flash::fail_at_write(flash::WRITES.load(Ordering::Relaxed) + 3);
+    ratings.max_mv = 12_000;
+    settings.scp_ratings = Some(ratings);
+    assert!(!store.save(settings));
+    let (mut store, saved) = Store::open();
+    let saved = saved.unwrap();
+    assert_eq!(saved.scp_findings, Some(ScpFindings::Confirmed));
+    assert_eq!(saved.scp_ratings, None);
+
+    flash::fail_at_write(usize::MAX);
+    assert!(store.save(settings));
+    assert_eq!(Store::open().1, Some(settings));
+    settings.scp_ratings = None;
+    assert!(store.save(settings));
+    assert_eq!(Store::open().1, Some(settings));
+}

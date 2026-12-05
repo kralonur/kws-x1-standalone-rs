@@ -5,6 +5,7 @@
 use crate::calibration::Calibration;
 use qc_protocol::detect::Report;
 use qc_protocol::qc2::Failure;
+use single_wire_protocols::scp::Capabilities;
 
 /// Backlight duty levels, percent of the PWM period. The timer needs a
 /// compare inside the period, so the top level stays below 100%. 60% is the
@@ -452,6 +453,8 @@ pub struct Settings {
     pub qc_findings: Option<QcFindings>,
     /// Read-only SCP adapter identification, carried into the PD/cable boot.
     pub scp_findings: Option<ScpFindings>,
+    /// Reported SCP ratings for display only, kept beside the settings word.
+    pub scp_ratings: Option<Capabilities>,
     /// FCP identification, carried as SCP's is; kept in its own record
     /// ([`FcpFindings::record`]), which [`Self::encode`] leaves out.
     pub fcp_findings: Option<FcpFindings>,
@@ -479,6 +482,7 @@ impl Default for Settings {
             next_boot: NextBoot::Normal,
             qc_findings: None,
             scp_findings: None,
+            scp_ratings: None,
             fcp_findings: None,
             afc_findings: None,
             resume: None,
@@ -623,6 +627,7 @@ impl Settings {
             next_boot,
             qc_findings,
             scp_findings,
+            scp_ratings: None,
             fcp_findings: None,
             afc_findings: None,
             resume,
@@ -678,6 +683,7 @@ mod tests {
                     resume: Some(Screen::Energy),
                     qc_findings: Some(QcFindings::Failed(Failure::NoEntry)),
                     scp_findings: None,
+                    scp_ratings: None,
                     fcp_findings: None,
                     afc_findings: None,
                     ..Settings::default()

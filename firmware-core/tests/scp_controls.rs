@@ -93,6 +93,27 @@ fn a_source_restart_resumes_scp_without_discarding_qc_evidence() {
     assert_eq!(input.page, Page::Open(Open::Scp));
     assert_eq!(input.qc_request(), Some(QcTarget::Scp(input.scp_attempt)));
     assert_eq!(input.settings.qc_findings, saved.qc_findings);
+
+    let adapter = output_adapter();
+    nav.set_scp_adapter(input.scp_attempt, adapter);
+    nav.finish_scp(input.scp_attempt, ScpFindings::Confirmed);
+    let fcp = nav.update(0).0;
+    assert_eq!(fcp.qc_request(), Some(QcTarget::Fcp(fcp.fcp_attempt)));
+    nav.finish_fcp(
+        fcp.fcp_attempt,
+        firmware_core::settings::FcpFindings::Absent,
+        None,
+    );
+    let afc = nav.update(0).0;
+    nav.finish_afc(
+        afc.afc_attempt,
+        firmware_core::settings::AfcFindings::Absent,
+        None,
+    );
+    let completed = nav.update(0).0;
+    assert_eq!(completed.settings.next_boot, NextBoot::ScanPd);
+    assert_eq!(completed.settings.scp_ratings, adapter.capabilities);
+    assert_eq!(completed.qc_request(), None);
 }
 
 fn output_adapter() -> single_wire_protocols::scp::Adapter {

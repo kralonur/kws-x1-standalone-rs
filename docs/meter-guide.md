@@ -923,8 +923,10 @@ first read (`NO DIGITAL RESPONSE`), or a type that is not programmable
 (`TYPE NOT PROGRAMMABLE`). `SCP NOT VERIFIED` means the test itself went
 wrong (a damaged reply, timing, or a VBUS or line check); it includes the
 live failure reason and does not mean unsupported. `NOT TESTED YET`
-means no result. The compact result survives scan restarts alongside QC,
-but a new normal attachment does not inherit a previous charger's SCP proof.
+means no result. The result and any reported voltage, current, step and
+power ratings survive scan restarts alongside QC. `RATINGS NOT AVAILABLE`
+means the summary has type confirmation but no usable ratings. A new normal
+attachment does not inherit a previous charger's SCP proof.
 
 **`FAST CHARGE (FCP)`**
 
@@ -939,8 +941,8 @@ and carried through the scan like SCP's.
 
 Always present, after FCP. `AFC DETECTED` and `5V EXCHANGE CHECKED` mean
 that the complete ping sequence for the test's 5 V request succeeded.
-`REQUESTS: 5.0V / 9.0V` lists the available controls, not discovered charger
-ratings; 9 V is only verified after an explicit request and VBUS measurement.
+`9V NOT TESTED` means the scan made no 9 V request. Use the AFC trigger
+page to request 9 V explicitly and verify it by measuring VBUS.
 The reference driver skips the response data, so no reply byte or current
 rating is inferred. `NO AFC`, `AFC NOT VERIFIED` and `NOT TESTED YET` mean
 what they do for SCP. The result is kept in its own flash record, as FCP's is.
