@@ -241,11 +241,39 @@ pub fn inflate_sectors(
     }
 }
 
-/// How far the main firmware's sector holding `chunk_offset` ends below the
-/// first main stream byte not yet consumed; `None` when it reaches into
-/// those bytes and must not be erased.
+/// How far the main firmware's sector ends below unread main stream bytes,
+/// or `None` if erasing would overlap them. Once the whole stream has been
+/// consumed there is no overlap, even if its last byte was in this sector.
 pub fn main_erase_margin(packed: &Packed, chunk_offset: usize, consumed: usize) -> Option<usize> {
     let sector_end = APP_BASE as usize + chunk_offset + CHUNK_BYTES;
     let unread = packed.data as usize + packed.upper.packed as usize + consumed;
-    unread.checked_sub(sector_end)
+    unread
+        .checked_sub(sector_end)
+        .or_else(|| (consumed == packed.main.packed as usize).then_some(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_sector_cannot_erase_a_byte_the_decoder_still_needs() {
+        let packed = Packed {
+            magic: PACKED_MAGIC,
+            data: APP_BASE + CHUNK_BYTES as u32,
+            upper: Stream {
+                len: 0,
+                hash: 0,
+                packed: 0,
+            },
+            main: Stream {
+                len: CHUNK_BYTES as u32 + 4,
+                hash: 0,
+                packed: 64,
+            },
+        };
+        assert_eq!(main_erase_margin(&packed, 0, 0), Some(0));
+        assert_eq!(main_erase_margin(&packed, CHUNK_BYTES, 63), None);
+        assert_eq!(main_erase_margin(&packed, CHUNK_BYTES, 64), Some(0));
+    }
 }

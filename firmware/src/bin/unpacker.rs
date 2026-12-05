@@ -169,8 +169,8 @@ fn stream(packed: &Packed, part: Part) -> &'static [u8] {
         Part::Main => (packed.data + packed.upper.packed, packed.main.packed),
     };
     // SAFETY: `record` checked both streams lie in this image's flash. Only
-    // the main firmware's install erases any of it, and only sectors wholly
-    // below the bytes the decompressor has yet to read (`main_erase_margin`).
+    // the main firmware's install erases any of it, and only sectors with
+    // no bytes the decompressor still needs (`main_erase_margin`).
     unsafe { core::slice::from_raw_parts(start as *const u8, len as usize) }
 }
 
