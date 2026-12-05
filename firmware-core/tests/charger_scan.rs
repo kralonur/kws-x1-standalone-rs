@@ -212,3 +212,106 @@ fn a_manual_qc_probe_still_opens_its_trigger_controls() {
     let (input, _) = nav.update(0);
     assert!(matches!(input.page, Page::Open(Open::Qc2(_))));
 }
+
+// Regression: booting in passthrough must clear any saved Quick Charge or
+// full-scan restart so switching back to sink mode later never auto-runs a
+// voltage-raising QC probe.
+#[test]
+fn passthrough_clears_pending_qc_and_scan_boots() {
+    for (next_boot, screen) in [
+        (NextBoot::QuickCharge, Screen::Qc2),
+        (
+            NextBoot::ScanQuickCharge {
+                then_cable_test: false,
+            },
+            Screen::Qc2,
+        ),
+        (
+            NextBoot::ScanQuickCharge {
+                then_cable_test: true,
+            },
+            Screen::Scp,
+        ),
+    ] {
+        let saved = Settings {
+            next_boot,
+            resume: Some(screen),
+            qc_findings: Some(QcFindings::Detected(REPORT)),
+            ..Settings::default()
+        };
+        let mut nav = Navigation::new(Page::resume(screen, next_boot.silent()), saved);
+        nav.set_passthrough(true);
+        let (input, command) = nav.update(0);
+        assert_eq!(command, None);
+        assert_eq!(input.page, Page::default());
+        assert_eq!(input.qc_request(), None);
+        assert_eq!(input.settings.next_boot, NextBoot::Normal);
+        assert_eq!(input.settings.resume, None);
+        assert!(!input.page.editing());
+        if matches!(next_boot, NextBoot::ScanQuickCharge { .. }) {
+            assert_eq!(input.settings.qc_findings, None);
+        }
+    }
+}
+
+// Regression: once a PD-silent QC probe finishes, the persisted Quick Charge
+// boot must clear immediately and must not be blocked from saving by the
+// open QC voltage selector screen.
+#[test]
+fn finished_qc_probe_clears_persisted_boot_and_allows_saving() {
+    for screen in [Screen::Qc2, Screen::Qc3] {
+        let saved = Settings {
+            next_boot: NextBoot::QuickCharge,
+            resume: Some(screen),
+            ..Settings::default()
+        };
+        let mut nav = Navigation::new(Page::resume(screen, true), saved);
+        nav.set_silent(true, false);
+        nav.finish_probe(REPORT);
+        let (input, command) = nav.update(0);
+        assert_eq!(command, None);
+        assert_eq!(input.settings.next_boot, NextBoot::Normal);
+        assert_eq!(input.settings.resume, None);
+        assert!(!input.page.editing());
+    }
+}
+
+// Regression: cancelling a silent QC probe with Back clears the persisted
+// Quick Charge boot, and a local non-PD Charger scan never persists
+// ScanQuickCharge to flash.
+#[test]
+fn back_and_local_charger_scan_do_not_leak_persisted_qc_boots() {
+    let saved = Settings {
+        next_boot: NextBoot::QuickCharge,
+        resume: Some(Screen::Qc2),
+        ..Settings::default()
+    };
+    let mut nav = Navigation::new(Page::resume(Screen::Qc2, true), saved);
+    nav.set_silent(true, false);
+    for _ in 0..DEFAULT_THRESHOLD {
+        nav.update(BACK);
+    }
+    let input = nav.update(0).0;
+    assert_eq!(input.page, Page::Tabs(Tab::Qc2));
+    assert_eq!(input.settings.next_boot, NextBoot::Normal);
+    assert_eq!(input.settings.resume, None);
+    assert_eq!(input.qc_request(), None);
+
+    let mut local = local_scan();
+    local.finish_probe(REPORT);
+    local.finish_scan(QcFindings::Detected(REPORT));
+    let scp = local.update(0).0;
+    assert_eq!(scp.page, Page::Open(Open::Scp));
+    assert_eq!(scp.settings.next_boot, NextBoot::Normal);
+    assert_eq!(scp.settings.resume, None);
+    local.finish_scp(scp.scp_attempt, ScpFindings::Absent);
+    let fcp = local.update(0).0;
+    assert_eq!(fcp.page, Page::Open(Open::Fcp));
+    assert_eq!(fcp.settings.next_boot, NextBoot::Normal);
+    assert_eq!(fcp.settings.resume, None);
+    local.finish_fcp(fcp.fcp_attempt, FcpFindings::Absent, None);
+    let afc = local.update(0).0;
+    assert_eq!(afc.page, Page::Open(Open::Afc));
+    assert_eq!(afc.settings.next_boot, NextBoot::Normal);
+    assert_eq!(afc.settings.resume, None);
+}
