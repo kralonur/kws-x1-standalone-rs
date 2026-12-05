@@ -82,19 +82,19 @@ cargo run --release -p flasher --locked -- \
   --dry-run --image build/firmware.X1C --confirm-sha256 "$IMAGE_SHA256"
 ```
 
-The bootloader only writes the 26 sectors at `0x10000`–`0x44000`, so the
-release is packed to fit there. On its first boot the unpacker runs from RAM:
-it inflates both streams and checks their lengths and hashes, writes the PD
-code to upper flash, then writes the main firmware over itself and resets into
-it. Sectors that already hold the right bytes are skipped. `pack` replays the
-same unpacking to prove the main firmware never erases stream bytes it has
-yet to read. Its report's `unused_content_bytes` is the compressed room left
-in the release, and `release` breaks the sizes down per region.
+The bootloader only writes the 26 sectors from `0x10000` up to `0x44000`.
+For a standalone image, the unpacker runs from RAM on first boot: it checks
+both streams' lengths and hashes, writes the PD code to upper flash, then
+writes the main firmware over itself and resets into it. Sectors that already
+hold the right bytes are skipped. `pack` replays unpacking to verify that the
+unpacker never erases unread stream bytes. Its report's `unused_content_bytes`
+is the space left in the container, and `release` breaks down sizes by region.
 
-If the standalone image won't fit, the packer appends the upper region for the
-flasher to send over USB after the bootloader step. The format is selected
-at packaging time. The [flashing command](flashing.md#validate-query-and-flash)
-is the same for both formats.
+If the standalone image won't fit and a USB unpacker is supplied, the packer
+appends the upper region for the flasher to send over USB after the bootloader
+step. The unpacker verifies that region before writing the main firmware. The
+format is selected at packaging time. Both formats use the same
+[flashing command](flashing.md#validate-query-and-flash).
 
 <details>
 <summary>Force a two-stage build for local testing</summary>
@@ -204,15 +204,15 @@ meter with the published flasher, check that it boots normally, and set the
 lowercase SHA-256. Publication fails if the tagged build differs from the
 tested image. Pushing an unused `firmware-v` tag publishes an eligible build
 as a [GitHub Release](https://github.com/kralonur/kws-x1-standalone-rs/releases)
-after the checks pass. For example, after committing and pushing the source:
+after the checks pass. Commit and push the source first. Set `tag` to
+`firmware-v` followed by the version in `firmware/Cargo.toml`, then run:
 
 ```sh
-git tag firmware-v0.1.0
-git push origin firmware-v0.1.0
+git tag "$tag"
+git push origin "$tag"
 ```
 
-Use an independent version matching `firmware/Cargo.toml`. A version with a
-suffix, such as `firmware-v0.1.1-test.1`, is published as a pre-release, so it
+A tag with a suffix such as `-test.1` is published as a pre-release, so it
 never becomes the latest release. Downloads contain
 `firmware.X1C`, `SHA256SUMS` and the project licenses. Packaging/audit JSON reports
 stay in CI artifacts; they are not release downloads and are not needed to flash.
@@ -231,9 +231,11 @@ flasher tags do not trigger the firmware workflow.
 
 ### Flasher builds and release downloads
 
-`.github/workflows/flasher.yml` validates pull requests, pushes to `main` and
-`flasher-v*` tags using current stable Rust. Offline tests check image validation,
-installer selection and transfer. The workflow builds the flasher natively on
+`.github/workflows/flasher.yml` validates pull requests and pushes to `main`
+that touch `flasher/`, `firmware-image/` or the workflow itself. It also runs
+on `flasher-v*` tags and can be run manually after dependency-only changes.
+Offline tests check image validation, installer selection and transfer. The
+workflow builds the flasher natively on
 Linux, Windows and both macOS architectures, runs `--help` without hardware
 access, and packages the executable, README and licenses. Firmware images are
 not included.
@@ -247,13 +249,9 @@ checksum file.
 
 Set the `KWS_INSTALLER_MANUFACTURER` GitHub Actions repository variable before
 publishing a flasher release. CI compiles this same value into the flasher and
-the USB unpacker. After committing and pushing the release source, use an unused
-version matching the flasher package version, for example:
-
-```sh
-git tag flasher-v0.1.1
-git push origin flasher-v0.1.1
-```
+the USB unpacker. After committing and pushing the release source, set `tag`
+to `flasher-v` followed by an unused version matching `flasher/Cargo.toml`, then
+run `git tag "$tag"` and `git push origin "$tag"`.
 
 Only the final publishing job receives release-write permission. The actions
 are pinned to full commit hashes. Binaries are not certificate-signed or Apple
@@ -335,10 +333,11 @@ Sink (slider at sink, then power up from a PD charger through a cable):
 Charging Logs (logger builds, with the output disconnected):
 
 - Boot normally and verify **Overview** appears. Start a short recording in
-  **Settings → Charging Logs**, check `REC`, then stop it.
+  **Settings → Charging Logs** and check `REC`. Reboot normally and check
+  that `REC` returns. Stop recording and reboot again; `REC` should stay off.
 - Boot in **OFF/PASS** while holding **Left + Right**. Verify that **CHARGE LOG**
-  mounts read-only and a voltage/current CSV contains sample rows. Eject it
-  before unplugging.
+  mounts read-only and the voltage/current CSVs contain sample rows from
+  separate sessions. Eject it before unplugging.
 
 ## Safety
 
@@ -373,8 +372,9 @@ register map, bit fields and FIFO tokens come directly from the
   sessions and receive-only passthrough.
 
 The firmware starts at the existing bootloader's application entry. The PD
-stack runs from upper flash (`0x44000`–`0x6c000`), which the bootloader's
-update never writes; a release image fills it on its first boot (see
+stack runs from upper flash, starting at `0x44000` and ending before
+`0x62000` with Charging Logs or `0x6c000` without. The bootloader never writes
+this area; the unpacker fills it on first boot (see
 [Package and audit offline](#package-and-audit-offline)). It does not use the
 original graphics bank and may grow into it; "standalone" does not mean
 a replacement bootloader or a self-contained whole-flash image. Legacy hybrid overlays, offline firmware

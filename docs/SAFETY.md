@@ -78,9 +78,8 @@ from a verified baseline and then listens without GoodCRC, transmission or
 reset signaling. A changed configuration or any transmit evidence halts it.
 The hold diagnostic keeps Rd but does not start the policy engine.
 
-The silent boots (saved as the next boot's mode, kept until left) stop the
-sink the same way after the CC check: verified baseline, Rd on, automatic
-GoodCRC off, nothing transmitted. A source whose Source_Capabilities are never
+A boot into a saved silent mode stops the sink after the CC check: verified
+baseline, Rd on, automatic GoodCRC off, nothing transmitted. A source whose Source_Capabilities are never
 acknowledged stops PD after nCapsCount tries and stays at 5 V, where a USB-C
 charger may take Quick Charge requests on D+/D−. Under a PD contract the
 Quick Charge pages' OK, and the charger page's long OK (the full scan),
@@ -88,10 +87,10 @@ enter one through the cable test's Hard Reset restart. After that Hard Reset
 a source that hears nothing within NoResponseTimer (4.5-5.5 s) may send up to
 nHardResetCount (2) more, then recover by detaching (USB PD R3.2 source
 policy engine; the Linux TCPM source does the same). Each costs the
-VBUS-powered meter a boot, and each boot stays silent. A Quick Charge
-boot that lasted the source's whole PD window (nCapsCount Source_Capabilities
-at most tTypeCSendSourceCap apart, 10 s) saves the next boot as normal again,
-so only the charger's own restarts, not a later plug-in, stay silent.
+VBUS-powered meter a boot. A Quick Charge boot clears the saved silent mode
+when its probe finishes or is cancelled, or after 10 s if still pending. This
+leaves the current boot silent but prevents a later plug-in from running an
+old probe.
 
 A silent boot is left by a user action (OK on the PD profiles, PPS or AVS page,
 or the scan's end) with `restart_unheard`: a session starts on the
@@ -101,13 +100,14 @@ The PHY refuses it once anything was received. The checked
 transition-to-default follows. A start refused only because VBUS is still
 outside its window is retried each read period; nothing was written then.
 If the source does not answer, the meter stays at 5 V and a replug brings PD
-back. The full scan retains QC, then runs read-only SCP type identification
-before saving both results for the PD/cable boot. Its saved SCP resume screen
-keeps that phase and QC evidence through source restarts. Without PD, both
-probes finish directly on Charger info. The final PD/cable part also asks
-for the EPR offer and shows the carried results once.
+back. The full scan retains QC, then runs read-only SCP and FCP identification
+and checks AFC at 5 V. It saves the current stage and completed results
+(including available SCP ratings) for source restarts and the PD/cable boot.
+Without PD, the scan completes on Charger info in the same boot without saving
+a restart request. The final PD/cable part asks for the EPR offer and shows
+the carried results.
 
-Detection is read-only: only the type registers (0x7E, legacy 0x80/0x81)
+SCP detection is read-only: only the type registers (0x7E, legacy 0x80/0x81)
 and the rating registers (0x90–0x97, 0x9C) are read. Register writes exist
 only in the explicit output session, started by a confirmed request on the
 SCP page and never by a scan. It writes only the control, watchdog,
@@ -289,25 +289,29 @@ erase range `[0x10000, 0x44000)`. Bootloader and settings regions remain outside
 that range. The generated layout passed batch checks and final bootloader
 verification on Linux.
 
-The PD stack, protocol crates and FFT tables run from upper flash,
-`[0x44000, 0x6c000)`, outside the update erase range. A release's application
-is the unpacker followed by two Thumb-filtered LZMA2 streams: the upper
-region's and the main firmware's. On its first boot the
-unpacker runs entirely from RAM with interrupts disabled. It inflates both
-streams and checks their lengths and hashes before writing anything, then
-programs the upper region, then the main firmware over itself, and resets.
-Writes are fenced to `[0x44000, 0x6c000)` and the application erase range; a
-sector that already holds its bytes is skipped, and one is erased only when a
-word is neither wanted nor blank. A main firmware sector is erased only when it
-lies wholly below the stream bytes still to be read; `firmware-pack` replays
-the same unpacking to prove this before it packs. The backlight is lit while it
-works and blinks on a failed check or write. Device data at `0x6e000` and
-above is never touched. Power loss during the upper writes is resumed on the
-next boot; power loss during the main writes leaves the application unusable
-until the release is flashed again from bootloader mode. Startup hashes the
-upper region against the main firmware's record before anything calls into it,
-and shows a missing-code screen rather than running a mismatched region. This result does not qualify every build's runtime
-behavior. Image framing and matching hashes do not authorize flashing.
+The PD stack, protocol crates and FFT tables run outside the bootloader's
+erase range. Upper code starts at `0x44000` and ends before `0x62000` in a
+logger build or `0x6c000` otherwise. On first boot the unpacker runs from RAM
+with interrupts disabled. In a standalone image it checks both compressed
+streams' lengths and hashes before writing the upper region. In a two-stage
+image it checks the main stream first, then receives the upper region from
+the flasher if the matching region is not already installed. It verifies the
+upper region before installing the main firmware over itself and resetting.
+
+Installer writes are fenced to the build's upper code region and the
+application erase range. A sector that already holds its bytes is skipped;
+a sector is erased only when a word is neither wanted nor blank. The unpacker
+never erases a sector containing unread stream bytes; `firmware-pack` replays
+the same unpacking to verify the erase boundary before packing. Device data
+at `0x6e000` and above is outside the installer write range.
+
+The backlight is lit while the unpacker works and blinks on failure. An
+interrupted upper transfer can be retried with the exact same two-stage
+image; an interrupted main write may require flashing again from the factory
+bootloader. On a normal boot, the firmware checks the upper region against
+its expected hash before using it and shows a missing-code screen if it does
+not match. See [update recovery](flashing.md#recover-from-an-interrupted-update).
+Matching hashes do not establish runtime safety or authorize flashing.
 
 Normal firmware saves settings (brightness, rotation, energy-memory interval)
 and does not program the diagnostic log. Settings and logs use the same
@@ -380,12 +384,20 @@ claim sectors or authorize erasing unknown data.
 Power loss can lose usage since the last checkpoint;
 there is no power-fail interrupt or guaranteed last-second flush.
 
+Logger builds reserve six sectors in `[0x62000, 0x6e000)` and append committed
+records without erasing during recording. The export boot mounts that journal
+read-only and does not start a writer. Clearing requires recording disabled,
+a passthrough boot and explicit confirmation; only recognized log sectors are
+erased, with the slider and measured 5 V rechecked before each erase. A build
+without the logger can overwrite part of this area with upper code, so export
+first. See [Charging Logs](meter-guide.md#charging-logs).
+
 Both programming and erase narrow and restore the EFM window, run from RAM with
 interrupts disabled and read back their result. The sector erase routine is
-shared with the unpacker, but the runtime adapter exposes only the energy pair.
-The meter holds the I2C lease and waits for panel DMA completion before saving,
-so no active I2C transaction or framebuffer transfer is suspended by erase.
-SysTick coalesces masked interrupts; runtime erase uses DWT core-cycle counting
+shared with the unpacker; the energy runtime adapter exposes only the energy
+pair. The meter holds the I2C lease and waits for panel DMA completion before
+saving, so no active I2C transaction or framebuffer transfer is suspended by
+erase. SysTick coalesces masked interrupts; energy erase uses DWT core-cycle counting
 and the SysTick phase to replay missed millisecond driver ticks, leaving one
 pending hardware tick to the handler. This preserves nominal integration time
 but does not remove the interrupt pause. Datasheet rev 1.61 table 3-55 specifies
@@ -396,8 +408,8 @@ hardware validation; host fault-injection tests and a build do not qualify them.
 The pair holds 136 checkpoints per sector. Datasheet table 3-56 specifies at
 least 10,000 erase cycles (20-year retention at 85 C): two-sector rotation gives
 about 2.72 million checkpoints, roughly 157 days at 5s or five years at 60s of
-continuous running, not an endurance guarantee. All storage remains
-outside the firmware update erase range and survives updates. Flash references:
+continuous running, not an endurance guarantee. Settings and energy storage
+are outside both firmware install regions and survive updates. Flash references:
 [erase/program timing and endurance](https://oss-nc-beijing-2.cecloudcs.com/doc-ds/DS_HC32F460SeriesDatasheet_Rev1.61.pdf),
 [EFM operations](https://oss-nc-beijing-2.cecloudcs.com/doc-rm/RM_HC32F460_F45x_A460SeriesReferenceManual_Rev1.5.pdf).
 

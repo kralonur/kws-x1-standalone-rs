@@ -78,7 +78,8 @@ and releases the lines, which pass to Quick Charge only once VBUS is back at
 5 V or 4 s have passed.
 
 Registers and sequencing follow Huawei's public FCP driver, cited in
-the `fcp` module of `single-wire-protocols`. Not yet tried on hardware.
+the `fcp` module of `single-wire-protocols`. FCP voltage switching has not
+yet been verified on hardware.
 
 ## AFC
 
@@ -134,10 +135,11 @@ switches: the meter restarts the charger with a Hard Reset and boots with PD
 silent (Rd held, nothing acknowledged), so the charger falls back to non-PD
 5 V and takes Quick Charge. The charger may restart one or two more times
 before it settles. The meter comes back on the Quick Charge screen it left
-and tests the charger at once. OK on the PD Profiles or PPS screen
-(`LEGACY MODE`) switches back the same way, into PD, and the meter comes back on
-that screen. The meter stops saving the switch once the charger had 10 s to
-settle, so the next plug-in starts with PD again.
+and tests the charger at once. OK on the PD Profiles, PPS or AVS screen
+(`LEGACY MODE`) switches back into PD, and the meter comes back on that screen.
+The meter clears the saved restart once the probe finishes or is cancelled
+(or after 10 s if still pending). The current boot remains PD-silent, but a
+later plug-in starts normally.
 
 **The test** (`TESTING THE CHARGER`) runs the first time Quick Charge starts
 in a boot, without a PD contract on OK, or straight after the switch out of
@@ -176,9 +178,10 @@ charger ignores Quick Charge under a PD contract, so the meter:
 1. Restarts the charger with a Hard Reset into a boot with PD silent, and
    runs the Quick Charge test on the QC 2.0 screen (it may restart once or
    twice more first; it carries on). Back abandons the scan.
-2. Keeps the QC result, performs read-only SCP, FCP and then AFC
-   identification, releasing the data lines and checking VBUS at 5 V after
-   each. Source restarts resume the stage they interrupt.
+2. Keeps the QC result, reads the SCP type and rating registers and the FCP
+   voltage list and rated power, then checks AFC with a 5 V exchange. It
+   releases the data lines and verifies default VBUS after each probe. Source
+   restarts resume the stage they interrupt.
 3. Saves the results, restarts the charger into PD, asks for the EPR offer by
    itself, and opens the Charger screen with the offer, the EPR offer, the
    QC, SCP, FCP and AFC sections and the charger's answers. With the plug in the charger
@@ -187,7 +190,9 @@ charger ignores Quick Charge under a PD contract, so the meter:
 Without PD, QC, SCP, FCP and AFC identification run directly and finish on Charger
 info, without a PD restart.
 
-The output goes up to 20 V during the scan.
+**The Quick Charge test can put up to 20 V on the output.** The SCP and FCP
+stages only read reported capabilities, and the AFC stage does not test 9 V.
+See the [Charger section](meter-guide.md#15-charger) for how to read the results.
 
 USB PD chargers only offer more than 3 A (for example 20 V 5 A, or PPS 5 A)
 when they know the cable can carry it. A 5 A cable proves that with an
@@ -205,8 +210,8 @@ would through any 3 A cable.
 page, hold OK (`HOLD OK: FULL RESCAN`). The charger asks the cable question only
 right after plug-in, so the meter restarts the charger to be asked again:
 
-1. After the scan's Quick Charge part, it saves a one-boot "cable test" mode
-   with the settings.
+1. After QC, SCP, FCP and AFC identification, it saves a one-boot "cable test"
+   mode with the settings.
 2. It sends a Hard Reset. The charger removes VBUS and VCONN, which powers the
    meter off, then turns them back on and starts over as at plug-in.
 3. That boot reads and clears the mode. It opens the charger page, answers the

@@ -6,9 +6,10 @@
 meter into the computer. The meter then starts in its bootloader, ready to be
 flashed, instead of the firmware.
 
-Use the project's `flasher`. Firmware v0.13.0 and newer uses a **two-stage**
-update: use flasher **v0.3.1 or newer**. One command handles both stages without a manual
-reconnect or a manufacturer flag. Keep USB connected until **Overview** appears.
+Use the project's flasher **v0.3.1 or newer** for **two-stage firmware
+releases**, introduced in v0.13.0. One command handles both stages without a
+manual reconnect or a manufacturer flag. Keep USB connected until **Overview**
+appears.
 
 ## Download and prerequisites
 
@@ -147,8 +148,8 @@ See [the safety contract](SAFETY.md) for the full limits.
 
 [Export your Charging Logs](meter-guide.md#charging-logs) before downgrading.
 The bootloader is never touched, so Back + OK still works after this
-firmware has run. The PD code this firmware unpacked into upper flash stays
-there; stock does not use that range. Flashing the stock V1.0.5V image back over it was tested on a
+firmware has run. The flasher does not erase upper flash when installing a
+stock image. Flashing the stock V1.0.5V image was tested on a
 real meter: stock booted, and its settings and PD triggering worked normally.
 This firmware's saved settings records stay in flash, and stock ran fine with
 them there.

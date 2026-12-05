@@ -22,10 +22,10 @@ The pages sit in three groups: **Monitor** (Overview, Lines, Energy, Graph, Ripp
 (PD Profiles, PPS, AVS, QC 2.0, QC 3.0, SCP, FCP, AFC) and **Info** (PD Session, Charger, Cable,
 System). The header shows the group's tabs as a strip, each in a colour no
 other tab in its group has; a protocol family (PD, PPS and AVS; QC 2.0 and
-QC 3.0; SCP and FCP) shares a hue in different tones, AFC has a blue of its
-own, and the protocol's
-cards and overview badge use too. The shown tab is named, the others fold to
-thin bars. A dot per group sits on the right. The shown tab marks what
+QC 3.0; SCP and FCP) shares a hue in different tones, and AFC has a blue of
+its own. The protocol cards and Overview badge use the corresponding colour.
+The shown tab is named; the others fold to thin bars. A dot per group sits on
+the right. The shown tab marks what
 Left/Right move: a bar beside its name and lit dots for groups (the hint row
 reads `< > groups  OK tabs`), an underline for tabs, and a filled tab once the
 page itself has them (choosing, editing or scrolling). A group comes back on
@@ -66,7 +66,7 @@ meter in again.
   5 A cable answers the charger itself, so the offer is already the full one.
   The cable page can read the cable's e-marker.
 - **Between a charger and a device** (passthrough). The overview shows the
-  power flowing, and the PD session page lists their messages.
+  power flowing, and the PD Sniff page lists their messages.
 - **A port without PD** (computer USB-A, or Type-C without PD). The meter
   measures at 5 V; the PD session page reports no capabilities, and the
   PD Profiles page shows `NO PD CHARGER`.
@@ -85,7 +85,7 @@ point the way it flows (they follow the screen rotation).
 | **Ripple** | bus ripple waveform, smoothed peak-to-peak voltage, mean-removed RMS and nominal time per division | OK focuses the time per division; OK moves to the vertical scale, then run/hold; Left/Right change the one in `< >`; hold OK: restore the defaults; Back exits |
 | **PD Profiles** | the charger's fixed profiles, `ACTIVE` on the one in force; with PD off for QC/SCP only `LEGACY MODE` | OK, Left/Right to choose, OK requests it, Back cancels; in `LEGACY MODE` OK switches back to PD |
 | **PPS** | the charger's PPS ranges, the set voltage and current limit, the live output; `ACTIVE` or `NOT APPLIED`; with PD off for QC/SCP only `LEGACY MODE` | OK, Left/Right voltage (20 mV, 100 mV held), OK, current limit (50 mA, 250 mA held), OK requests; in `LEGACY MODE` OK switches back to PD |
-| **AVS** | the charger's SPR AVS ranges, the set voltage and the current the meter asks for at it, the live output; `ACTIVE` or `NOT APPLIED`; with PD off for QC/SCP only `LEGACY MODE` | OK, Left/Right voltage (100 mV, 500 mV held), OK requests; in `LEGACY MODE` OK switches back to PD |
+| **AVS** | the charger's eligible SPR and EPR AVS ranges, the set voltage and the current the meter asks for at it, the live output; `ACTIVE` or `NOT APPLIED`; with PD off for QC/SCP only `LEGACY MODE` | OK, Left/Right voltage (100 mV, 500 mV held), OK requests; in `LEGACY MODE` OK switches back to PD |
 | **QC 2.0** | 5, 9, 12 and 20 V and `OFF`, the voltages the charger ignored greyed out, the status on its row; under a PD contract only `PD MODE` | OK tests the charger, then opens at 5 V with the choice open (under a PD contract it first switches the charger out of PD); Left/Right choose, OK requests and closes the choice, Back closes it; the request stays in force on other screens until `OFF` |
 | **QC 3.0** | the step range, the set voltage, VBUS, D+ and D−; under a PD contract only `PD MODE` | OK tests the charger, then starts continuous mode at 5 V (under a PD contract it first switches the charger out of PD); Left/Right move it by 0.2 V (repeats held); OK or Back closes it; the steps stay in force on other screens until `OFF` on QC 2.0 |
 | **SCP** | identification, then the set voltage and current limit, the live output; `ACTIVE`, `SETTING`, `STOPPING` or `FAILED` | OK tests adapter-type registers; after a detection with ratings, OK, Left/Right voltage (20 mV, 100 mV held), OK, current limit (50 mA, 250 mA held), OK applies; Back cancels an edit, then leaves the page with the output still in force; hold OK: stop the output, or rescan when none runs; PD must stop first |
@@ -165,8 +165,8 @@ validation before treating an energy-memory build as qualified.
 
 ## Charging Logs
 
-Firmware v0.13.0 and newer includes Charging Logs. Recording is off on a fresh
-install. Source builds need the
+Published firmware starting with v0.13.0 includes Charging Logs. Recording is
+off on a fresh install. Source builds need the
 [`logger` feature](development.md#build-with-charging-logs).
 
 From Overview, press **Back**, then open **Settings → Charging Logs** to start
@@ -186,10 +186,11 @@ To export, disconnect the output, set the slider to **OFF/PASS**, then hold
 logger mounts as a read-only FAT12 drive:
 
 - `VIssss02.CSV`: `session,elapsed_ms,avg_voltage_mV,avg_current_mA,min_voltage_mV,peak_current_mA`.
-  One-second windows are kept on a change of at least 100 mV or 100 mA in any
-  field, or after 60 seconds. INA226 readings already average about 141 ms;
-  the minimum and signed largest-magnitude current describe observed readings
-  and may come from different moments.
+  The first nonempty one-second window is kept. Later windows are kept when a
+  voltage field changes by at least 100 mV or a current field by at least
+  100 mA from the last saved window, or after 60 seconds. INA226 readings
+  already average about 141 ms; the minimum voltage and signed largest-magnitude
+  current describe observed readings and may come from different moments.
 - `PDssss01.CSV`: `session,elapsed_ms,event_tag,raw_u32`. Only sessions with
   retained passive PD traffic/events get a PD file. Known routine SOP packets
   are omitted.
@@ -205,7 +206,7 @@ With recording stopped, choose **Settings → Charging Logs → Clear Logs**,
 then hold **OK** alone for two seconds. Back cancels. Only recognized charging
 log sectors are erased; unknown data is kept and can still limit capacity.
 You can start a new recording without unplugging. Export before installing
-non-logger firmware, which can use part of this range for code.
+non-logger firmware, which can overwrite part of the log area.
 
 ## Screens
 
@@ -931,10 +932,10 @@ attachment does not inherit a previous charger's SCP proof.
 **`FAST CHARGE (FCP)`**
 
 Always present, after SCP. `FCP DETECTED` lists the charger's voltages
-(`VOUT: 5.2 / 9.0 / 12.0V`) and `MAX POWER` when it reports one; after the
-full scan's restart only the highest voltage survives (`VOUT: UP TO
-12.0V`). `NO FCP`, `FCP NOT VERIFIED` and `NOT TESTED YET` mean what they
-do for SCP. The result is kept in its own flash record beside the settings
+(`VOUT: 5.2 / 9.0 / 12.0V`) and `MAX POWER` when it reports one. After the
+full scan's restart, the highest voltage (`VOUT: UP TO 12.0V`) and reported
+power are retained, not the full voltage list. `NO FCP`, `FCP NOT VERIFIED`
+and `NOT TESTED YET` mean what they do for SCP. The result is kept in its own flash record beside the settings
 and carried through the scan like SCP's.
 
 **`SAMSUNG AFC`**

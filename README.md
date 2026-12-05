@@ -40,8 +40,8 @@ download `firmware.X1C` and `SHA256SUMS` from a **`firmware-v*`** release, then
 download the flasher archive and `.sha256` checksum for your OS from a
 **`flasher-v*`** release. No Rust or Python installation is required.
 
-Firmware v0.13.0 and newer uses a **two-stage update**, so use **flasher v0.3.1
-or newer** (no manufacturer flag is needed).
+Use **flasher v0.3.1 or newer** for **two-stage firmware releases**, introduced
+in v0.13.0. No manufacturer flag is needed.
 
 1. Verify the checksums and run the flasher’s `--dry-run` with the exact
    lowercase firmware SHA-256 from `SHA256SUMS`.
@@ -113,7 +113,7 @@ has confirmed them, so the **INA**, **LIS** and **ST** documents describe the
 parts they behave as.
 
 - **Armv7-M ARM:** **ARMv7-M Architecture Reference Manual**,
-  [ARM DDI 0403E.b](https://developer.arm.com/documentation/ddi0403/latest):
+  [ARM DDI 0403E.d](https://documentation-service.arm.com/static/5f8ff0a1f86e16515cdbf82c):
   BL and BLX (register) encodings (A7.7.18, A7.7.19) and exception entry
   stacking (B1.5.6).
 - **DS:** **FUSB302B Programmable USB Type-C Controller w/PD data sheet**,
