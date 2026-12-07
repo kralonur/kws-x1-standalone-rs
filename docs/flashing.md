@@ -42,7 +42,15 @@ You need:
 - On Linux, permission to access the HID device. If opening it is denied, use
   `sudo` for the device-access command or configure a hidraw udev permission rule
   for bootloader USB ID `1105:000a` and, for a two-stage update, the temporary
-  USB installer. An offline dry-run needs no USB permissions.
+  USB installer `16c0:05df`:
+  ```bash
+  printf '%s\n' \
+    'KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1105", ATTRS{idProduct}=="000a", MODE="0660", TAG+="uaccess"' \
+    'KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="16c0", ATTRS{idProduct}=="05df", MODE="0660", TAG+="uaccess"' \
+    | sudo tee /etc/udev/rules.d/51-kws-x1.rules
+  sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=hidraw
+  ```
+  Replug the device if it was already connected. An offline dry-run needs no USB permissions.
 - On Windows, the built-in HID driver; do not replace it with a libusb driver.
 
 The downloaded binary needs **no Rust installation**, build tools or separate
