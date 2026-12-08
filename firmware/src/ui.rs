@@ -3674,6 +3674,7 @@ fn scrollbar<D: DrawTarget<Color = Rgb565>>(
 /// row `top`, with a scrollbar lit while `scrolling`. Rows are [`Lines`]
 /// wide, or up to [`WIDE_COLUMNS`]. Share the renderer between pages with
 /// the same row width rather than compiling it for each section iterator.
+/// Each section is also added to `snapshot`, if any.
 #[inline(never)]
 pub fn draw_detail<D: DrawTarget<Color = Rgb565>, const WIDTH: usize>(
     target: &mut D,
@@ -3682,6 +3683,7 @@ pub fn draw_detail<D: DrawTarget<Color = Rgb565>, const WIDTH: usize>(
     sections: &mut dyn Iterator<Item = [[u8; WIDTH]; 8]>,
     top: u16,
     scrolling: bool,
+    mut snapshot: Option<&mut firmware_core::snapshot::Snapshot>,
 ) -> ListView {
     const { assert!(WIDTH <= WIDE_COLUMNS, "detail rows wider than the screen") };
     let (_, accent) = tab_style(Tab::detail(page), false);
@@ -3689,6 +3691,9 @@ pub fn draw_detail<D: DrawTarget<Color = Rgb565>, const WIDTH: usize>(
     let mut rows = 0u16;
     let mut view = ListView::default();
     for (section, lines) in sections.enumerate() {
+        if let Some(snapshot) = snapshot.as_mut() {
+            snapshot.section(&lines);
+        }
         for (index, line) in lines.iter().enumerate() {
             let mut printable = [b' '; WIDTH];
             for (cell, &byte) in printable.iter_mut().zip(line) {

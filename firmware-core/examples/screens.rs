@@ -4,6 +4,9 @@
 //!
 //! `cargo run -p firmware-core --example screens --features logger --locked -- <directory>`
 //! writes lossless WebPs with the release firmware's Charging Logs UI.
+//!
+//! `... -- snapshots <STORAGE.BIN> <directory>` redraws the page snapshots
+//! saved on a meter instead, as a WebP and a text file each.
 
 use std::convert::Infallible;
 use std::fs::File;
@@ -809,6 +812,7 @@ fn detail<const W: usize>(
         &mut sections.into_iter(),
         top,
         true,
+        None,
     );
 }
 
@@ -1163,12 +1167,113 @@ fn save(directory: &Path, name: &str, canvas: &Canvas) -> Result<()> {
         .with_context(|| format!("encoding {}", path.display()))
 }
 
-fn main() -> Result<()> {
-    let directory = PathBuf::from(
-        std::env::args()
-            .nth(1)
-            .context("usage: screens <output directory>")?,
+/// Detail pages by their snapshot index (`Detail as u8`).
+const DETAILS: [Detail; 4] = [Detail::Pd, Detail::Charger, Detail::Cable, Detail::System];
+
+/// One snapshot's page as the meter drew it, and its rows as text.
+fn redraw(saved: &firmware_core::snapshot::Saved<'_>) -> Result<(Canvas, String)> {
+    use firmware_core::snapshot::{LEVEL_SHIFT, PASSTHROUGH, SCROLLING};
+    let page = *DETAILS
+        .get(usize::from(saved.page))
+        .context("unknown snapshot page")?;
+    let level = match saved.flags >> LEVEL_SHIFT & 3 {
+        0 => Level::Groups,
+        1 => Level::Tabs,
+        _ => Level::Page,
+    };
+    // Rebuild the sections `draw_detail` drew. A section whose title row was
+    // blank continues in a fresh section after a blank title.
+    let mut sections: Vec<[[u8; ui::WIDE_COLUMNS]; 8]> = Vec::new();
+    let mut used = 8;
+    let mut text = format!(
+        "firmware {}, uptime {} s\n",
+        String::from_utf8_lossy(saved.version),
+        saved.uptime_s
     );
+    for (start, row) in saved.rows() {
+        if start || used == 8 {
+            sections.push([[b' '; ui::WIDE_COLUMNS]; 8]);
+            used = usize::from(!start);
+        }
+        let line = &mut sections.last_mut().context("no section")?[used];
+        let n = row.len().min(ui::WIDE_COLUMNS);
+        line[..n].copy_from_slice(&row[..n]);
+        used += 1;
+        text.push_str(if start { "\n" } else { "  " });
+        text.push_str(&String::from_utf8_lossy(row));
+        text.push('\n');
+    }
+    let mut canvas = Canvas::new();
+    let mut strip = Vec::new();
+    ui::draw_detail(
+        &mut canvas,
+        &tabs(
+            Tab::detail(page),
+            level,
+            saved.flags & PASSTHROUGH != 0,
+            &mut strip,
+        ),
+        page,
+        &mut sections.into_iter(),
+        saved.top,
+        saved.flags & SCROLLING != 0,
+        None,
+    );
+    Ok((canvas, text))
+}
+
+/// Redraw every snapshot in a charging log's `STORAGE.BIN`, numbered in the
+/// order they were saved.
+fn snapshots(storage: &Path, directory: &Path) -> Result<()> {
+    use firmware_core::charging_log as log;
+    use firmware_core::snapshot::Saved;
+    let bytes = std::fs::read(storage).with_context(|| format!("reading {}", storage.display()))?;
+    let segment = |sector: &[u8]| u32::from_le_bytes(sector[8..12].try_into().unwrap_or_default());
+    let mut sectors: Vec<&[u8]> = bytes
+        .as_chunks::<{ log::SECTOR }>()
+        .0
+        .iter()
+        .map(|sector| &sector[..])
+        .filter(|sector| log::snapshots(sector))
+        .collect();
+    sectors.sort_by_key(|sector| segment(sector));
+    // Chunk 0 starts each snapshot; the rest follow in order.
+    let mut raws: Vec<Vec<u8>> = Vec::new();
+    for (index, packed) in sectors.into_iter().flat_map(log::snapshot_chunks) {
+        let mut out = [0; log::PD_BLOCK + 1];
+        let raw = log::unpack(packed, &mut out).context("corrupt snapshot chunk")?;
+        match raws.last_mut() {
+            Some(last) if index != 0 => last.extend_from_slice(raw),
+            _ => raws.push(raw.to_vec()),
+        }
+    }
+    for (number, raw) in raws.iter().enumerate() {
+        let name = format!("snapshot_{:03}", number + 1);
+        let Some(saved) = Saved::parse(raw) else {
+            eprintln!("{name}: unknown format, skipped");
+            continue;
+        };
+        let (canvas, text) = redraw(&saved)?;
+        save(directory, &name, &canvas)?;
+        let path = directory.join(format!("{name}.txt"));
+        std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
+    }
+    println!("{} snapshots", raws.len());
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let mut args = std::env::args().skip(1);
+    let first = args
+        .next()
+        .context("usage: screens <output directory> | snapshots <STORAGE.BIN> <directory>")?;
+    if first == "snapshots" {
+        let (Some(storage), Some(directory)) = (args.next(), args.next()) else {
+            anyhow::bail!("usage: screens snapshots <STORAGE.BIN> <directory>");
+        };
+        return snapshots(Path::new(&storage), Path::new(&directory));
+    }
+    let directory = PathBuf::from(first);
     let pages: &[(&str, Draw)] = &[
         ("overview_screen", overview),
         ("lines_screen", lines),
@@ -1214,7 +1319,33 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
     use firmware_core::settings::ScpFindings;
+    use firmware_core::snapshot::{SCROLLING, Saved, Snapshot};
     use pd_protocol::{pd_partner::Answer, pd_port::Identity};
+
+    // A snapshot must redraw the exact pixels the meter showed, or the PC
+    // pictures would silently disagree with the screen.
+    #[test]
+    fn snapshot_redraws_the_page_pixel_for_pixel() {
+        let observation = five_volt_session();
+        let (page, top) = (Detail::Charger, 2);
+        let mut shown = Canvas::new();
+        let mut snapshot = Snapshot::EMPTY;
+        snapshot.start(page as u8, SCROLLING | 2 << 2, top, 7, "test");
+        let mut strip = Vec::new();
+        ui::draw_detail(
+            &mut shown,
+            &tabs(Tab::detail(page), Level::Page, false, &mut strip),
+            page,
+            &mut charger_sections(observation).into_iter(),
+            top,
+            true,
+            Some(&mut snapshot),
+        );
+        let raw: Vec<u8> = snapshot.chunks(256).flatten().copied().collect();
+        let (redrawn, text) = redraw(&Saved::parse(&raw).unwrap()).unwrap();
+        assert!(shown.0 == redrawn.0);
+        assert!(text.contains("uptime 7 s"));
+    }
 
     // Moving the serial must preserve the stock format for erased, short and
     // full-width serial words, without truncating identification data.

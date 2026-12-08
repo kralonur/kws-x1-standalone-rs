@@ -9,6 +9,9 @@ use embassy_time::Timer;
 use firmware_core::charging_log as format;
 use firmware_core::selective_log;
 use render::{Canvas, Frame};
+
+mod snapshot;
+pub use snapshot::Snapshots;
 // Six reserved erase sectors starting at the logger build's upper end.
 const START: usize = firmware_image::LOGGER_UPPER_END as usize;
 const END: usize = START + format::SECTORS * flash::SECTOR;

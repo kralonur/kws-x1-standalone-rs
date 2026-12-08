@@ -89,7 +89,11 @@ pub const RESET_STEPS: u8 = 12;
 
 #[cfg(feature = "logger")]
 pub const LOG_CHORD: u8 = LEFT | RIGHT;
-/// Logger shortcut hold, 500 ms in button polls.
+/// Saves a page snapshot. OK and Right both act when released, so the hold
+/// consumes them before either acts.
+#[cfg(feature = "logger")]
+pub const SNAPSHOT_CHORD: u8 = OK | RIGHT;
+/// Logger and snapshot shortcut hold, 500 ms in button polls.
 #[cfg(feature = "logger")]
 const LOG_SHORTCUT_SAMPLES: u8 = (500 / POLL_MS) as u8;
 /// Logger erase requires a fresh two-second hold, in button polls.
@@ -956,6 +960,10 @@ pub struct Input {
     pub reset_hold: u8,
     #[cfg(feature = "logger")]
     pub logs_clear: u8,
+    /// Snapshot request counter: the meter task saves the shown page when
+    /// it changes.
+    #[cfg(feature = "logger")]
+    pub snapshot: u8,
     pub qc: QcOffer,
     /// What the Quick Charge trigger asks of the charger, kept while other
     /// tabs show; `None` leaves D+/D− undriven. A PD contract (the charger
@@ -1062,6 +1070,8 @@ pub struct Navigation {
     ok_long: bool,
     #[cfg(feature = "logger")]
     log_shortcut: u8,
+    #[cfg(feature = "logger")]
+    snapshot_shortcut: u8,
     /// A sink session runs, so the PD and PPS pages can select.
     selectable: bool,
     /// The meter's plug sits in the charger, and whether this boot runs the
@@ -1426,28 +1436,54 @@ impl Navigation {
 
     #[cfg(feature = "logger")]
     fn log_shortcut(&mut self, raw: u8) -> u8 {
-        if raw == LOG_CHORD {
-            if self.log_shortcut < LOG_SHORTCUT_SAMPLES {
-                self.log_shortcut += 1;
-                if self.log_shortcut == LOG_SHORTCUT_SAMPLES {
-                    self.input.settings.log_enabled = !self.input.settings.log_enabled;
-                }
+        let (raw, fired) = self.chord(raw, LOG_CHORD, |nav| &mut nav.log_shortcut);
+        if fired {
+            self.input.settings.log_enabled = !self.input.settings.log_enabled;
+        }
+        let (raw, fired) = self.chord(raw, SNAPSHOT_CHORD, |nav| &mut nav.snapshot_shortcut);
+        if fired {
+            self.input.snapshot = self.input.snapshot.wrapping_add(1);
+        }
+        raw
+    }
+
+    /// Count a hold of exactly `chord` in `state`, returning `raw` without the
+    /// chord's buttons while they are consumed, and whether the hold just
+    /// completed. The buttons are consumed from the first sample, so neither
+    /// acts alone, until all of them are released.
+    #[cfg(feature = "logger")]
+    fn chord(&mut self, raw: u8, chord: u8, state: fn(&mut Self) -> &mut u8) -> (u8, bool) {
+        let count = state(self);
+        let mut fired = false;
+        if raw == chord {
+            if *count < LOG_SHORTCUT_SAMPLES {
+                *count += 1;
+                fired = *count == LOG_SHORTCUT_SAMPLES;
             }
-        } else if self.log_shortcut != 0 {
-            // Both arrows must be released before another hold counts.
-            self.log_shortcut = u8::MAX;
+        } else if *count != 0 {
+            // All the chord's buttons must be released before another hold counts.
+            *count = u8::MAX;
         }
-        if self.log_shortcut == 0 {
-            return raw;
+        if *count == 0 {
+            return (raw, false);
         }
-        self.debounce.stable &= !LOG_CHORD;
-        self.debounce.counters[..2].fill(0);
-        self.held = 0;
-        self.repeated = false;
-        if raw & LOG_CHORD == 0 {
-            self.log_shortcut = 0;
+        if raw & chord == 0 {
+            *count = 0;
         }
-        raw & !LOG_CHORD
+        self.debounce.stable &= !chord;
+        for (i, counter) in self.debounce.counters.iter_mut().enumerate() {
+            if chord & 1 << i != 0 {
+                *counter = 0;
+            }
+        }
+        if chord & (LEFT | RIGHT) != 0 {
+            self.held = 0;
+            self.repeated = false;
+        }
+        if chord & OK != 0 {
+            self.ok_held = 0;
+        }
+        (raw & !chord, fired)
     }
 
     /// Feed one sample; returns the input state and any PD session request.
@@ -1582,6 +1618,7 @@ impl Navigation {
             // The cancellation consumes Back and any arrows until release.
             self.debounce.stable |= raw & BACK;
             self.log_shortcut = u8::MAX;
+            self.snapshot_shortcut = u8::MAX;
         } else if raw == OK && stable == OK {
             self.ok_held += 1;
             if self.ok_held == LOG_CLEAR_SAMPLES {

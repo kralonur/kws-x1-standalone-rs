@@ -1156,6 +1156,8 @@ async fn meter_task(
     let mut frame_time = WindowPeak::new(&FRAME_MS);
     #[cfg(feature = "logger")]
     let mut journal = logger::Writer::new();
+    #[cfg(feature = "logger")]
+    let mut snapshots = logger::Snapshots::new();
 
     // Without this build's upper region the pages would call the PD stack's
     // missing code: show only the notice.
@@ -1197,6 +1199,9 @@ async fn meter_task(
                     } else {
                         journal.flush(now.as_millis(), false).await;
                     }
+                }
+                if input.snapshot != update.snapshot {
+                    snapshots.request();
                 }
                 if input.logs_clear != update.logs_clear {
                     journal
@@ -1693,6 +1698,10 @@ async fn meter_task(
                     top,
                     scrolling,
                 } => {
+                    #[cfg(feature = "logger")]
+                    let snapshot = snapshots.begin(page, input.passthrough, secs);
+                    #[cfg(not(feature = "logger"))]
+                    let snapshot = None::<&mut firmware_core::snapshot::Snapshot>;
                     let observation = detail_observation(last_raw_v, input.settings.calibration);
                     let canvas = &mut Canvas(frame);
                     let view = match detail {
@@ -1710,6 +1719,7 @@ async fn meter_task(
                                 ),
                             top,
                             scrolling,
+                            snapshot,
                         ),
                         Detail::Charger => {
                             // The PD offer, Quick Charge, then the rest of
@@ -1784,6 +1794,7 @@ async fn meter_task(
                                 }),
                                 top,
                                 scrolling,
+                                snapshot,
                             )
                         }
                         Detail::Cable => ui::draw_detail(
@@ -1805,6 +1816,7 @@ async fn meter_task(
                             }),
                             top,
                             scrolling,
+                            snapshot,
                         ),
                         Detail::System => {
                             let (stack_peak, stack_size) = stack_use();
@@ -1835,7 +1847,15 @@ async fn meter_task(
                             #[cfg(feature = "flash-probe")]
                             let sections = sections.chain([flash_probe::lines()]);
                             let mut sections = sections;
-                            ui::draw_detail(canvas, &header, detail, &mut sections, top, scrolling)
+                            ui::draw_detail(
+                                canvas,
+                                &header,
+                                detail,
+                                &mut sections,
+                                top,
+                                scrolling,
+                                snapshot,
+                            )
                         }
                     };
                     detail_sender.send_if_modified(|current| {
@@ -1845,6 +1865,8 @@ async fn meter_task(
                     });
                 }
             }
+            #[cfg(feature = "logger")]
+            snapshots.finish(frame, secs);
             let frame_start = Instant::now();
             unsafe {
                 panel::flush(fb, current_rotation).await;

@@ -265,3 +265,61 @@ fn torn_record_exports_only_committed_prefix() {
         3
     );
 }
+
+// Protect the XSN1 snapshot format the PC tool reads from STORAGE.BIN, and
+// keep snapshot sectors out of the recording sessions.
+#[test]
+fn snapshot_round_trips_through_storage_without_a_session() {
+    use firmware_core::snapshot::{SECTION_START, Saved, Snapshot, TRUNCATED};
+    let mut lines = [[b' '; 24]; 8];
+    lines[0][..7].copy_from_slice(b"CHARGER");
+    lines[2][..9].copy_from_slice(b"5V  3.00A");
+    let mut snapshot = Snapshot::EMPTY;
+    snapshot.start(1, 0, 3, 42, "0.13.1");
+    // Enough sections to need several chunks and to be cut.
+    for _ in 0..200 {
+        snapshot.section(&lines);
+    }
+    let mut sector = [0xff; storage::SECTOR];
+    put(&mut sector, storage::snapshot_header(0));
+    let mut at = storage::HEADER;
+    for (index, raw) in snapshot.chunks(storage::PD_BLOCK).enumerate() {
+        let mut block = [0; storage::PD_BLOCK_WORDS];
+        let len = storage::seal_snapshot(raw, index as u32, &mut block).unwrap();
+        for (b, w) in sector[at..]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(&block[..len])
+        {
+            *b = w.to_le_bytes();
+        }
+        at += 4 * len;
+    }
+    assert_eq!(storage::snapshot_tail(&sector), Some(at));
+    assert_eq!(storage::latest_session(&sector), 0);
+
+    let mut raw = Vec::new();
+    for (index, packed) in storage::snapshot_chunks(&sector) {
+        let mut out = [0; storage::PD_BLOCK + 1];
+        assert_eq!(index, raw.len() / storage::PD_BLOCK);
+        raw.extend_from_slice(storage::unpack(packed, &mut out).unwrap());
+    }
+    let saved = Saved::parse(&raw).unwrap();
+    assert_eq!((saved.page, saved.top, saved.uptime_s), (1, 3, 42));
+    assert_eq!(saved.version, b"0.13.1");
+    assert_ne!(saved.flags & TRUNCATED, 0);
+    let rows: Vec<_> = saved.rows().take(2).collect();
+    assert_eq!(rows, [(true, &b"CHARGER"[..]), (false, &b"5V  3.00A"[..])]);
+    assert!(
+        saved
+            .rows()
+            .all(|(_, row)| row.len() < usize::from(SECTION_START))
+    );
+
+    let blank = [0xff; storage::SECTOR];
+    let disk = storage::Disk::new([&sector, &blank, &blank, &blank, &blank]);
+    let mut block = [0; storage::BLOCK_BYTES];
+    disk.read(3, &mut block);
+    assert_eq!(&block[32..43], b"STATUS  TXT");
+}

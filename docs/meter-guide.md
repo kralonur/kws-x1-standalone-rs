@@ -17,6 +17,7 @@
 | OK | go into the group's tabs; on a tab, select, confirm, scroll or start (see each page) | 0.5 s: page action (cable query, full charger scan); on Overview, Energy and Graph, a fill sweeps left to right and resets the page once full (about 1 s); let go earlier to cancel |
 | Back | up one level: cancel the edit or scroll, leave the tabs; from a group, back to the overview; on the overview, open the settings | – |
 | Left + Right | – | 0.5 s: start or stop Charging Logs recording (logger builds); held while plugging into a PC in **OFF/PASS**: mount the read-only **CHARGE LOG** USB drive |
+| OK + Right | – | 0.5 s on an Info page: save a [page snapshot](#page-snapshots) (logger builds) |
 
 The pages sit in three groups: **Monitor** (Overview, Lines, Energy, Graph, Ripple), **Trigger**
 (PD Profiles, PPS, AVS, QC 2.0, QC 3.0, SCP, FCP, AFC) and **Info** (PD Session, Charger, Cable,
@@ -216,6 +217,29 @@ first of the earlier six log sectors for code, so updating overwrites any log
 data stored there. Export before updating. Afterwards, Info → System → Charging Logs shows
 `OLD LOG FORMAT - CLEAR` and `STATUS.TXT` lists those sectors as `PD OLD`
 until you clear the logs.
+
+### Page snapshots
+
+On an Info page (PD Session, Charger, Cable or System), hold **OK + Right**
+for 0.5 s to save every row of that page, including the rows scrolled out of
+view. The meter shows `SNAPSHOT SAVED`. It saves what the page knows at that
+moment: hold OK first for a full charger scan or a cable read if you want
+those results included. Snapshots work whether or not recording is on and are
+not counted as sessions. A snapshot only takes a new log sector when another
+sector stays free for recording; otherwise the meter shows `LOGGER FULL - EXPORT`.
+Clear Logs erases snapshots too.
+
+Snapshots are stored compressed in `STORAGE.BIN` and listed there as
+`SNAPSHT` sectors in `STATUS.TXT`. To redraw them on a PC, export the drive
+and run, from this repository:
+
+```sh
+cargo run -p firmware-core --example screens --features logger --locked -- snapshots /path/to/STORAGE.BIN snapshots
+```
+
+Each snapshot becomes `snapshot_NNN.webp`, drawn by the same page code as the
+meter, and `snapshot_NNN.txt` with all its rows. Use the tool from the same
+release as the firmware so fonts and layout match exactly.
 
 ## Screens
 

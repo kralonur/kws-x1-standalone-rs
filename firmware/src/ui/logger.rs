@@ -123,3 +123,26 @@ pub fn draw_menu<D: DrawTarget<Color = Rgb565>>(
 pub fn draw_boot_notice<D: DrawTarget<Color = Rgb565>>(target: &mut D, title: &str, detail: &str) {
     notice(target, title, detail, CYAN);
 }
+
+/// A short message across the hint line, such as a snapshot's result.
+#[inline(never)]
+pub fn draw_toast<D: DrawTarget<Color = Rgb565>>(target: &mut D, message: &str) {
+    fill(
+        target,
+        Rectangle::new(
+            Point::new(0, HINT_BASELINE - TOAST_HEIGHT + 2),
+            Size::new(u32::from(firmware_core::panel::WIDTH), TOAST_HEIGHT as u32),
+        ),
+        BLACK,
+    );
+    text(
+        target,
+        &BOLD,
+        message,
+        Point::new(LEFT, HINT_BASELINE),
+        HorizontalAlignment::Left,
+        ORANGE,
+    );
+}
+/// The toast's band in pixels, enough for the bold font. Chosen.
+const TOAST_HEIGHT: i32 = 14;

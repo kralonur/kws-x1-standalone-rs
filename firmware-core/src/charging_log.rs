@@ -14,6 +14,9 @@ pub const SAMPLES: usize = (SECTOR - HEADER) / RECORD;
 const EXTREMA_MAGIC: u32 = 0x324c_5358;
 const LEGACY_EVENT_MAGIC: u32 = 0x3150_5358;
 const BLOCK_EVENT_MAGIC: u32 = 0x3250_5358;
+// XSN1: page snapshots, split into XSP2-format blocks whose row field is the
+// chunk index and whose session field is zero.
+const SNAPSHOT_MAGIC: u32 = 0x314e_5358;
 /// Session limit used by the journal and the fixed-size export directory.
 pub const MAX_SESSIONS: u32 = 32;
 /// Maximum words in a PD packet: the header plus seven data objects.
@@ -131,21 +134,42 @@ impl PdBlock {
     /// in that order with the checksum last. Returns the word count, or `None`
     /// if the compressor rejects its fixed configuration or output bound.
     pub fn seal(&self, out: &mut [u32; PD_BLOCK_WORDS]) -> Option<usize> {
-        let config = heatshrink::Config::new(WINDOW_BITS, LOOKAHEAD_BITS).ok()?;
-        let mut packed = [0; PD_PACKED];
-        let n = heatshrink::encode(&self.raw[..self.len], &mut packed, &config)
-            .ok()?
-            .len();
-        out[0] = n as u32 | self.rows << PACKED_BITS | self.session << (PACKED_BITS + ROWS_BITS);
-        let words = 1 + n.div_ceil(4);
-        for (w, b) in out[1..words].iter_mut().zip(packed.chunks(4)) {
-            let mut word = [0; 4];
-            word[..b.len()].copy_from_slice(b);
-            *w = u32::from_le_bytes(word);
-        }
-        out[words] = checksum(&out[..words]);
-        Some(words + 1)
+        seal(&self.raw[..self.len], self.rows, self.session, out)
     }
+}
+/// Compress `raw` (at most [`PD_BLOCK`] bytes) into one XSP2-format block.
+fn seal(raw: &[u8], rows: u32, session: u32, out: &mut [u32; PD_BLOCK_WORDS]) -> Option<usize> {
+    let config = heatshrink::Config::new(WINDOW_BITS, LOOKAHEAD_BITS).ok()?;
+    let mut packed = [0; PD_PACKED];
+    let n = heatshrink::encode(raw, &mut packed, &config).ok()?.len();
+    out[0] = n as u32 | rows << PACKED_BITS | session << (PACKED_BITS + ROWS_BITS);
+    let words = 1 + n.div_ceil(4);
+    for (w, b) in out[1..words].iter_mut().zip(packed.chunks(4)) {
+        let mut word = [0; 4];
+        word[..b.len()].copy_from_slice(b);
+        *w = u32::from_le_bytes(word);
+    }
+    out[words] = checksum(&out[..words]);
+    Some(words + 1)
+}
+/// Chunk `index` of a snapshot as an XSN1 block; see [`seal`].
+pub fn seal_snapshot(raw: &[u8], index: u32, out: &mut [u32; PD_BLOCK_WORDS]) -> Option<usize> {
+    seal(raw, index, 0, out)
+}
+/// Decompress one block's packed bytes.
+pub fn unpack<'b>(packed: &[u8], out: &'b mut [u8; PD_BLOCK + 1]) -> Option<&'b [u8]> {
+    let config = heatshrink::Config::new(WINDOW_BITS, LOOKAHEAD_BITS).ok()?;
+    // One spare byte: the decoder stops with an error on a full buffer.
+    heatshrink::decode(packed, out, &config).ok()
+}
+/// The committed chunks of an XSN1 sector: chunk index and packed bytes.
+pub fn snapshot_chunks(bytes: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
+    let end = if snapshots(bytes) {
+        committed(bytes).1
+    } else {
+        HEADER
+    };
+    blocks(bytes.get(HEADER..end).unwrap_or_default()).map(|b| (b.rows, b.packed))
 }
 /// One XSP2 block read from flash. The checksum is not verified here.
 struct Block<'a> {
@@ -185,7 +209,7 @@ fn committed(bytes: &[u8]) -> (usize, usize) {
         return (0, HEADER);
     };
     let (mut count, mut end) = (0, HEADER);
-    if w[0] == BLOCK_EVENT_MAGIC {
+    if matches!(w[0], BLOCK_EVENT_MAGIC | SNAPSHOT_MAGIC) {
         while let Some(b) = bytes.get(end..).and_then(block) {
             let mut words = [0; PD_BLOCK_WORDS];
             let n = b.len / 4;
@@ -213,10 +237,8 @@ fn committed(bytes: &[u8]) -> (usize, usize) {
 }
 /// CSV row `index` of an XSP2 block: elapsed time, tag, and raw word.
 fn pd_row(b: &Block<'_>, mut index: usize) -> Option<[u32; 3]> {
-    let config = heatshrink::Config::new(WINDOW_BITS, LOOKAHEAD_BITS).ok()?;
-    // One spare byte: the decoder stops with an error on a full buffer.
     let mut raw = [0; PD_BLOCK + 1];
-    let raw = heatshrink::decode(b.packed, &mut raw, &config).ok()?;
+    let raw = unpack(b.packed, &mut raw)?;
     let le = |at: usize| Some(u32::from_le_bytes(*raw.get(at..)?.first_chunk()?));
     let (mut at, mut id, mut pos) = (0u32, 0u32, 0);
     loop {
@@ -260,18 +282,16 @@ fn pd_row(b: &Block<'_>, mut index: usize) -> Option<[u32; 3]> {
 }
 
 pub fn header(session: u32, segment: u32, event: bool) -> [u32; 4] {
-    let mut w = [
-        if event {
-            BLOCK_EVENT_MAGIC
-        } else {
-            EXTREMA_MAGIC
-        },
-        session,
-        segment,
-        0,
-    ];
-    w[3] = checksum(&w[..3]);
-    w
+    let magic = if event {
+        BLOCK_EVENT_MAGIC
+    } else {
+        EXTREMA_MAGIC
+    };
+    record(magic, session, segment as i32)
+}
+/// An XSN1 sector header. Session zero keeps snapshots out of the session count.
+pub fn snapshot_header(segment: u32) -> [u32; 4] {
+    record(SNAPSHOT_MAGIC, 0, segment as i32)
 }
 
 /// Reserved elapsed value; normal data must stop before u32::MAX milliseconds.
@@ -287,6 +307,10 @@ pub fn stream(bytes: &[u8]) -> Option<Stream> {
         _ => None,
     }
 }
+/// A valid XSN1 snapshot sector.
+pub fn snapshots(bytes: &[u8]) -> bool {
+    valid_header(bytes).is_some() && words(bytes).is_some_and(|w| w[0] == SNAPSHOT_MAGIC)
+}
 /// A valid XSP1 sector written by older firmware.
 pub fn legacy(bytes: &[u8]) -> bool {
     valid_header(bytes).is_some() && words(bytes).is_some_and(|w| w[0] == LEGACY_EVENT_MAGIC)
@@ -299,7 +323,7 @@ pub fn committed_slots(bytes: &[u8]) -> usize {
     committed(bytes).0
 }
 pub fn latest_session(bytes: &[u8]) -> u32 {
-    let Some(mut latest) = valid_header(bytes) else {
+    let Some(mut latest) = valid_header(bytes).filter(|_| !snapshots(bytes)) else {
         return 0;
     };
     if stream(bytes) == Some(Stream::Pd) {
@@ -325,7 +349,14 @@ pub fn reusable_tail(bytes: &[u8]) -> Option<usize> {
 }
 /// The byte offset of the next XSP2 block, under the same rules.
 pub fn pd_tail(bytes: &[u8]) -> Option<usize> {
-    if bytes.len() != SECTOR || stream(bytes) != Some(Stream::Pd) {
+    block_tail(bytes, stream(bytes) == Some(Stream::Pd))
+}
+/// The byte offset of the next XSN1 block, under the same rules.
+pub fn snapshot_tail(bytes: &[u8]) -> Option<usize> {
+    block_tail(bytes, snapshots(bytes))
+}
+fn block_tail(bytes: &[u8], blocks: bool) -> Option<usize> {
+    if bytes.len() != SECTOR || !blocks {
         return None;
     }
     let end = committed(bytes).1;
@@ -403,8 +434,10 @@ fn words(bytes: &[u8]) -> Option<[u32; 4]> {
 }
 pub fn valid_header(bytes: &[u8]) -> Option<u32> {
     let w = words(bytes)?;
-    (matches!(w[0], LEGACY_EVENT_MAGIC | BLOCK_EVENT_MAGIC | EXTREMA_MAGIC)
-        && w[3] == checksum(&w[..3]))
+    (matches!(
+        w[0],
+        LEGACY_EVENT_MAGIC | BLOCK_EVENT_MAGIC | EXTREMA_MAGIC | SNAPSHOT_MAGIC
+    ) && w[3] == checksum(&w[..3]))
     .then_some(w[1])
 }
 pub fn valid_record(bytes: &[u8]) -> Option<[u32; 3]> {
@@ -550,6 +583,7 @@ impl<'a> Disk<'a> {
                 match stream(self.sectors[i]) {
                     Some(Stream::Pd) => b"PD SEL2",
                     Some(Stream::Extrema) => b"VI SEL2",
+                    None if snapshots(self.sectors[i]) => b"SNAPSHT",
                     None => b"PD OLD ",
                 }
             } else {

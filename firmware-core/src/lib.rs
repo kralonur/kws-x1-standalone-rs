@@ -21,6 +21,7 @@ pub mod scp;
 pub mod selective_log;
 pub mod settings;
 pub mod single_wire;
+pub mod snapshot;
 pub mod spectrum;
 pub mod stack;
 pub mod temperature;
