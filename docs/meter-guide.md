@@ -211,8 +211,9 @@ You can start a new recording without unplugging. Export before installing
 non-logger firmware, which can overwrite part of the log area.
 
 Firmware with compressed PD logs cannot export PD logs recorded by earlier
-firmware, and earlier firmware cannot export the new ones. Export before
-updating. Afterwards, Info → System → Charging Logs shows
+firmware, and earlier firmware cannot export the new ones. It also uses the
+first of the earlier six log sectors for code, so updating overwrites any log
+data stored there. Export before updating. Afterwards, Info → System → Charging Logs shows
 `OLD LOG FORMAT - CLEAR` and `STATUS.TXT` lists those sectors as `PD OLD`
 until you clear the logs.
 
@@ -1159,7 +1160,7 @@ health. Press OK to scroll through its sections.
 - **`RECORDING`** / **`NOT RECORDING`**: whether a session is currently active.
 - **`SESSIONS: nn/32`**: latest recorded session number out of the 32-session
   limit.
-- **`FREE SECTORS: n/6`**: unused log sectors out of the 6 reserved sectors.
+- **`FREE SECTORS: n/5`**: unused log sectors out of the 5 reserved sectors.
 - **`VOLT/CURRENT FULL`** / **`PD STORAGE FULL`**: shown when the
   corresponding stream has no room left.
 

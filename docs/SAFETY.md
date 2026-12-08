@@ -290,7 +290,7 @@ that range. The generated layout passed batch checks and final bootloader
 verification on Linux.
 
 The PD stack, protocol crates and FFT tables run outside the bootloader's
-erase range. Upper code starts at `0x44000` and ends before `0x62000` in a
+erase range. Upper code starts at `0x44000` and ends before `0x64000` in a
 logger build or `0x6c000` otherwise. On first boot the unpacker runs from RAM
 with interrupts disabled. In a standalone image it checks both compressed
 streams' lengths and hashes before writing the upper region. In a two-stage
@@ -384,7 +384,7 @@ claim sectors or authorize erasing unknown data.
 Power loss can lose usage since the last checkpoint;
 there is no power-fail interrupt or guaranteed last-second flush.
 
-Logger builds reserve six sectors in `[0x62000, 0x6e000)` and append committed
+Logger builds reserve five sectors in `[0x64000, 0x6e000)` and append committed
 records without erasing during recording. The export boot mounts that journal
 read-only and does not start a writer. Clearing requires recording disabled,
 a passthrough boot and explicit confirmation; only recognized log sectors are

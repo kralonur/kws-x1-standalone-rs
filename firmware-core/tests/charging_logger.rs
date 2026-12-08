@@ -179,7 +179,7 @@ fn journal_round_trips_to_read_only_disk() {
     );
     put(&mut old[16..32], storage::record(71, 256, 0x70003));
     assert!(storage::legacy(&old));
-    let disk = storage::Disk::new([&vi, &pd, &old, &blank, &blank, &blank]);
+    let disk = storage::Disk::new([&vi, &pd, &old, &blank, &blank]);
     let vi_header =
         "session,elapsed_ms,avg_voltage_mV,avg_current_mA,min_voltage_mV,peak_current_mA\r\n";
     assert_eq!(
@@ -208,13 +208,13 @@ fn journal_round_trips_to_read_only_disk() {
     )));
     assert!(pd3.ends_with("0000000003,0000000005,0000000263,00000000007\r\n"));
     let status = export(&disk, b"STATUS  TXT");
-    assert!(status.starts_with(b"LOG STORAGE\r\nFREE SECTORS: 3/6"));
+    assert!(status.starts_with(b"LOG STORAGE\r\nFREE SECTORS: 2/5"));
     assert!(status.windows(7).any(|w| w == b"PD OLD "));
     let raw = export(&disk, b"STORAGE BIN");
-    assert_eq!(raw, [&vi[..], &pd, &old, &blank, &blank, &blank].concat());
+    assert_eq!(raw, [&vi[..], &pd, &old, &blank, &blank].concat());
     assert_eq!(
-        storage::clear_mask([&vi, &pd, &old, &blank, &blank, &blank]),
-        [true, true, true, false, false, false]
+        storage::clear_mask([&vi, &pd, &old, &blank, &blank]),
+        [true, true, true, false, false]
     );
 }
 
@@ -236,8 +236,8 @@ fn clear_only_selects_valid_logger_headers() {
     let mut old = vi;
     old[..4].copy_from_slice(b"XSL1");
     assert_eq!(
-        storage::clear_mask([&vi, &pd, &torn, &foreign, &old, &blank]),
-        [true, true, false, false, false, false]
+        storage::clear_mask([&vi, &pd, &torn, &foreign, &old]),
+        [true, true, false, false, false]
     );
 }
 
@@ -259,7 +259,7 @@ fn torn_record_exports_only_committed_prefix() {
     assert_eq!(storage::committed_slots(&vi), 1);
     assert_eq!(storage::latest_session(&vi), 1);
     assert_eq!(storage::reusable_tail(&vi), None);
-    let disk = storage::Disk::new([&vi, &blank, &blank, &blank, &blank, &blank]);
+    let disk = storage::Disk::new([&vi, &blank, &blank, &blank, &blank]);
     assert_eq!(
         export(&disk, b"VI000102CSV").split(|&b| b == b'\n').count(),
         3

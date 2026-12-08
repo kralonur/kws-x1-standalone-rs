@@ -58,7 +58,7 @@ SECTIONS
     . = ALIGN(4);
     __eupper = .;
     /* Logger builds reserve the erase sectors starting at LOGGER_UPPER_END. */
-    ASSERT(!DEFINED(__logger_image) || __eupper <= 0x62000,
+    ASSERT(!DEFINED(__logger_image) || __eupper <= 0x64000,
            "upper region overlaps charging log sectors");
   } > UPPER
 } INSERT BEFORE .text;

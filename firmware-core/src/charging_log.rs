@@ -53,11 +53,13 @@ fn data_objects(word0: u32) -> usize {
     (word0 >> 12 & 7) as usize
 }
 /// The legacy three-sector allocation footer reserves even blank padding.
+/// Groups start at `0x62000`, one sector before the journal.
 const LEGACY_GROUP_SECTORS: usize = 3;
+const LEGACY_GROUP_OFFSET: usize = 1;
 const LEGACY_FOOTER_OFFSET: usize = SECTOR - 20;
 const LEGACY_FOOTER: [u8; 8] = [0x58, 0x53, 0x43, 0x31, 0x1e, 0x65, 0xa2, 0xd9];
 /// Number of erase sectors reserved for the journal.
-pub const SECTORS: usize = 6;
+pub const SECTORS: usize = 5;
 
 /// Selective PD packets awaiting compression into one XSP2 block. Steps are
 /// relative to the previous entry of the same block, so blocks decode alone.
@@ -339,8 +341,8 @@ pub fn sector_free(sectors: [&[u8]; SECTORS], index: usize) -> bool {
     let Some(sector) = sectors.get(index) else {
         return false;
     };
-    let footer_sector =
-        sectors[index / LEGACY_GROUP_SECTORS * LEGACY_GROUP_SECTORS + LEGACY_GROUP_SECTORS - 1];
+    let group = (index + LEGACY_GROUP_OFFSET) / LEGACY_GROUP_SECTORS;
+    let footer_sector = sectors[(group + 1) * LEGACY_GROUP_SECTORS - 1 - LEGACY_GROUP_OFFSET];
     let footer =
         footer_sector.get(LEGACY_FOOTER_OFFSET..LEGACY_FOOTER_OFFSET + LEGACY_FOOTER.len());
     footer != Some(&LEGACY_FOOTER) && sector.len() == SECTOR && erased(sector)
@@ -534,7 +536,7 @@ impl<'a> Disk<'a> {
     }
     fn status(&self) -> [u8; BLOCK_BYTES] {
         let mut out = [b' '; BLOCK_BYTES];
-        let heading = b"LOG STORAGE\r\nFREE SECTORS: 0/6\r\nSECTOR TYPE    FIRST ID   SLOTS\r\n";
+        let heading = b"LOG STORAGE\r\nFREE SECTORS: 0/5\r\nSECTOR TYPE    FIRST ID   SLOTS\r\n";
         out[..heading.len()].copy_from_slice(heading);
         let free: [bool; SECTORS] = core::array::from_fn(|i| sector_free(self.sectors, i));
         out[b"LOG STORAGE\r\nFREE SECTORS: ".len()] =

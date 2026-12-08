@@ -373,7 +373,7 @@ register map, bit fields and FIFO tokens come directly from the
 
 The firmware starts at the existing bootloader's application entry. The PD
 stack runs from upper flash, starting at `0x44000` and ending before
-`0x62000` with Charging Logs or `0x6c000` without. The bootloader never writes
+`0x64000` with Charging Logs or `0x6c000` without. The bootloader never writes
 this area; the unpacker fills it on first boot (see
 [Package and audit offline](#package-and-audit-offline)). It does not use the
 original graphics bank and may grow into it; "standalone" does not mean
