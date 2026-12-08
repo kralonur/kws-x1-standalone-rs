@@ -57,7 +57,7 @@ SECTIONS
     *(.text.*_8firmware6logger9pd_packet* .text.*_8firmware6logger10pd_stopped*);
     /* Recording, page snapshots and the button task run only after the upper
      * check; the export boot only decompresses. */
-    *(.text.*_13firmware_core8snapshot* .text.*_8firmware6logger8snapshot* .text.*_8firmware2ui6logger10draw_toast* .text.*_8firmware2ui6record*);
+    *(.text.*_13firmware_core8snapshot* .text.*_8firmware6logger8snapshot* .text.*_8firmware2ui6logger10draw_toast* .text.*_8firmware2ui6record* .text.*_8firmware2ui6values*);
     /* Page renderers the meter task calls only after the upper check. */
     *(.text.*_8firmware2ui10draw_graph* .text.*_8firmware2ui11draw_ripple*);
     *(.text.*_13firmware_core12charging_log4seal* .text.*_13firmware_core12charging_log10block_tail* .text.*_13firmware_core12charging_log13snapshot_tail* .text.*_10heatshrink7encoder* .text.*_13firmware_core7buttons*10Navigation5chord*);

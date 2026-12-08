@@ -220,10 +220,12 @@ until you clear the logs.
 
 ### Page snapshots
 
-On any page, hold **OK + Right** for 0.5 s to save the text the screen shows:
-every string with its position, font and colour. On an Info page (PD Session,
-Charger, Cable or System) it also saves every row of the list, including the
-rows scrolled out of view. The meter shows `SNAPSHOT SAVED`. It saves what the page knows at that
+On any page, hold **OK + Right** for 0.5 s to save what the screen shows. On
+Overview, Lines, Energy, PD Profiles, PPS, AVS and Settings it saves the values
+the page shows (readings, peaks, protocol, offer, settings). On an Info page (PD
+Session, Charger, Cable or System) it saves every row of the list, including
+the rows scrolled out of view. Other pages save the text on screen: every
+string with its position, font and colour. The meter shows `SNAPSHOT SAVED`. It saves what the page knows at that
 moment: hold OK first for a full charger scan or a cable read if you want
 those results included. Snapshots work whether or not recording is on and are
 not counted as sessions. A snapshot only takes a new log sector when another
@@ -238,12 +240,13 @@ and run, from this repository:
 cargo run -p firmware-core --example screens --features logger --locked -- snapshots /path/to/STORAGE.BIN snapshots
 ```
 
-Each snapshot becomes `snapshot_NNN.webp` and `snapshot_NNN.txt`. For an Info
-page, the picture is the screen as the meter showed it, drawn by the same page
-code, `snapshot_NNN_full.webp` is the whole list as one tall picture, and the
-text has all its rows. For other pages, the picture has the screen's text in
-place, without frames, graph lines or bars, and the text file lays the strings
-out by line. Use the tool from the same release as the firmware so fonts and
+Each snapshot becomes `snapshot_NNN.webp` and `snapshot_NNN.txt`. For pages
+saved as values and for Info pages, the picture is the screen as the meter
+showed it, drawn from the saved values by the same page code. For an Info page,
+`snapshot_NNN_full.webp` is also the whole list as one tall picture, and the
+text has all its rows. For the other pages, the picture has the screen's text in
+place, without frames, graph lines or bars. Apart from Info pages, the text
+file lays the page's strings out by line. Use the tool from the same release as the firmware so fonts and
 layout match exactly. Snapshots saved by the first snapshot firmware are
 skipped.
 

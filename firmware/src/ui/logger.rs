@@ -4,6 +4,9 @@ use firmware_core::buttons::LogFocus;
 pub fn draw_recording_badge<D: Target>(target: &mut D, badge: &str) {
     // Clear of the Overview tab strip on the left and group dots on the right.
     const BADGE_RIGHT: i32 = RIGHT - 3 * GROUP_DOT_PITCH;
+    if let Some(snapshot) = target.snapshot() {
+        super::values::record_badge(snapshot, badge);
+    }
     text(
         target,
         &BOLD,

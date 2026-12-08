@@ -112,6 +112,244 @@ mod settings_store {
     }
 }
 use line_adc::LineVoltages;
+
+#[cfg(feature = "logger")]
+/// Page snapshot values read back in the order `ui::values` wrote them,
+/// and the page drawn from them with the meter's own renderer.
+mod values {
+    use super::firmware::ui::{
+        self, AvsRange, Header, Kind, Meter, Offer, Peaks, PpsRange, Protocol, Reading, Supply,
+        values,
+    };
+    use super::line_adc::LineVoltages;
+    use embedded_graphics::pixelcolor::Rgb565;
+    use firmware_core::buttons::{Level, MAX_TABS, PpsFocus, SettingsFocus, Tab};
+    use firmware_core::calibration::Calibration;
+    use firmware_core::dcp::Dcp;
+    use firmware_core::energy::Totals;
+    use firmware_core::settings::{EnergyMemory, Item, Settings};
+    use firmware_core::snapshot::Reader;
+
+    fn flag(r: &mut Reader<'_>) -> Option<bool> {
+        Some(r.u8()? != 0)
+    }
+
+    fn reading(r: &mut Reader<'_>) -> Option<Option<Reading>> {
+        let some = flag(r)?;
+        let reading = Reading {
+            mv: r.u32()?,
+            ma: r.u32()? as i32,
+        };
+        Some(some.then_some(reading))
+    }
+
+    fn supply(r: &mut Reader<'_>) -> Option<Option<Supply>> {
+        let some = flag(r)?;
+        let (mv, ma) = (r.u16()?, r.u16()?);
+        let kind = [Kind::Fixed, Kind::Pps, Kind::Avs][usize::from(r.u8()?)];
+        Some(some.then_some(Supply { mv, ma, kind }))
+    }
+
+    /// Leaked, as the renderers take `'static` notices; the PC tool draws a
+    /// few pages and exits.
+    fn text(r: &mut Reader<'_>) -> Option<&'static str> {
+        let text = String::from_utf8_lossy(r.text()?).into_owned();
+        Some(Box::leak(text.into_boxed_str()))
+    }
+
+    fn protocol(r: &mut Reader<'_>) -> Option<Protocol> {
+        let (tag, x, a, b) = (r.u8()?, r.u8()?, r.u16()?, r.u16()?);
+        let option = (a != 0).then_some(a);
+        Some(match tag {
+            0 => Protocol::Unknown,
+            1 => Protocol::TypeC { ma: a },
+            2 => Protocol::PdOffer,
+            3 => Protocol::Pd {
+                revision: (x != 0).then_some(x),
+                mv: a,
+                ma: b,
+            },
+            4 => Protocol::Pps { mv: a, ma: b },
+            5 => Protocol::Avs { mv: a, ma: b },
+            6 => Protocol::Qc2 { mv: a },
+            7 => Protocol::Qc3 { mv: option },
+            8 => Protocol::ScpDetected,
+            9 => Protocol::Scp { mv: a, ma: b },
+            10 => Protocol::SingleWire,
+            11 => Protocol::Fcp { mv: option },
+            12 => Protocol::DrivenScp { mv: option },
+            13 => Protocol::Afc { mv: a },
+            14 => Protocol::Dcp(
+                *[Dcp::Divider1, Dcp::Divider2, Dcp::Divider3, Dcp::Bias1V2].get(usize::from(x))?,
+            ),
+            15 => Protocol::Bc12,
+            _ => return None,
+        })
+    }
+
+    fn offer(r: &mut Reader<'_>) -> Option<Offer> {
+        let mut offer = Offer::default();
+        offer.session = flag(r)?;
+        offer.quick_charge = flag(r)?;
+        let notice = text(r)?;
+        offer.pd_notice = (!notice.is_empty()).then_some(notice);
+        for _ in 0..r.u8()? {
+            offer.push_fixed(r.u16()?, r.u16()?);
+        }
+        for _ in 0..r.u8()? {
+            offer.push_pps(PpsRange {
+                min_mv: r.u16()?,
+                max_mv: r.u16()?,
+                max_ma: r.u16()?,
+            });
+        }
+        for _ in 0..r.u8()? {
+            offer.push_avs(AvsRange {
+                min_mv: r.u16()?,
+                max_mv: r.u16()?,
+                ma_15v: r.u16()?,
+                ma_20v: r.u16()?,
+                pdp_w: Some(r.u16()?).filter(|w| *w != 0),
+            });
+        }
+        offer.preview = supply(r)?;
+        offer.contract = supply(r)?;
+        Some(offer)
+    }
+
+    fn tab(kind: u8) -> Option<Tab> {
+        Some(match kind {
+            values::METER => Tab::Overview,
+            values::LINES => Tab::Lines,
+            values::ENERGY => Tab::Energy,
+            values::FIXED => Tab::Fixed,
+            values::PPS => Tab::Pps,
+            values::AVS => Tab::Avs,
+            _ => return None,
+        })
+    }
+
+    /// Draw the page one values entry of `kind` describes, under the header
+    /// the meter showed; `None` for unknown or short values.
+    pub fn redraw<D: ui::Target>(
+        target: &mut D,
+        kind: u8,
+        mut r: Reader<'_>,
+        level: Level,
+        passthrough: bool,
+    ) -> Option<()> {
+        let mut tabs = [Tab::default(); MAX_TABS];
+        let header = match tab(kind) {
+            Some(shown) => {
+                let group = shown.group();
+                let mut count = 0;
+                for (slot, tab) in tabs.iter_mut().zip(group.available(passthrough)) {
+                    *slot = tab;
+                    count += 1;
+                }
+                Header::Tabs {
+                    tabs: &tabs[..count],
+                    current: tabs[..count].iter().position(|tab| tab.same(shown))?,
+                    group: group.position(passthrough),
+                    level,
+                    passthrough,
+                }
+            }
+            None => Header::Settings,
+        };
+        let r = &mut r;
+        match kind {
+            values::METER => {
+                let meter = Meter {
+                    reading: reading(r)?,
+                    peaks: Peaks {
+                        mv: r.u32()?,
+                        ma: r.u32()?,
+                        mw: r.u32()?,
+                    },
+                    protocol: protocol(r)?,
+                    cc: Some(r.u8()?).filter(|cc| *cc != 0),
+                    flipped: flag(r)?,
+                    alive: Rgb565::from(embedded_graphics::pixelcolor::raw::RawU16::new(r.u16()?)),
+                    pulses: r.u32()?,
+                    reset_hold: r.u8()?,
+                };
+                ui::draw_meter(target, &header, &meter);
+            }
+            values::BADGE => ui::logger::draw_recording_badge(target, text(r)?),
+            values::LINES => {
+                let some = flag(r)?;
+                let lines = LineVoltages {
+                    dp_mv: r.u16()?,
+                    dm_mv: r.u16()?,
+                    cc1_mv: r.u16()?,
+                    cc2_mv: r.u16()?,
+                };
+                ui::draw_lines(target, &header, some.then_some(lines));
+            }
+            values::ENERGY => {
+                use crate::energy_store::Status;
+                let totals = Totals {
+                    ma_ms: r.u64()?,
+                    uw_ms: r.u64()?,
+                    elapsed_ms: r.u64()?,
+                };
+                let memory = *EnergyMemory::ALL.get(usize::from(r.u8()?))?;
+                let status = *[Status::Ready, Status::Occupied, Status::SaveFailed]
+                    .get(usize::from(r.u8()?))?;
+                ui::draw_energy(target, &header, totals, memory, status, r.u8()?);
+            }
+            values::FIXED => {
+                let offer = offer(r)?;
+                ui::draw_fixed(target, &header, &offer, flag(r)?);
+            }
+            values::PPS => {
+                let offer = offer(r)?;
+                let focus = match r.u8()? {
+                    0 => None,
+                    1 => Some(PpsFocus::Voltage),
+                    _ => Some(PpsFocus::Current),
+                };
+                ui::draw_pps(target, &header, &offer, focus, reading(r)?);
+            }
+            values::AVS => {
+                let offer = offer(r)?;
+                let adjusting = flag(r)?;
+                ui::draw_avs(target, &header, &offer, adjusting, reading(r)?);
+            }
+            values::SETTINGS => {
+                use crate::settings_store::Status;
+                use firmware_core::settings::{Rotation, TimerMode};
+                let settings = Settings {
+                    brightness: r.u8()?,
+                    rotation: *[Rotation::Auto, Rotation::Normal, Rotation::Flipped]
+                        .get(usize::from(r.u8()?))?,
+                    energy_memory: *EnergyMemory::ALL.get(usize::from(r.u8()?))?,
+                    timer_mode: *TimerMode::ALL.get(usize::from(r.u8()?))?,
+                    calibration: Calibration {
+                        zero_ua: r.u32()? as i32,
+                        current_ppm: r.u32()? as i32,
+                        voltage_ppm: r.u32()? as i32,
+                    },
+                    ..Settings::default()
+                };
+                let focus = match r.u8()? {
+                    0x80 => SettingsFocus::Brightness,
+                    0x81 => SettingsFocus::Rotation,
+                    0x82 => SettingsFocus::EnergyMemory,
+                    0x83 => SettingsFocus::TimerMode,
+                    item => SettingsFocus::Row(*Item::ALL.get(usize::from(item))?),
+                };
+                let status = *[Status::Saved, Status::NoSpace, Status::WriteFailed]
+                    .get(usize::from(r.u8()?))?;
+                ui::draw_settings(target, &header, settings, focus, status, r.u8()?);
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+}
+
 use qc_drive::Status as QcStatus;
 
 /// The system page's timing peaks in ms, which `render` reads from the
@@ -1214,10 +1452,52 @@ fn redraw(saved: &firmware_core::snapshot::Saved<'_>) -> Result<(Canvas, Option<
             Ok((shown, Some(full), header + &rows))
         }
         None => {
-            let (shown, text) = redraw_text(saved)?;
+            let (shown, text) = redraw_values(saved)?.map_or_else(|| redraw_text(saved), Ok)?;
             Ok((shown, None, header + "\n" + &text))
         }
     }
+}
+
+/// A page saved as values, drawn by the meter's own renderer, and its
+/// strings laid out as text; `None` when the snapshot has no values.
+#[cfg(feature = "logger")]
+fn redraw_values(saved: &firmware_core::snapshot::Saved<'_>) -> Result<Option<(Canvas, String)>> {
+    use firmware_core::snapshot::{Entry, LEVEL_SHIFT, NOT_DETAIL, PASSTHROUGH, Saved};
+    let level = [Level::Groups, Level::Tabs, Level::Page]
+        .get(usize::from(saved.flags >> LEVEL_SHIFT & 3))
+        .copied()
+        .unwrap_or(Level::Page);
+    let mut canvas = Canvas::new();
+    let mut strings = Box::new(Snapshot::EMPTY);
+    strings.start(NOT_DETAIL, 0, 0, 0, "");
+    strings.keep_text();
+    canvas.1 = Some(strings);
+    let mut found = false;
+    for entry in saved.entries() {
+        if let Entry::Values(kind, reader) = entry {
+            values::redraw(
+                &mut canvas,
+                kind,
+                reader,
+                level,
+                saved.flags & PASSTHROUGH != 0,
+            )
+            .with_context(|| format!("unknown or short page values, kind {kind}"))?;
+            found = true;
+        }
+    }
+    if !found {
+        return Ok(None);
+    }
+    let strings = canvas.1.take().context("no strings")?;
+    let raw: Vec<u8> = strings.chunks(usize::MAX).flatten().copied().collect();
+    let (_, text) = redraw_text(&Saved::parse(&raw).context("bad strings")?)?;
+    Ok(Some((canvas, text)))
+}
+
+#[cfg(not(feature = "logger"))]
+fn redraw_values(_: &firmware_core::snapshot::Saved<'_>) -> Result<Option<(Canvas, String)>> {
+    Ok(None)
 }
 
 /// Every string the page drew, in the meter's fonts on a blank screen, and
@@ -1484,13 +1764,8 @@ mod tests {
     // lit pixel of the redraw must be lit in the same colour on the meter.
     #[test]
     fn snapshot_redraws_every_page_text() {
-        let pages: &[(&str, Draw)] = &[
-            ("overview", overview),
-            ("graph", graph),
-            ("pps", pps_page),
-            ("settings", settings),
-            ("calibration", calibration),
-        ];
+        let pages: &[(&str, Draw)] =
+            &[("graph", graph), ("qc3", qc3), ("calibration", calibration)];
         for &(name, draw) in pages {
             let mut shown = Canvas::new();
             let mut snapshot = Box::new(Snapshot::EMPTY);
@@ -1511,6 +1786,40 @@ mod tests {
                 .filter(|(r, s)| **r != Rgb565::BLACK && r == s)
                 .count();
             assert!(lit > 100 && matching == lit, "{name}: {matching} of {lit}");
+        }
+    }
+
+    // A page saved as values must redraw the exact pixels the meter showed,
+    // or the PC pictures would silently disagree with the screen.
+    #[test]
+    fn snapshot_values_redraw_the_page_pixel_for_pixel() {
+        let pages: &[(&str, Draw)] = &[
+            ("overview", overview),
+            ("passthrough overview", passthrough_overview),
+            ("recording overview", recording_overview),
+            ("lines", lines),
+            ("energy", energy),
+            ("pd profiles", pd_profiles),
+            ("pps", pps_page),
+            ("avs", avs_page),
+            ("settings", settings),
+        ];
+        for &(name, draw) in pages {
+            let mut shown = Canvas::new();
+            let mut snapshot = Box::new(Snapshot::EMPTY);
+            let passthrough = name == "passthrough overview" || name == "recording overview";
+            let level = match name {
+                "overview" | "passthrough overview" | "recording overview" => 0,
+                _ => 1,
+            };
+            snapshot.start(NOT_DETAIL, u8::from(passthrough) | level << 2, 0, 1, "test");
+            shown.1 = Some(snapshot);
+            draw(&mut shown).unwrap();
+            let snapshot = shown.1.take().unwrap();
+            let raw: Vec<u8> = snapshot.chunks(256).flatten().copied().collect();
+            let (redrawn, _, text) = redraw(&Saved::parse(&raw).unwrap()).unwrap();
+            assert!(shown.0 == redrawn.0, "{name}: pixels differ");
+            assert!(text.lines().count() > 3, "{name}: no text");
         }
     }
 

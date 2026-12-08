@@ -917,6 +917,10 @@ fn labelled_outline<D: Target>(
 /// The overview page.
 #[cfg_attr(feature = "logger", inline(never))]
 pub fn draw_meter<D: Target>(target: &mut D, header: &Header<'_>, meter: &Meter) {
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        values::record_meter(snapshot, meter);
+    }
     draw_header(target, header);
     let (volts, amps, power) = match meter.reading {
         // The meter works in either direction (charger on the plug or on the
@@ -1273,6 +1277,10 @@ pub fn draw_energy<D: Target>(
     save_status: crate::energy_store::Status,
     reset_hold: u8,
 ) {
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        values::record_energy(snapshot, totals, memory, save_status, reset_hold);
+    }
     draw_header(target, header);
     let cards = [
         (
@@ -1442,6 +1450,10 @@ fn volt_cards<D: Target>(target: &mut D, cards: &[(Rectangle, Rgb565, &str, Labe
 /// The line voltage page. `lines` is `None` before the first scan and after
 /// a failed one.
 pub fn draw_lines<D: Target>(target: &mut D, header: &Header<'_>, lines: Option<LineVoltages>) {
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        values::record_lines(snapshot, lines);
+    }
     draw_header(target, header);
     let value = |mv| line_volts(lines, mv);
     volt_cards(
@@ -2797,6 +2809,8 @@ pub fn draw_upper_missing<D: Target>(target: &mut D) {
 
 #[cfg(feature = "logger")]
 pub mod logger;
+#[cfg(feature = "logger")]
+pub mod values;
 
 fn notice<D: Target>(target: &mut D, title: &str, detail: &str, color: Rgb565) {
     text(
@@ -2881,6 +2895,10 @@ fn selector_row<D: Target>(
 /// framed; the contract in force is marked ACTIVE. Before the sink session
 /// has the charger's offer, the page only shows what is known.
 pub fn draw_fixed<D: Target>(target: &mut D, header: &Header<'_>, offer: &Offer, editing: bool) {
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        values::record_offer(snapshot, values::FIXED, offer, &[editing as u8]);
+    }
     draw_header(target, header);
     if offer.quick_charge {
         qc_mode(target, header);
@@ -3034,6 +3052,16 @@ pub fn draw_pps<D: Target>(
     focus: Option<PpsFocus>,
     live: Option<Reading>,
 ) {
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        values::record_selector(
+            snapshot,
+            values::PPS,
+            offer,
+            focus.map_or(0, |f| f as u8 + 1),
+            live,
+        );
+    }
     draw_header(target, header);
     if offer.quick_charge {
         qc_mode(target, header);
@@ -3107,6 +3135,10 @@ pub fn draw_avs<D: Target>(
     adjusting: bool,
     live: Option<Reading>,
 ) {
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        values::record_selector(snapshot, values::AVS, offer, adjusting as u8, live);
+    }
     draw_header(target, header);
     if offer.quick_charge {
         qc_mode(target, header);
@@ -3301,6 +3333,10 @@ pub fn draw_settings<D: Target>(
     // [`RESET_STEPS`].
     reset_hold: u8,
 ) {
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        values::record_settings(snapshot, settings, focus, save_status, reset_hold);
+    }
     draw_header(target, header);
     for (index, item) in Item::ALL.into_iter().enumerate() {
         let baseline = SETTINGS_BASELINE + index as i32 * SETTINGS_PITCH;
