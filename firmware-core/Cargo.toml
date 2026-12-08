@@ -15,6 +15,7 @@ logger = []
 
 [dependencies]
 fusb302-pd.workspace = true
+heatshrink.workspace = true
 libm.workspace = true
 microfft = { workspace = true, features = ["size-1024"] }
 pd-protocol.workspace = true

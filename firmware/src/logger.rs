@@ -18,9 +18,9 @@ const PC_VBUS_MV: core::ops::RangeInclusive<u32> = 4400..=5500;
 // Queue capacity and per-meter-pass drain bound for asynchronous PD RX.
 const QUEUE_CAPACITY: usize = 32;
 const DRAIN_LIMIT: usize = 4;
-// XSP1 uses the top 24 bits of the tag for the packet ID.
+// PD tags use the top 24 bits for the packet ID.
 const MAX_EVENT_ID: u32 = 0x00ff_ffff;
-// XSP1 reserves tag 8 for a loss count and fragment kind 9 for RX stop.
+// PD tag 8 is a loss count and fragment kind 9 is RX stop.
 const DROP_TAG: u32 = 8;
 const STOP_KIND: u32 = 9;
 const FULL: &str = "LOGGER FULL - EXPORT";
@@ -113,10 +113,10 @@ pub struct Writer {
     full: bool,
     pd_full: bool,
     pd_base: usize,
-    pd_index: usize,
+    pd_end: usize,
+    pd: format::PdBlock,
     event_id: u32,
     vi_pending: bool,
-    pd_pending: bool,
     start: u64,
     session: u32,
     segment: u32,
@@ -134,10 +134,10 @@ impl Writer {
             full: false,
             pd_full: false,
             pd_base: 0,
-            pd_index: 0,
+            pd_end: 0,
+            pd: format::PdBlock::new(0),
             event_id: 0,
             vi_pending: false,
-            pd_pending: false,
             start: 0,
             session: 0,
             segment: 0,
@@ -157,14 +157,14 @@ impl Writer {
         }
     }
     pub fn start(&mut self, now: u64) {
-        let vi = tail(false);
+        let vi = tail();
         // Give VI first claim on a free sector if it has no reusable tail.
         let mut free = free_sectors();
         if vi.is_none() && free.next().is_none() {
             self.fail_full(FULL);
             return;
         }
-        let pd = tail(true);
+        let pd = pd_tail();
         let latest = latest_session();
         if latest >= format::MAX_SESSIONS {
             self.fail_full(SESSION_LIMIT);
@@ -175,8 +175,8 @@ impl Writer {
         self.full = false;
         self.stopping = false;
         self.pd_full = pd.is_none() && free.next().is_none();
-        (self.pd_base, self.pd_index) = pd.unwrap_or((0, 0));
-        self.pd_pending = pd.is_some();
+        (self.pd_base, self.pd_end) = pd.unwrap_or((0, 0));
+        self.pd = format::PdBlock::new(session);
         self.event_id = 0;
         self.session = session;
         self.segment = 0;
@@ -249,16 +249,19 @@ impl Writer {
         render::decimal(&mut lines[3], 16, 1, format::SECTORS as u32);
         // A new session may reuse partially filled sectors. Give VI first
         // claim on an unused sector, just as when starting.
-        let vi_tail = tail(false).is_some();
+        let vi_tail = tail().is_some();
         if !vi_tail && free == 0 {
             render::put(&mut lines[4], b"VOLT/CURRENT FULL");
         }
         if if self.active {
             self.pd_full
         } else {
-            free <= usize::from(!vi_tail) && tail(true).is_none()
+            free <= usize::from(!vi_tail) && pd_tail().is_none()
         } {
             render::put(&mut lines[5], b"PD STORAGE FULL");
+        }
+        if sectors().into_iter().any(format::legacy) {
+            render::put(&mut lines[6], b"OLD LOG FORMAT - CLEAR");
         }
         lines
     }
@@ -291,14 +294,9 @@ impl Writer {
                 continue;
             }
             let bus = I2C3.lock().await;
-            if !self.reserve_pd(event.count) {
-                break;
-            }
-            for i in 0..event.count {
-                let tag = (self.event_id << 8) | (event.kind + i as u32);
-                if !self.append(true, format::record(elapsed, tag, event.words[i] as i32)) {
-                    return;
-                }
+            let tag = (self.event_id << 8) | event.kind;
+            if !self.push_pd(elapsed, tag, &event.words[..event.count]) {
+                return;
             }
             drop(bus);
             embassy_time::Timer::after_millis(1).await;
@@ -313,14 +311,11 @@ impl Writer {
             self.fail("LOGGER TIME LIMIT");
             return;
         }
-        if dropped != 0
-            && self.reserve_pd(1)
-            && !self.append(true, format::record(elapsed, DROP_TAG, dropped as i32))
-        {
+        if dropped != 0 && !self.push_pd(elapsed, DROP_TAG, &[dropped]) {
             return;
         }
         if self.stopping {
-            if !EVENTS.is_empty() {
+            if !EVENTS.is_empty() || !self.seal_pd() {
                 return;
             }
             if let Some(summary) = self.window.finish()
@@ -353,68 +348,78 @@ impl Writer {
             }
         }
     }
-    fn reserve_pd(&mut self, words: usize) -> bool {
-        if self.pd_full {
-            return false;
-        }
-        let remaining = if self.pd_base == 0 {
-            0
-        } else {
-            format::SAMPLES - self.pd_index - usize::from(self.pd_pending)
-        };
-        // Reserve a whole packet before its first fragment, without taking the
-        // last free sector from VI if it has no writable tail.
-        let vi_needs_sector = self.base == 0 || self.index == format::SAMPLES;
-        if format::packet_fits(
-            remaining,
-            words,
-            remaining < words && free_sectors().nth(usize::from(vi_needs_sector)).is_some(),
-        ) {
+    /// Buffer one PD packet, first writing the block if it is full.
+    fn push_pd(&mut self, at: u32, tag: u32, words: &[u32]) -> bool {
+        if self.pd_full || self.pd.push(at, tag, words) {
             return true;
         }
-        discard_pd_capture();
-        self.pd_full = true;
-        self.message = PD_FULL;
-        false
+        if !self.seal_pd() {
+            return false;
+        }
+        // An empty block holds any single packet.
+        self.pd_full || self.pd.push(at, tag, words)
+    }
+    /// Compress and write the buffered PD block, if any. Returns false only
+    /// when the logger failed; running out of PD space stops PD capture.
+    fn seal_pd(&mut self) -> bool {
+        if self.pd_full || self.pd.is_empty() {
+            return true;
+        }
+        let mut block = [0; format::PD_BLOCK_WORDS];
+        let Some(len) = self.pd.seal(&mut block) else {
+            self.fail("LOGGER COMPRESS FAILED");
+            return false;
+        };
+        if self.pd_base == 0 || self.pd_end + 4 * len > format::SECTOR {
+            // Take a new sector without taking the last free one from VI if
+            // it has no writable tail.
+            let vi_needs_sector = self.base == 0 || self.index == format::SAMPLES;
+            let Some(free) = free_sectors().nth(usize::from(vi_needs_sector)) else {
+                discard_pd_capture();
+                self.pd_full = true;
+                self.message = PD_FULL;
+                return true;
+            };
+            let header = format::header(self.session, self.segment, true);
+            if !commit(free, free, &header) {
+                self.fail("LOGGER WRITE FAILED");
+                return false;
+            }
+            self.segment += 1;
+            (self.pd_base, self.pd_end) = (free, format::HEADER);
+        }
+        if !commit(self.pd_base, self.pd_base + self.pd_end, &block[..len]) {
+            self.fail("LOGGER WRITE FAILED");
+            return false;
+        }
+        self.pd_end += 4 * len;
+        self.pd = format::PdBlock::new(self.session);
+        true
     }
     fn save_summary(&mut self, s: selective_log::Summary) -> bool {
         if s.keep(self.last_summary) {
-            if !self.append(
-                false,
-                format::extrema_record(s.at, s.avg_mv, s.avg_ma, s.min_mv, s.peak_ma),
-            ) {
+            if !self.append(format::extrema_record(
+                s.at, s.avg_mv, s.avg_ma, s.min_mv, s.peak_ma,
+            )) {
                 return false;
             }
             self.last_summary = Some(s);
         }
         true
     }
-    fn append(&mut self, event: bool, words: [u32; 4]) -> bool {
-        let (mut base, mut index) = if event {
-            (self.pd_base, self.pd_index)
-        } else {
-            (self.base, self.index)
-        };
-        let pending = if event {
-            self.pd_pending
-        } else {
-            self.vi_pending
-        };
-        if pending {
+    fn append(&mut self, words: [u32; 4]) -> bool {
+        let (mut base, mut index) = (self.base, self.index);
+        if self.vi_pending {
             if !commit(
                 base,
                 base + format::HEADER + index * format::RECORD,
-                format::session_marker(self.session),
+                &format::session_marker(self.session),
             ) {
                 self.fail("LOGGER WRITE FAILED");
                 return false;
             }
             index += 1;
-            if event {
-                self.pd_pending = false;
-            } else {
-                self.vi_pending = false;
-            }
+            self.vi_pending = false;
         }
         if base == 0 || index == format::SAMPLES {
             let Some(free) = free_sectors().next() else {
@@ -422,25 +427,20 @@ impl Writer {
                 return false;
             };
             base = free;
-            let h = format::header(self.session, self.segment, event);
-            if !commit(base, base, h) {
+            let h = format::header(self.session, self.segment, false);
+            if !commit(base, base, &h) {
                 self.fail("LOGGER WRITE FAILED");
                 return false;
             }
             index = 0;
             self.segment += 1;
         }
-        if !commit(base, base + format::HEADER + index * format::RECORD, words) {
+        if !commit(base, base + format::HEADER + index * format::RECORD, &words) {
             self.fail("LOGGER WRITE FAILED");
             return false;
         }
-        if event {
-            self.pd_base = base;
-            self.pd_index = index + 1;
-        } else {
-            self.base = base;
-            self.index = index + 1;
-        }
+        self.base = base;
+        self.index = index + 1;
         true
     }
     fn fail_full(&mut self, message: &'static str) {
@@ -460,12 +460,10 @@ fn free_sectors() -> impl Iterator<Item = usize> {
 }
 /// The latest sector of each stream is the only append candidate. A torn tail
 /// seals that sector; a later header starts a fresh segment without overwriting it.
-fn tail(event: bool) -> Option<(usize, usize)> {
-    let base = (START..END)
+fn latest(stream: format::Stream) -> Option<usize> {
+    (START..END)
         .step_by(flash::SECTOR)
-        .filter(|&b| {
-            format::valid_header(bytes(b)).is_some() && format::is_event(bytes(b)) == event
-        })
+        .filter(|&b| format::stream(bytes(b)) == Some(stream))
         .max_by_key(|&b| {
             (
                 format::latest_session(bytes(b)),
@@ -473,8 +471,15 @@ fn tail(event: bool) -> Option<(usize, usize)> {
                 flash::read(b + 8),
                 b,
             )
-        })?;
-    format::reusable_tail(bytes(base), event).map(|index| (base, index))
+        })
+}
+fn tail() -> Option<(usize, usize)> {
+    let base = latest(format::Stream::Extrema)?;
+    format::reusable_tail(bytes(base)).map(|index| (base, index))
+}
+fn pd_tail() -> Option<(usize, usize)> {
+    let base = latest(format::Stream::Pd)?;
+    format::pd_tail(bytes(base)).map(|end| (base, end))
 }
 fn latest_session() -> u32 {
     (START..END)
@@ -486,17 +491,25 @@ fn latest_session() -> u32 {
 fn ready_message() -> &'static str {
     if latest_session() >= format::MAX_SESSIONS {
         SESSION_LIMIT
-    } else if tail(false).is_some() || free_sectors().next().is_some() {
+    } else if tail().is_some() || free_sectors().next().is_some() {
         "READY"
     } else {
         FULL
     }
 }
-fn commit(base: usize, at: usize, words: [u32; 4]) -> bool {
-    // No erase during logging. Commit/checksum is a separate final operation.
+/// Program `words` with the last (checksum) word as a separate final write.
+fn commit(base: usize, at: usize, words: &[u32]) -> bool {
+    // No erase during logging.
+    let Some((checksum, body)) = words.split_last() else {
+        return false;
+    };
     (START..END).contains(&base)
-        && flash::program_blank(base, at, &words[..3])
-        && flash::program_blank(base, at + format::RECORD - size_of::<u32>(), &words[3..])
+        && flash::program_blank(base, at, body)
+        && flash::program_blank(
+            base,
+            at + size_of_val(body),
+            core::slice::from_ref(checksum),
+        )
 }
 fn bytes(base: usize) -> &'static [u8] {
     // SAFETY: only called for the six fixed sectors. Callers finish

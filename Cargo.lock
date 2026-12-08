@@ -589,6 +589,7 @@ dependencies = [
  "anyhow",
  "embedded-graphics",
  "fusb302-pd",
+ "heatshrink",
  "image-webp",
  "libm",
  "microfft",
@@ -735,6 +736,12 @@ dependencies = [
  "hash32",
  "stable_deref_trait",
 ]
+
+[[package]]
+name = "heatshrink"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b94defcbbb6dc44a18c52fb872edc27fff6dad1c093e7b88ea3bc8f732e19f5"
 
 [[package]]
 name = "heck"

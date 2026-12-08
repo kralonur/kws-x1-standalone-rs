@@ -177,7 +177,9 @@ until you press Stop. After a mode restart or power
 loss, a normal boot starts a new session with boot-relative timestamps. In
 OFF/PASS, the logger can buffer passive PD packets while the display starts.
 A planned mode restart saves pending readings first; a sudden power cut keeps
-only readings that reached flash. If the menu shows `SETTINGS NOT SAVED`
+only readings that reached flash. PD packets are compressed in small blocks,
+so a power cut can also lose the last unsaved block, up to about a minute of
+steady PD traffic. If the menu shows `SETTINGS NOT SAVED`
 after Start or Stop, the switch may revert on reboot. Export mode is read-only
 and does not start a session.
 
@@ -207,6 +209,12 @@ then hold **OK** alone for two seconds. Back cancels. Only recognized charging
 log sectors are erased; unknown data is kept and can still limit capacity.
 You can start a new recording without unplugging. Export before installing
 non-logger firmware, which can overwrite part of the log area.
+
+Firmware with compressed PD logs cannot export PD logs recorded by earlier
+firmware, and earlier firmware cannot export the new ones. Export before
+updating. Afterwards, Info → System → Charging Logs shows
+`OLD LOG FORMAT - CLEAR` and `STATUS.TXT` lists those sectors as `PD OLD`
+until you clear the logs.
 
 ## Screens
 

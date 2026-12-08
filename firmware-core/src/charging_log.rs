@@ -2,19 +2,56 @@
 //! All integers are little endian. The checksum word is programmed last.
 /// Hardware erase sector size in bytes.
 pub const SECTOR: usize = 8192;
-/// XSL2/XSP1 sector header size, in bytes.
+/// Sector header size, in bytes.
 pub const HEADER: usize = 16;
-/// XSL2/XSP1 entry size, including the commit checksum, in bytes.
+/// XSL2 entry size, including the commit checksum, in bytes.
 pub const RECORD: usize = 16;
-/// Number of entries that fit after the sector header.
+/// Number of XSL2 entries that fit after the sector header.
 pub const SAMPLES: usize = (SECTOR - HEADER) / RECORD;
-// XSL2: one-second VI extrema summaries; XSP1: selective PD fragments.
+// XSL2: one-second VI extrema summaries; XSP2: heatshrink-compressed blocks
+// of selective PD packets. XSP1 (one PD word per 16-byte entry) is no longer
+// exported; its sectors are only reported and cleared.
 const EXTREMA_MAGIC: u32 = 0x324c_5358;
-const SELECTIVE_EVENT_MAGIC: u32 = 0x3150_5358;
+const LEGACY_EVENT_MAGIC: u32 = 0x3150_5358;
+const BLOCK_EVENT_MAGIC: u32 = 0x3250_5358;
 /// Session limit used by the journal and the fixed-size export directory.
 pub const MAX_SESSIONS: u32 = 32;
 /// Maximum words in a PD packet: the header plus seven data objects.
 pub const PACKET_WORDS: usize = 8;
+/// Uncompressed bytes per XSP2 block. On a recorded 20-minute PPS session,
+/// 256-byte blocks stored PD traffic 6.5x smaller than XSP1, and a power cut
+/// loses at most one unwritten block (about a minute of steady traffic).
+pub const PD_BLOCK: usize = 256;
+// heatshrink window and lookahead sizes as log2 bytes. A 256-byte window
+// covers a whole block; both were chosen by measurement on the same session.
+const WINDOW_BITS: u8 = 8;
+const LOOKAHEAD_BITS: u8 = 4;
+// heatshrink's worst case is a 9-bit literal per input byte.
+const PD_PACKED: usize = (PD_BLOCK * 9).div_ceil(8);
+/// Words in the largest XSP2 block: prefix, padded data, checksum.
+pub const PD_BLOCK_WORDS: usize = 1 + PD_PACKED.div_ceil(4) + 1;
+// XSP2 block prefix fields: packed bytes, CSV rows, and session.
+const PACKED_BITS: u32 = 9;
+const ROWS_BITS: u32 = 9;
+const FIELD_MASK: u32 = 0x1ff;
+const SESSION_MASK: u32 = 0x3f;
+const _: () = assert!(PD_PACKED <= FIELD_MASK as usize && MAX_SESSIONS <= SESSION_MASK);
+// Raw XSP2 entries start with a flag byte. A complete packet one or two IDs
+// after the previous entry and less than 65.536 s later is short:
+// `[SOP | (ID step - 1) << 3, u16 elapsed step, u16 PD header, objects...]`,
+// taking its object count from the header. Everything else is long:
+// `[LONG_ENTRY | words, u32 elapsed_ms, u32 tag, words...]`.
+const LONG_ENTRY: u8 = 0x80;
+const SHORT_HEAD: usize = 5;
+const LONG_HEAD: usize = 9;
+// Packet word 0 holds the 16-bit PD header with the 3-bit SOP code above it.
+const SOP_SHIFT: u32 = 16;
+const SOP_MASK: u32 = 7;
+const ID_STEP: u8 = 1 << 3;
+// Bits 12..14 of a PD header: the number of data objects.
+fn data_objects(word0: u32) -> usize {
+    (word0 >> 12 & 7) as usize
+}
 /// The legacy three-sector allocation footer reserves even blank padding.
 const LEGACY_GROUP_SECTORS: usize = 3;
 const LEGACY_FOOTER_OFFSET: usize = SECTOR - 20;
@@ -22,15 +59,208 @@ const LEGACY_FOOTER: [u8; 8] = [0x58, 0x53, 0x43, 0x31, 0x1e, 0x65, 0xa2, 0xd9];
 /// Number of erase sectors reserved for the journal.
 pub const SECTORS: usize = 6;
 
-/// Packet fragments may cross a sector, but never start one that cannot fit.
-pub fn packet_fits(remaining: usize, words: usize, spare: bool) -> bool {
-    words <= PACKET_WORDS && (words <= remaining || spare)
+/// Selective PD packets awaiting compression into one XSP2 block. Steps are
+/// relative to the previous entry of the same block, so blocks decode alone.
+pub struct PdBlock {
+    raw: [u8; PD_BLOCK],
+    len: usize,
+    rows: u32,
+    session: u32,
+    at: u32,
+    id: u32,
+}
+impl PdBlock {
+    pub const fn new(session: u32) -> Self {
+        Self {
+            raw: [0; PD_BLOCK],
+            len: 0,
+            rows: 0,
+            session,
+            at: 0,
+            id: 0,
+        }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    /// Add one packet as CSV rows `tag`, `tag + 1`... at `at`. Returns false,
+    /// leaving the block unchanged, if `words` is empty, longer than a packet,
+    /// or does not fit in the remaining space.
+    pub fn push(&mut self, at: u32, tag: u32, words: &[u32]) -> bool {
+        let Some(&word0) = words.first().filter(|_| words.len() <= PACKET_WORDS) else {
+            return false;
+        };
+        let mut entry = [0; LONG_HEAD + 4 * PACKET_WORDS];
+        let id = tag >> 8;
+        let id_step = id.wrapping_sub(self.id).wrapping_sub(1);
+        let (head, rest) = match u16::try_from(at.wrapping_sub(self.at)) {
+            Ok(dt)
+                if tag & 0xff == 0
+                    && id_step <= 1
+                    && word0 >> SOP_SHIFT <= SOP_MASK
+                    && words.len() == 1 + data_objects(word0) =>
+            {
+                entry[0] = (word0 >> SOP_SHIFT) as u8 | (id_step as u8 * ID_STEP);
+                entry[1..3].copy_from_slice(&dt.to_le_bytes());
+                entry[3..5].copy_from_slice(&(word0 as u16).to_le_bytes());
+                (SHORT_HEAD, &words[1..])
+            }
+            _ => {
+                entry[0] = LONG_ENTRY | words.len() as u8;
+                entry[1..5].copy_from_slice(&at.to_le_bytes());
+                entry[5..9].copy_from_slice(&tag.to_le_bytes());
+                (LONG_HEAD, words)
+            }
+        };
+        let len = head + 4 * rest.len();
+        if self.len + len > PD_BLOCK {
+            return false;
+        }
+        for (b, w) in entry[head..len].as_chunks_mut::<4>().0.iter_mut().zip(rest) {
+            *b = w.to_le_bytes();
+        }
+        self.raw[self.len..self.len + len].copy_from_slice(&entry[..len]);
+        self.len += len;
+        self.rows += words.len() as u32;
+        (self.at, self.id) = (at, id);
+        true
+    }
+    /// Compress into `out` as `[prefix, packed data..., checksum]`, programmed
+    /// in that order with the checksum last. Returns the word count, or `None`
+    /// if the compressor rejects its fixed configuration or output bound.
+    pub fn seal(&self, out: &mut [u32; PD_BLOCK_WORDS]) -> Option<usize> {
+        let config = heatshrink::Config::new(WINDOW_BITS, LOOKAHEAD_BITS).ok()?;
+        let mut packed = [0; PD_PACKED];
+        let n = heatshrink::encode(&self.raw[..self.len], &mut packed, &config)
+            .ok()?
+            .len();
+        out[0] = n as u32 | self.rows << PACKED_BITS | self.session << (PACKED_BITS + ROWS_BITS);
+        let words = 1 + n.div_ceil(4);
+        for (w, b) in out[1..words].iter_mut().zip(packed.chunks(4)) {
+            let mut word = [0; 4];
+            word[..b.len()].copy_from_slice(b);
+            *w = u32::from_le_bytes(word);
+        }
+        out[words] = checksum(&out[..words]);
+        Some(words + 1)
+    }
+}
+/// One XSP2 block read from flash. The checksum is not verified here.
+struct Block<'a> {
+    session: u32,
+    rows: usize,
+    packed: &'a [u8],
+    len: usize,
+}
+fn block(bytes: &[u8]) -> Option<Block<'_>> {
+    let prefix = u32::from_le_bytes(*bytes.first_chunk()?);
+    let n = (prefix & FIELD_MASK) as usize;
+    let len = 4 * (2 + n.div_ceil(4));
+    // Erased flash reads as an oversized block; the checksum must fit too.
+    if n > PD_PACKED || bytes.len() < len {
+        return None;
+    }
+    Some(Block {
+        session: prefix >> (PACKED_BITS + ROWS_BITS) & SESSION_MASK,
+        rows: (prefix >> PACKED_BITS & FIELD_MASK) as usize,
+        packed: &bytes[4..4 + n],
+        len,
+    })
+}
+/// Blocks in `bytes`, which starts after the sector header and ends at the
+/// committed prefix found by [`committed`].
+fn blocks(mut bytes: &[u8]) -> impl Iterator<Item = Block<'_>> {
+    core::iter::from_fn(move || {
+        let b = block(bytes)?;
+        bytes = bytes.get(b.len..)?;
+        Some(b)
+    })
+}
+/// The committed entries (XSL2 and XSP1 records, or XSP2 blocks) and the
+/// byte offset just after them, stopping at the first blank or torn entry.
+fn committed(bytes: &[u8]) -> (usize, usize) {
+    let Some(w) = words(bytes).filter(|_| valid_header(bytes).is_some()) else {
+        return (0, HEADER);
+    };
+    let (mut count, mut end) = (0, HEADER);
+    if w[0] == BLOCK_EVENT_MAGIC {
+        while let Some(b) = bytes.get(end..).and_then(block) {
+            let mut words = [0; PD_BLOCK_WORDS];
+            let n = b.len / 4;
+            for (i, w) in words[..n].iter_mut().enumerate() {
+                let at = end + 4 * i;
+                *w = u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+            }
+            if words[n - 1] != checksum(&words[..n - 1]) {
+                break;
+            }
+            count += 1;
+            end += b.len;
+        }
+    } else {
+        count = bytes[HEADER..]
+            .as_chunks::<RECORD>()
+            .0
+            .iter()
+            .take(SAMPLES)
+            .take_while(|&r| valid_record(r).is_some())
+            .count();
+        end += count * RECORD;
+    }
+    (count, end)
+}
+/// CSV row `index` of an XSP2 block: elapsed time, tag, and raw word.
+fn pd_row(b: &Block<'_>, mut index: usize) -> Option<[u32; 3]> {
+    let config = heatshrink::Config::new(WINDOW_BITS, LOOKAHEAD_BITS).ok()?;
+    // One spare byte: the decoder stops with an error on a full buffer.
+    let mut raw = [0; PD_BLOCK + 1];
+    let raw = heatshrink::decode(b.packed, &mut raw, &config).ok()?;
+    let le = |at: usize| Some(u32::from_le_bytes(*raw.get(at..)?.first_chunk()?));
+    let (mut at, mut id, mut pos) = (0u32, 0u32, 0);
+    loop {
+        let flag = *raw.get(pos)?;
+        let field = raw.get(pos + 1..pos + SHORT_HEAD)?;
+        let short = flag & LONG_ENTRY == 0;
+        // The packet's first CSV row, its row count, and where its words start.
+        let (tag, word0, words, data) = if short {
+            at = at.wrapping_add(u32::from(u16::from_le_bytes([field[0], field[1]])));
+            id = id.wrapping_add(1 + u32::from(flag & ID_STEP != 0));
+            let word0 = u32::from(u16::from_le_bytes([field[2], field[3]]))
+                | (u32::from(flag) & SOP_MASK) << SOP_SHIFT;
+            (
+                id << 8,
+                word0,
+                1 + data_objects(word0),
+                pos + SHORT_HEAD - 4,
+            )
+        } else {
+            at = le(pos + 1)?;
+            let tag = le(pos + 5)?;
+            id = tag >> 8;
+            (
+                tag,
+                le(pos + LONG_HEAD)?,
+                usize::from(flag & !LONG_ENTRY),
+                pos + LONG_HEAD,
+            )
+        };
+        if index < words {
+            let word = if index == 0 {
+                word0
+            } else {
+                le(data + 4 * index)?
+            };
+            return Some([at, tag + index as u32, word]);
+        }
+        index -= words;
+        pos = data + 4 * words;
+    }
 }
 
 pub fn header(session: u32, segment: u32, event: bool) -> [u32; 4] {
     let mut w = [
         if event {
-            SELECTIVE_EVENT_MAGIC
+            BLOCK_EVENT_MAGIC
         } else {
             EXTREMA_MAGIC
         },
@@ -46,28 +276,34 @@ pub fn header(session: u32, segment: u32, event: bool) -> [u32; 4] {
 pub fn session_marker(session: u32) -> [u32; 4] {
     record(u32::MAX, session, 0)
 }
-pub fn is_event(bytes: &[u8]) -> bool {
-    words(bytes).is_some_and(|w| w[0] == SELECTIVE_EVENT_MAGIC)
+/// The stream of a current-format sector with a valid header.
+pub fn stream(bytes: &[u8]) -> Option<Stream> {
+    valid_header(bytes)?;
+    match words(bytes)?[0] {
+        BLOCK_EVENT_MAGIC => Some(Stream::Pd),
+        EXTREMA_MAGIC => Some(Stream::Extrema),
+        _ => None,
+    }
+}
+/// A valid XSP1 sector written by older firmware.
+pub fn legacy(bytes: &[u8]) -> bool {
+    valid_header(bytes).is_some() && words(bytes).is_some_and(|w| w[0] == LEGACY_EVENT_MAGIC)
 }
 fn marker(w: [u32; 3]) -> Option<u32> {
     (w[0] == u32::MAX && w[2] == 0).then_some(w[1])
 }
+/// Committed records, or XSP2 blocks.
 pub fn committed_slots(bytes: &[u8]) -> usize {
-    if valid_header(bytes).is_none() {
-        return 0;
-    }
-    bytes[HEADER..]
-        .as_chunks::<RECORD>()
-        .0
-        .iter()
-        .take(SAMPLES)
-        .take_while(|&r| valid_record(r).is_some())
-        .count()
+    committed(bytes).0
 }
 pub fn latest_session(bytes: &[u8]) -> u32 {
     let Some(mut latest) = valid_header(bytes) else {
         return 0;
     };
+    if stream(bytes) == Some(Stream::Pd) {
+        let end = committed(bytes).1;
+        return blocks(&bytes[HEADER..end]).fold(latest, |s, b| s.max(b.session));
+    }
     for r in bytes[HEADER..].as_chunks::<RECORD>().0.iter().take(SAMPLES) {
         let Some(w) = valid_record(r) else { break };
         if let Some(session) = marker(w) {
@@ -76,13 +312,22 @@ pub fn latest_session(bytes: &[u8]) -> u32 {
     }
     latest
 }
-/// Never write past a torn record or append to an unrecognized header.
-pub fn reusable_tail(bytes: &[u8], event: bool) -> Option<usize> {
-    if bytes.len() != SECTOR || is_event(bytes) != event || valid_header(bytes).is_none() {
+/// The next XSL2 slot. Never write past a torn record or append to an
+/// unrecognized header.
+pub fn reusable_tail(bytes: &[u8]) -> Option<usize> {
+    if bytes.len() != SECTOR || stream(bytes) != Some(Stream::Extrema) {
         return None;
     }
     let n = committed_slots(bytes);
     (n + 1 < SAMPLES && erased(&bytes[HEADER + n * RECORD..])).then_some(n)
+}
+/// The byte offset of the next XSP2 block, under the same rules.
+pub fn pd_tail(bytes: &[u8]) -> Option<usize> {
+    if bytes.len() != SECTOR || stream(bytes) != Some(Stream::Pd) {
+        return None;
+    }
+    let end = committed(bytes).1;
+    (end < SECTOR && erased(&bytes[end..])).then_some(end)
 }
 
 fn erased(bytes: &[u8]) -> bool {
@@ -115,7 +360,7 @@ const RAW_BLOCKS: usize = SECTORS * SECTOR / BLOCK_BYTES;
 const EVENT_CSV_HEADER: &[u8] = b"session,elapsed_ms,event_tag,raw_u32\r\n";
 const EXTREMA_CSV_HEADER: &[u8] =
     b"session,elapsed_ms,avg_voltage_mV,avg_current_mA,min_voltage_mV,peak_current_mA\r\n";
-// XSP1: three ten-digit fields, one eleven-digit field, commas and CRLF.
+// PD: three ten-digit fields, one eleven-digit field, commas and CRLF.
 const ROW: usize = 46;
 // XSL2: ten-digit session and time, two 5-digit voltages, two signed
 // 5-digit currents, five separators and CRLF. Only the USB view is wider.
@@ -156,27 +401,19 @@ fn words(bytes: &[u8]) -> Option<[u32; 4]> {
 }
 pub fn valid_header(bytes: &[u8]) -> Option<u32> {
     let w = words(bytes)?;
-    (matches!(w[0], SELECTIVE_EVENT_MAGIC | EXTREMA_MAGIC) && w[3] == checksum(&w[..3]))
-        .then_some(w[1])
+    (matches!(w[0], LEGACY_EVENT_MAGIC | BLOCK_EVENT_MAGIC | EXTREMA_MAGIC)
+        && w[3] == checksum(&w[..3]))
+    .then_some(w[1])
 }
 pub fn valid_record(bytes: &[u8]) -> Option<[u32; 3]> {
     let w = words(bytes)?;
     (w[3] == checksum(&w[..3])).then_some([w[0], w[1], w[2]])
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Stream {
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Stream {
     Pd,
     Extrema,
-}
-impl Stream {
-    fn of(sector: &[u8]) -> Self {
-        if is_event(sector) {
-            Self::Pd
-        } else {
-            Self::Extrema
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -202,13 +439,15 @@ const EMPTY_FILE: File = File {
 pub struct Disk<'a> {
     sectors: [&'a [u8]; SECTORS],
     counts: [usize; SECTORS],
+    ends: [usize; SECTORS],
     order: [usize; SECTORS],
     files: [File; FILES],
     nfiles: usize,
 }
 impl<'a> Disk<'a> {
     pub fn new(sectors: [&'a [u8]; SECTORS]) -> Self {
-        let counts = sectors.map(committed_slots);
+        let counts = sectors.map(|s| committed(s).0);
+        let ends = sectors.map(|s| committed(s).1);
         let mut order = core::array::from_fn(|i| i);
         order.sort_unstable_by_key(|&i| {
             let w = words(sectors[i]).unwrap_or([u32::MAX; 4]);
@@ -217,44 +456,29 @@ impl<'a> Disk<'a> {
         let mut disk = Self {
             sectors,
             counts,
+            ends,
             order,
             files: [EMPTY_FILE; FILES],
             nfiles: 0,
         };
         for i in order {
-            let Some(mut session) = valid_header(sectors[i]) else {
+            let (Some(mut session), Some(stream)) = (valid_header(sectors[i]), stream(sectors[i]))
+            else {
                 continue;
             };
-            let stream = Stream::of(sectors[i]);
-            for r in sectors[i][HEADER..]
-                .as_chunks::<RECORD>()
-                .0
-                .iter()
-                .take(counts[i])
-            {
-                let Some(w) = valid_record(r) else { break };
-                if let Some(next) = marker(w) {
-                    session = next;
-                    continue;
+            let data = &sectors[i][HEADER..ends[i]];
+            if stream == Stream::Pd {
+                for b in blocks(data) {
+                    disk.add_rows(b.session, stream, b.rows);
                 }
-                let file = (0..disk.nfiles)
-                    .find(|&j| disk.files[j].session == session && disk.files[j].stream == stream);
-                let j = if let Some(j) = file {
-                    j
-                } else {
-                    if disk.nfiles == FILES {
-                        continue;
-                    }
-                    let j = disk.nfiles;
-                    disk.nfiles += 1;
-                    disk.files[j] = File {
-                        session,
-                        rows: 0,
-                        stream,
-                    };
-                    j
-                };
-                disk.files[j].rows += 1;
+                continue;
+            }
+            for r in data.as_chunks::<RECORD>().0 {
+                let Some(w) = valid_record(r) else { break };
+                match marker(w) {
+                    Some(next) => session = next,
+                    None => disk.add_rows(session, stream, 1),
+                }
             }
         }
         // At most 64 directory entries, sorted once at mount. Insertion sort
@@ -271,6 +495,24 @@ impl<'a> Disk<'a> {
             files[j] = file;
         }
         disk
+    }
+    fn add_rows(&mut self, session: u32, stream: Stream, rows: usize) {
+        let file = (0..self.nfiles)
+            .find(|&j| self.files[j].session == session && self.files[j].stream == stream);
+        let j = match file {
+            Some(j) => j,
+            None if self.nfiles == FILES => return,
+            None => {
+                self.nfiles += 1;
+                self.files[self.nfiles - 1] = File {
+                    session,
+                    rows: 0,
+                    stream,
+                };
+                self.nfiles - 1
+            }
+        };
+        self.files[j].rows += rows;
     }
     fn filename(&self, i: usize) -> [u8; 11] {
         let f = self.files[i];
@@ -303,10 +545,10 @@ impl<'a> Disk<'a> {
             let kind: &[u8; 7] = if free[i] {
                 b"FREE   "
             } else if valid_header(self.sectors[i]).is_some() {
-                if is_event(self.sectors[i]) {
-                    b"PD SEL1"
-                } else {
-                    b"VI SEL2"
+                match stream(self.sectors[i]) {
+                    Some(Stream::Pd) => b"PD SEL2",
+                    Some(Stream::Extrema) => b"VI SEL2",
+                    None => b"PD OLD ",
                 }
             } else {
                 b"UNKNOWN"
@@ -361,15 +603,22 @@ impl<'a> Disk<'a> {
             let Some(mut session) = valid_header(self.sectors[j]) else {
                 continue;
             };
-            if Stream::of(self.sectors[j]) != f.stream {
+            if stream(self.sectors[j]) != Some(f.stream) {
                 continue;
             }
-            for r in self.sectors[j][HEADER..]
-                .as_chunks::<RECORD>()
-                .0
-                .iter()
-                .take(self.counts[j])
-            {
+            let data = &self.sectors[j][HEADER..self.ends[j]];
+            if f.stream == Stream::Pd {
+                for b in blocks(data).filter(|b| b.session == f.session) {
+                    if index < b.rows {
+                        // Disk is a read-only snapshot of the CRC-checked prefix.
+                        found = pd_row(&b, index).unwrap_or_default();
+                        break 'sectors;
+                    }
+                    index -= b.rows;
+                }
+                continue;
+            }
+            for r in data.as_chunks::<RECORD>().0 {
                 // Disk is a read-only snapshot of the CRC-checked prefix above.
                 let Some(v) = words(r) else { break };
                 let w = [v[0], v[1], v[2]];

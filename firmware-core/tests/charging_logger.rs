@@ -139,12 +139,47 @@ fn journal_round_trips_to_read_only_disk() {
         storage::extrema_record(50, 5000, 11, 4990, 11),
     );
     put(&mut pd[..16], storage::header(2, 0, true));
-    put(&mut pd[16..32], storage::record(71, 256, 0x70003));
+    // Two compressed blocks: short and long entries, a multi-word packet,
+    // a skipped ID, a long gap, a loss count, and a later session.
+    let mut at = storage::HEADER;
+    for (session, packets) in [
+        (
+            2,
+            &[
+                (71, 1 << 8, &[0x70003][..]),
+                (90, 3 << 8, &[0x71282, 0x6303_5441]),
+                (90, 8, &[2]),
+                (90_000, (4 << 8) | 9, &[1]),
+            ][..],
+        ),
+        (3, &[(5, 1 << 8, &[0x77000, 1, 2, 3, 4, 5, 6, 7][..])]),
+    ] {
+        let mut block = storage::PdBlock::new(session);
+        for &(time, tag, words) in packets {
+            assert!(block.push(time, tag, words));
+        }
+        let mut out = [0; storage::PD_BLOCK_WORDS];
+        let len = block.seal(&mut out).unwrap();
+        for w in &out[..len] {
+            pd[at..at + 4].copy_from_slice(&w.to_le_bytes());
+            at += 4;
+        }
+    }
     assert_eq!(&vi[..4], b"XSL2");
-    assert_eq!(&pd[..4], b"XSP1");
+    assert_eq!(&pd[..4], b"XSP2");
     assert_eq!(storage::latest_session(&vi), 2);
-    assert_eq!(storage::reusable_tail(&vi, false), Some(3));
-    let disk = storage::Disk::new([&vi, &pd, &blank, &blank, &blank, &blank]);
+    assert_eq!(storage::latest_session(&pd), 3);
+    assert_eq!(storage::reusable_tail(&vi), Some(3));
+    assert_eq!(storage::pd_tail(&pd), Some(at));
+    // Older XSP1 sectors are reported and cleared, but not exported.
+    let mut old = blank;
+    put(
+        &mut old[..16],
+        storage::record(u32::from_le_bytes(*b"XSP1"), 1, 0),
+    );
+    put(&mut old[16..32], storage::record(71, 256, 0x70003));
+    assert!(storage::legacy(&old));
+    let disk = storage::Disk::new([&vi, &pd, &old, &blank, &blank, &blank]);
     let vi_header =
         "session,elapsed_ms,avg_voltage_mV,avg_current_mA,min_voltage_mV,peak_current_mA\r\n";
     assert_eq!(
@@ -155,13 +190,32 @@ fn journal_round_trips_to_read_only_disk() {
         export(&disk, b"VI000202CSV"),
         format!("{vi_header}0000000002,0000000050,05000,+00011,04990,+00011\r\n").as_bytes()
     );
+    let pd_header = "session,elapsed_ms,event_tag,raw_u32\r\n";
     assert_eq!(
-        export(&disk, b"PD000201CSV"),
-        b"session,elapsed_ms,event_tag,raw_u32\r\n0000000002,0000000071,0000000256,00000458755\r\n"
+        String::from_utf8(export(&disk, b"PD000201CSV")).unwrap(),
+        format!(
+            "{pd_header}0000000002,0000000071,0000000256,00000458755\r\n\
+             0000000002,0000000090,0000000768,00000463490\r\n\
+             0000000002,0000000090,0000000769,01661162561\r\n\
+             0000000002,0000000090,0000000008,00000000002\r\n\
+             0000000002,0000090000,0000001033,00000000001\r\n"
+        )
     );
-    assert!(export(&disk, b"STATUS  TXT").starts_with(b"LOG STORAGE\r\nFREE SECTORS: 4/6"));
+    let pd3 = String::from_utf8(export(&disk, b"PD000301CSV")).unwrap();
+    assert!(pd3.starts_with(&format!(
+        "{pd_header}0000000003,0000000005,0000000256,00000487424\r\n\
+         0000000003,0000000005,0000000257,00000000001\r\n"
+    )));
+    assert!(pd3.ends_with("0000000003,0000000005,0000000263,00000000007\r\n"));
+    let status = export(&disk, b"STATUS  TXT");
+    assert!(status.starts_with(b"LOG STORAGE\r\nFREE SECTORS: 3/6"));
+    assert!(status.windows(7).any(|w| w == b"PD OLD "));
     let raw = export(&disk, b"STORAGE BIN");
-    assert_eq!(raw, [&vi[..], &pd, &blank, &blank, &blank, &blank].concat());
+    assert_eq!(raw, [&vi[..], &pd, &old, &blank, &blank, &blank].concat());
+    assert_eq!(
+        storage::clear_mask([&vi, &pd, &old, &blank, &blank, &blank]),
+        [true, true, true, false, false, false]
+    );
 }
 
 // Clear must not erase old formats, foreign payloads, or partly written headers.
@@ -204,7 +258,7 @@ fn torn_record_exports_only_committed_prefix() {
     );
     assert_eq!(storage::committed_slots(&vi), 1);
     assert_eq!(storage::latest_session(&vi), 1);
-    assert_eq!(storage::reusable_tail(&vi, false), None);
+    assert_eq!(storage::reusable_tail(&vi), None);
     let disk = storage::Disk::new([&vi, &blank, &blank, &blank, &blank, &blank]);
     assert_eq!(
         export(&disk, b"VI000102CSV").split(|&b| b == b'\n').count(),
