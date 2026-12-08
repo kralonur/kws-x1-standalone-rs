@@ -547,7 +547,7 @@ pub async fn boot_notice(title: &str, detail: &str) -> bool {
     unsafe {
         let frame = &mut *fb.cast::<Frame>();
         render::clear(frame);
-        ui::logger::draw_boot_notice(&mut Canvas(frame), title, detail);
+        ui::logger::draw_boot_notice(&mut Canvas(frame, None), title, detail);
         panel::flush(fb, Orientation::Normal).await
     }
 }

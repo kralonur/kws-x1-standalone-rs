@@ -270,12 +270,13 @@ fn torn_record_exports_only_committed_prefix() {
 // keep snapshot sectors out of the recording sessions.
 #[test]
 fn snapshot_round_trips_through_storage_without_a_session() {
-    use firmware_core::snapshot::{SECTION_START, Saved, Snapshot, TRUNCATED};
+    use firmware_core::snapshot::{Entry, Saved, Snapshot, TRUNCATED};
     let mut lines = [[b' '; 24]; 8];
     lines[0][..7].copy_from_slice(b"CHARGER");
     lines[2][..9].copy_from_slice(b"5V  3.00A");
     let mut snapshot = Snapshot::EMPTY;
     snapshot.start(1, 0, 3, 42, "0.13.1");
+    snapshot.text(-3, 131, 0xffff, (6, 11), 2, "OK done");
     // Enough sections to need several chunks and to be cut.
     for _ in 0..200 {
         snapshot.section(&lines);
@@ -311,11 +312,18 @@ fn snapshot_round_trips_through_storage_without_a_session() {
     assert_ne!(saved.flags & TRUNCATED, 0);
     let rows: Vec<_> = saved.rows().take(2).collect();
     assert_eq!(rows, [(true, &b"CHARGER"[..]), (false, &b"5V  3.00A"[..])]);
-    assert!(
-        saved
-            .rows()
-            .all(|(_, row)| row.len() < usize::from(SECTION_START))
-    );
+    let texts: Vec<_> = saved
+        .texts()
+        .map(|t| (t.x, t.y, t.color, t.font, t.align, t.text))
+        .collect();
+    assert_eq!(texts, [(-3, 131, 0xffff, (6, 11), 2, &b"OK done"[..])]);
+    // A cut snapshot keeps only whole entries.
+    let entries = saved.entries().count();
+    assert_eq!(entries, 1 + saved.rows().count());
+    assert!(matches!(
+        saved.entries().last(),
+        Some(Entry::Row(_, b"CHARGER" | b"5V  3.00A"))
+    ));
 
     let blank = [0xff; storage::SECTOR];
     let disk = storage::Disk::new([&sector, &blank, &blank, &blank, &blank]);

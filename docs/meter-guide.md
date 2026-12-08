@@ -17,7 +17,7 @@
 | OK | go into the group's tabs; on a tab, select, confirm, scroll or start (see each page) | 0.5 s: page action (cable query, full charger scan); on Overview, Energy and Graph, a fill sweeps left to right and resets the page once full (about 1 s); let go earlier to cancel |
 | Back | up one level: cancel the edit or scroll, leave the tabs; from a group, back to the overview; on the overview, open the settings | – |
 | Left + Right | – | 0.5 s: start or stop Charging Logs recording (logger builds); held while plugging into a PC in **OFF/PASS**: mount the read-only **CHARGE LOG** USB drive |
-| OK + Right | – | 0.5 s on an Info page: save a [page snapshot](#page-snapshots) (logger builds) |
+| OK + Right | – | 0.5 s: save a [page snapshot](#page-snapshots) (logger builds) |
 
 The pages sit in three groups: **Monitor** (Overview, Lines, Energy, Graph, Ripple), **Trigger**
 (PD Profiles, PPS, AVS, QC 2.0, QC 3.0, SCP, FCP, AFC) and **Info** (PD Session, Charger, Cable,
@@ -220,9 +220,10 @@ until you clear the logs.
 
 ### Page snapshots
 
-On an Info page (PD Session, Charger, Cable or System), hold **OK + Right**
-for 0.5 s to save every row of that page, including the rows scrolled out of
-view. The meter shows `SNAPSHOT SAVED`. It saves what the page knows at that
+On any page, hold **OK + Right** for 0.5 s to save the text the screen shows:
+every string with its position, font and colour. On an Info page (PD Session,
+Charger, Cable or System) it also saves every row of the list, including the
+rows scrolled out of view. The meter shows `SNAPSHOT SAVED`. It saves what the page knows at that
 moment: hold OK first for a full charger scan or a cable read if you want
 those results included. Snapshots work whether or not recording is on and are
 not counted as sessions. A snapshot only takes a new log sector when another
@@ -237,10 +238,14 @@ and run, from this repository:
 cargo run -p firmware-core --example screens --features logger --locked -- snapshots /path/to/STORAGE.BIN snapshots
 ```
 
-Each snapshot becomes `snapshot_NNN.webp`, the screen as the meter showed it
-and drawn by the same page code, `snapshot_NNN_full.webp`, the whole page as one
-tall picture, and `snapshot_NNN.txt` with all its rows. Use the tool from the same
-release as the firmware so fonts and layout match exactly.
+Each snapshot becomes `snapshot_NNN.webp` and `snapshot_NNN.txt`. For an Info
+page, the picture is the screen as the meter showed it, drawn by the same page
+code, `snapshot_NNN_full.webp` is the whole list as one tall picture, and the
+text has all its rows. For other pages, the picture has the screen's text in
+place, without frames, graph lines or bars, and the text file lays the strings
+out by line. Use the tool from the same release as the firmware so fonts and
+layout match exactly. Snapshots saved by the first snapshot firmware are
+skipped.
 
 ## Screens
 

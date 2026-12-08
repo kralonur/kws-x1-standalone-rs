@@ -32,10 +32,12 @@ use firmware_core::pd_svids::{Progress, Store};
 use firmware_core::power_history::{GraphTrace, GraphWindow, History, Sample};
 use firmware_core::ripple::{self, PeakHistory, SAMPLE_COUNT, Scale, Timebase};
 use firmware_core::settings::{EnergyMemory, Settings};
+use firmware_core::snapshot::Snapshot;
 use firmware_core::spectrum::Spectrum;
 use image_webp::{ColorType, WebPEncoder};
 use qc_protocol::detect::{Outcome, Report};
 use qc_protocol::qc2::Voltage;
+use u8g2_fonts::{FontRenderer, fonts};
 
 /// The firmware's page code. A directory path keeps `pd`'s own submodules
 /// where the firmware has them. Each page here uses only some of it.
@@ -220,14 +222,15 @@ const FIRMWARE_MANIFEST: &str = include_str!("../../firmware/Cargo.toml");
 const EXAMPLE_SERIAL: u32 = 12_345;
 
 /// One frame, as the panel shows it.
-struct Canvas(Vec<Rgb565>);
+/// A frame, and the snapshot it records, if any.
+struct Canvas(Vec<Rgb565>, Option<Box<Snapshot>>);
 
 impl Canvas {
     fn new() -> Self {
-        Self(vec![
-            Rgb565::BLACK;
-            usize::from(WIDTH) * usize::from(HEIGHT)
-        ])
+        Self(
+            vec![Rgb565::BLACK; usize::from(WIDTH) * usize::from(HEIGHT)],
+            None,
+        )
     }
 
     /// The frame enlarged by [`SCALE`], as RGB bytes.
@@ -251,6 +254,12 @@ impl Canvas {
 impl OriginDimensions for Canvas {
     fn size(&self) -> Size {
         Size::new(u32::from(WIDTH), u32::from(HEIGHT))
+    }
+}
+
+impl ui::Target for Canvas {
+    fn snapshot(&mut self) -> Option<&mut Snapshot> {
+        self.1.as_deref_mut()
     }
 }
 
@@ -812,7 +821,6 @@ fn detail<const W: usize>(
         &mut sections.into_iter(),
         top,
         true,
-        None,
     );
 }
 
@@ -1178,13 +1186,106 @@ const LIST_ROWS: usize = 8;
 /// The scrollbar starts at this x; the full page leaves it out.
 const SCROLLBAR_X: usize = 233;
 
-/// One snapshot's page as the meter drew it, the whole page as one tall
+/// The firmware's fonts (`ui.rs`). A snapshot names each string's font by
+/// its bounding box, which differs between these.
+const FONTS: [FontRenderer; 7] = [
+    FontRenderer::new::<fonts::u8g2_font_inb19_mn>(),
+    FontRenderer::new::<fonts::u8g2_font_inb27_mn>(),
+    FontRenderer::new::<fonts::u8g2_font_t0_16b_mr>(),
+    FontRenderer::new::<fonts::u8g2_font_t0_14b_mr>(),
+    FontRenderer::new::<fonts::u8g2_font_6x13_mr>(),
+    FontRenderer::new::<fonts::u8g2_font_profont12_mr>(),
+    FontRenderer::new::<fonts::u8g2_font_NokiaSmallPlain_tr>(),
+];
+/// Character width the text layout assumes, as the list font's.
+const TEXT_COLUMN: i32 = 6;
+
+/// One snapshot as pictures and text: the screen as the meter showed it, and
+/// for a detail list also the whole page as one tall picture.
+fn redraw(saved: &firmware_core::snapshot::Saved<'_>) -> Result<(Canvas, Option<Canvas>, String)> {
+    let header = format!(
+        "firmware {}, uptime {} s\n",
+        String::from_utf8_lossy(saved.version),
+        saved.uptime_s
+    );
+    match DETAILS.get(usize::from(saved.page)) {
+        Some(&page) => {
+            let (shown, full, rows) = redraw_detail(saved, page)?;
+            Ok((shown, Some(full), header + &rows))
+        }
+        None => {
+            let (shown, text) = redraw_text(saved)?;
+            Ok((shown, None, header + "\n" + &text))
+        }
+    }
+}
+
+/// Every string the page drew, in the meter's fonts on a blank screen, and
+/// laid out as text by baseline.
+fn redraw_text(saved: &firmware_core::snapshot::Saved<'_>) -> Result<(Canvas, String)> {
+    use embedded_graphics::pixelcolor::raw::RawU16;
+    use u8g2_fonts::types::{FontColor, HorizontalAlignment, VerticalPosition};
+    let mut canvas = Canvas::new();
+    let mut lines: std::collections::BTreeMap<i16, Vec<(i32, String)>> = Default::default();
+    for text in saved.texts() {
+        let font = FONTS
+            .iter()
+            .find(|font| {
+                let size = font.get_font_bounding_box(VerticalPosition::Baseline).size;
+                (size.width, size.height) == (u32::from(text.font.0), u32::from(text.font.1))
+            })
+            .context("unknown snapshot font")?
+            .clone()
+            .with_ignore_unknown_chars(true);
+        let align = match text.align {
+            0 => HorizontalAlignment::Left,
+            1 => HorizontalAlignment::Center,
+            _ => HorizontalAlignment::Right,
+        };
+        let content = String::from_utf8_lossy(text.text);
+        let position = Point::new(i32::from(text.x), i32::from(text.y));
+        let area = font
+            .render_aligned(
+                content.as_ref(),
+                position,
+                VerticalPosition::Baseline,
+                align,
+                FontColor::Transparent(Rgb565::from(RawU16::new(text.color))),
+                &mut canvas,
+            )
+            .ok()
+            .flatten();
+        let left = area.map_or(position.x, |area| area.top_left.x);
+        lines
+            .entry(text.y)
+            .or_default()
+            .push((left, content.trim().to_owned()));
+    }
+    let mut text = String::new();
+    for mut line in lines.into_values() {
+        line.sort();
+        let mut row = String::new();
+        for (left, content) in line.into_iter().filter(|(_, c)| !c.is_empty()) {
+            let column = (left.max(0) / TEXT_COLUMN) as usize;
+            let pad = column
+                .saturating_sub(row.chars().count())
+                .max(usize::from(!row.is_empty()));
+            row.extend(std::iter::repeat_n(' ', pad));
+            row.push_str(&content);
+        }
+        text.push_str(row.trim_end());
+        text.push('\n');
+    }
+    Ok((canvas, text))
+}
+
+/// A detail list as the meter showed it, the whole list as one tall
 /// picture, and its rows as text.
-fn redraw(saved: &firmware_core::snapshot::Saved<'_>) -> Result<(Canvas, Canvas, String)> {
+fn redraw_detail(
+    saved: &firmware_core::snapshot::Saved<'_>,
+    page: Detail,
+) -> Result<(Canvas, Canvas, String)> {
     use firmware_core::snapshot::{LEVEL_SHIFT, PASSTHROUGH, SCROLLING};
-    let page = *DETAILS
-        .get(usize::from(saved.page))
-        .context("unknown snapshot page")?;
     let level = match saved.flags >> LEVEL_SHIFT & 3 {
         0 => Level::Groups,
         1 => Level::Tabs,
@@ -1194,11 +1295,7 @@ fn redraw(saved: &firmware_core::snapshot::Saved<'_>) -> Result<(Canvas, Canvas,
     // blank continues in a fresh section after a blank title.
     let mut sections: Vec<[[u8; ui::WIDE_COLUMNS]; 8]> = Vec::new();
     let mut used = 8;
-    let mut text = format!(
-        "firmware {}, uptime {} s\n",
-        String::from_utf8_lossy(saved.version),
-        saved.uptime_s
-    );
+    let mut text = String::new();
     for (start, row) in saved.rows() {
         if start || used == 8 {
             sections.push([[b' '; ui::WIDE_COLUMNS]; 8]);
@@ -1227,7 +1324,6 @@ fn redraw(saved: &firmware_core::snapshot::Saved<'_>) -> Result<(Canvas, Canvas,
             &mut sections.iter().copied(),
             top,
             scrolling,
-            None,
         );
         canvas
     };
@@ -1251,7 +1347,7 @@ fn redraw(saved: &firmware_core::snapshot::Saved<'_>) -> Result<(Canvas, Canvas,
             full[to..to + SCROLLBAR_X].copy_from_slice(&screen.0[from..from + SCROLLBAR_X]);
         }
     }
-    Ok((shown, Canvas(full), text))
+    Ok((shown, Canvas(full, None), text))
 }
 
 /// Redraw every snapshot in a charging log's `STORAGE.BIN`, numbered in the
@@ -1287,7 +1383,9 @@ fn snapshots(storage: &Path, directory: &Path) -> Result<()> {
         };
         let (canvas, full, text) = redraw(&saved)?;
         save(directory, &name, &canvas)?;
-        save(directory, &format!("{name}_full"), &full)?;
+        if let Some(full) = full {
+            save(directory, &format!("{name}_full"), &full)?;
+        }
         let path = directory.join(format!("{name}.txt"));
         std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
     }
@@ -1352,7 +1450,7 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
     use firmware_core::settings::ScpFindings;
-    use firmware_core::snapshot::{SCROLLING, Saved, Snapshot};
+    use firmware_core::snapshot::{NOT_DETAIL, SCROLLING, Saved};
     use pd_protocol::{pd_partner::Answer, pd_port::Identity};
 
     // A snapshot must redraw the exact pixels the meter showed, or the PC
@@ -1362,8 +1460,9 @@ mod tests {
         let observation = five_volt_session();
         let (page, top) = (Detail::Charger, 2);
         let mut shown = Canvas::new();
-        let mut snapshot = Snapshot::EMPTY;
+        let mut snapshot = Box::new(Snapshot::EMPTY);
         snapshot.start(page as u8, SCROLLING | 2 << 2, top, 7, "test");
+        shown.1 = Some(snapshot);
         let mut strip = Vec::new();
         ui::draw_detail(
             &mut shown,
@@ -1372,12 +1471,47 @@ mod tests {
             &mut charger_sections(observation).into_iter(),
             top,
             true,
-            Some(&mut snapshot),
         );
+        let snapshot = shown.1.take().unwrap();
         let raw: Vec<u8> = snapshot.chunks(256).flatten().copied().collect();
         let (redrawn, _, text) = redraw(&Saved::parse(&raw).unwrap()).unwrap();
         assert!(shown.0 == redrawn.0);
         assert!(text.contains("uptime 7 s"));
+    }
+
+    // Any page's snapshot must keep every string it drew where it drew it.
+    // The PC picture has only the text, so compare the text pixels: each
+    // lit pixel of the redraw must be lit in the same colour on the meter.
+    #[test]
+    fn snapshot_redraws_every_page_text() {
+        let pages: &[(&str, Draw)] = &[
+            ("overview", overview),
+            ("graph", graph),
+            ("pps", pps_page),
+            ("settings", settings),
+            ("calibration", calibration),
+        ];
+        for &(name, draw) in pages {
+            let mut shown = Canvas::new();
+            let mut snapshot = Box::new(Snapshot::EMPTY);
+            snapshot.start(NOT_DETAIL, 0, 0, 1, "test");
+            shown.1 = Some(snapshot);
+            draw(&mut shown).unwrap();
+            let snapshot = shown.1.take().unwrap();
+            let raw: Vec<u8> = snapshot.chunks(256).flatten().copied().collect();
+            let saved = Saved::parse(&raw).unwrap();
+            assert!(saved.texts().count() > 3, "{name}: too few strings");
+            let (redrawn, full, _) = redraw(&saved).unwrap();
+            assert!(full.is_none());
+            let lit = redrawn.0.iter().filter(|p| **p != Rgb565::BLACK).count();
+            let matching = redrawn
+                .0
+                .iter()
+                .zip(&shown.0)
+                .filter(|(r, s)| **r != Rgb565::BLACK && r == s)
+                .count();
+            assert!(lit > 100 && matching == lit, "{name}: {matching} of {lit}");
+        }
     }
 
     // Moving the serial must preserve the stock format for erased, short and

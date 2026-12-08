@@ -1,5 +1,5 @@
-//! Page snapshots: the meter task's request, the rows of the detail page
-//! drawn next, and the result shown on screen. Linked into the upper code
+//! Page snapshots: the meter task's request, the page drawn next, and the
+//! result shown on screen. Linked into the upper code
 //! region; only the meter task calls it, after the upper check.
 use super::{END, FULL, START, bytes, commit, flash, format, free_sectors};
 use crate::{I2C3, render::Canvas, render::Frame, ui};
@@ -32,42 +32,34 @@ impl Snapshots {
         self.pending = true;
     }
 
-    /// The buffer for the detail page `page` shows, if a snapshot is pending.
+    /// The buffer to record the frame `page` draws next, if a snapshot is
+    /// pending.
     #[inline(never)]
     pub fn begin(&mut self, page: Page, passthrough: bool, uptime_s: u32) -> Option<&mut Snapshot> {
-        let View::Detail {
-            page: detail,
-            top,
-            scrolling,
-        } = page.view()
-        else {
-            return None;
-        };
         if !core::mem::take(&mut self.pending) {
             return None;
         }
+        let (detail, top, scrolling) = match page.view() {
+            View::Detail {
+                page,
+                top,
+                scrolling,
+            } => (page as u8, top, scrolling),
+            _ => (snapshot::NOT_DETAIL, 0, false),
+        };
         self.started = true;
         let flags = (u8::from(passthrough) * snapshot::PASSTHROUGH)
             | (u8::from(scrolling) * snapshot::SCROLLING)
             | ((page.level() as u8) << snapshot::LEVEL_SHIFT);
-        self.buffer.start(
-            detail as u8,
-            flags,
-            top,
-            uptime_s,
-            env!("CARGO_PKG_VERSION"),
-        );
+        self.buffer
+            .start(detail, flags, top, uptime_s, env!("CARGO_PKG_VERSION"));
         Some(&mut self.buffer)
     }
 
-    /// Write a begun snapshot, then draw any result over `frame`. A request
-    /// made away from the detail pages is dropped with a hint. While I2C3 is
-    /// busy the write waits for a later frame.
+    /// Write a begun snapshot, then draw any result over `frame`. While I2C3
+    /// is busy the write waits for a later frame.
     #[inline(never)]
     pub fn finish(&mut self, frame: &mut Frame, uptime_s: u32) {
-        if core::mem::take(&mut self.pending) {
-            self.toast = Some(("OPEN AN INFO PAGE", uptime_s));
-        }
         if self.started
             && let Ok(_bus) = I2C3.try_lock()
         {
@@ -76,7 +68,7 @@ impl Snapshots {
         }
         match self.toast {
             Some((message, at)) if uptime_s.wrapping_sub(at) < TOAST_S => {
-                ui::logger::draw_toast(&mut Canvas(frame), message);
+                ui::logger::draw_toast(&mut Canvas(frame, None), message);
             }
             _ => self.toast = None,
         }

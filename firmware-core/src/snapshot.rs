@@ -1,27 +1,40 @@
-//! Page snapshots: the rows a detail list shows, saved so a PC can redraw
-//! the page. The logger firmware stores them as XSN1 chunks in the charging
-//! log and links this module into the upper code region.
+//! Page snapshots: the text a page draws, and a detail list's rows, saved so
+//! a PC can redraw the page. The logger firmware stores them as XSN1 chunks
+//! in the charging log and links this module into the upper code region.
 //!
-//! Format, all integers little endian: [`FORMAT`], the detail page index,
-//! [`flags`](PASSTHROUGH), the top row (u16), uptime in seconds (u32), the
-//! firmware version length and bytes, then one entry per non-blank row and
-//! a zero byte. A row entry is its length, with [`SECTION_START`] set on a
-//! section's first row, then its printable bytes without trailing spaces.
+//! Format, all integers little endian: [`FORMAT`], the detail page index or
+//! [`NOT_DETAIL`], [`flags`](PASSTHROUGH), the top row (u16), uptime in
+//! seconds (u32), the firmware version length and bytes, then entries in the
+//! order drawn and a zero byte. An entry is a tag ([`ROW`], [`TITLE`] or
+//! [`TEXT`]), the text length, any [`TEXT`] fields, then the text.
+//! - [`ROW`], [`TITLE`]: one non-blank detail list row, without trailing
+//!   spaces; a title row starts a section.
+//! - [`TEXT`]: one string drawn on screen: x, y (i16 baseline), colour (RGB565
+//!   u16), the font's bounding box width and height in pixels, and alignment
+//!   (0 left, 1 centre, 2 right).
 
 /// Snapshot format version.
-pub const FORMAT: u8 = 1;
-/// Raw snapshot bytes. Measured pages took up to 1.2 KB; longer lists are
-/// cut and flagged [`TRUNCATED`].
+pub const FORMAT: u8 = 2;
+/// Raw snapshot bytes. Measured pages took up to 1.2 KB; longer snapshots
+/// are cut and flagged [`TRUNCATED`].
 pub const BYTES: usize = 2048;
+/// Page byte for a screen other than the detail lists.
+pub const NOT_DETAIL: u8 = u8::MAX;
 /// Flag bits: passthrough header, the list was being scrolled, the header
-/// level (`buttons::Level` index) at bits 2..3, and a cut list.
+/// level (`buttons::Level` index) at bits 2..3, and a cut snapshot.
 pub const PASSTHROUGH: u8 = 1 << 0;
 pub const SCROLLING: u8 = 1 << 1;
 pub const LEVEL_SHIFT: u8 = 2;
 pub const TRUNCATED: u8 = 1 << 7;
-/// Row entry length bit marking a section's first (title) row.
-pub const SECTION_START: u8 = 0x80;
+/// Entry tags.
+pub const ROW: u8 = 1;
+pub const TITLE: u8 = 2;
+pub const TEXT: u8 = 3;
 const FLAGS_AT: usize = 2;
+/// Bytes of a [`TEXT`] entry's fields after the tag and length.
+const TEXT_FIELDS: usize = 9;
+/// Longest text kept per entry; screen strings are at most 40 characters.
+const TEXT_MAX: usize = 64;
 
 pub struct Snapshot {
     raw: [u8; BYTES],
@@ -46,9 +59,13 @@ impl Snapshot {
         self.push(version);
     }
 
-    /// Append `bytes` if they fit before the end marker.
+    /// Append `bytes` if they fit before the end marker; once one does not,
+    /// the snapshot is cut there.
     fn push(&mut self, bytes: &[u8]) {
         let end = self.len + bytes.len();
+        if self.len > FLAGS_AT && self.raw[FLAGS_AT] & TRUNCATED != 0 {
+            return;
+        }
         if end < BYTES {
             self.raw[self.len..end].copy_from_slice(bytes);
             self.raw[end] = 0;
@@ -58,22 +75,41 @@ impl Snapshot {
         }
     }
 
-    /// Add one section's rows as `ui::draw_detail` shows them.
+    /// Add one section's rows as `ui::draw_detail` lists them.
     #[inline(never)]
     pub fn section<const W: usize>(&mut self, lines: &[[u8; W]; 8]) {
-        const { assert!(W < SECTION_START as usize) };
         for (index, line) in lines.iter().enumerate() {
-            let mut entry = [0; SECTION_START as usize];
-            for (cell, &b) in entry[1..].iter_mut().zip(line) {
+            let mut entry = [0; 2 + TEXT_MAX];
+            for (cell, &b) in entry[2..].iter_mut().zip(line) {
                 *cell = if b.is_ascii_graphic() { b } else { b' ' };
             }
-            let n = entry[1..=W].trim_ascii_end().len();
-            if n == 0 || self.raw[FLAGS_AT] & TRUNCATED != 0 {
+            let n = entry[2..2 + W.min(TEXT_MAX)].trim_ascii_end().len();
+            if n == 0 {
                 continue;
             }
-            entry[0] = n as u8 | if index == 0 { SECTION_START } else { 0 };
-            self.push(&entry[..1 + n]);
+            entry[0] = if index == 0 { TITLE } else { ROW };
+            entry[1] = n as u8;
+            self.push(&entry[..2 + n]);
         }
+    }
+
+    /// Add one string as drawn: baseline `x`, `y`, RGB565 `color`, the font's
+    /// bounding box `font` (width, height) and alignment `align`.
+    #[inline(never)]
+    pub fn text(&mut self, x: i32, y: i32, color: u16, font: (u32, u32), align: u8, text: &str) {
+        let text = &text.as_bytes()[..text.len().min(TEXT_MAX)];
+        let mut entry = [0; 2 + TEXT_FIELDS + TEXT_MAX];
+        entry[0] = TEXT;
+        entry[1] = text.len() as u8;
+        entry[2..4].copy_from_slice(&(x as i16).to_le_bytes());
+        entry[4..6].copy_from_slice(&(y as i16).to_le_bytes());
+        entry[6..8].copy_from_slice(&color.to_le_bytes());
+        entry[8] = font.0 as u8;
+        entry[9] = font.1 as u8;
+        entry[10] = align;
+        let end = 2 + TEXT_FIELDS + text.len();
+        entry[2 + TEXT_FIELDS..end].copy_from_slice(text);
+        self.push(&entry[..end]);
     }
 
     /// The finished snapshot in chunks of at most `chunk` bytes.
@@ -83,6 +119,25 @@ impl Snapshot {
     }
 }
 
+/// One string drawn on screen, as [`Snapshot::text`] saved it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Text<'a> {
+    pub x: i16,
+    pub y: i16,
+    pub color: u16,
+    pub font: (u8, u8),
+    pub align: u8,
+    pub text: &'a [u8],
+}
+
+/// One saved entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entry<'a> {
+    /// A detail list row; `true` for a section's title.
+    Row(bool, &'a [u8]),
+    Text(Text<'a>),
+}
+
 /// A decoded snapshot, as [`Snapshot`] wrote it.
 pub struct Saved<'a> {
     pub page: u8,
@@ -90,7 +145,7 @@ pub struct Saved<'a> {
     pub top: u16,
     pub uptime_s: u32,
     pub version: &'a [u8],
-    rows: &'a [u8],
+    entries: &'a [u8],
 }
 
 impl<'a> Saved<'a> {
@@ -104,19 +159,47 @@ impl<'a> Saved<'a> {
             top: u16::from_le_bytes([t0, t1]),
             uptime_s: u32::from_le_bytes([u0, u1, u2, u3]),
             version,
-            rows: &rest[usize::from(n)..],
+            entries: &rest[usize::from(n)..],
         })
     }
 
-    /// Each non-blank row: whether it starts a section, and its text.
-    pub fn rows(&self) -> impl Iterator<Item = (bool, &'a [u8])> {
-        let mut rest = self.rows;
+    /// The entries in the order drawn, up to the end or the first bad one.
+    pub fn entries(&self) -> impl Iterator<Item = Entry<'a>> {
+        let mut rest = self.entries;
         core::iter::from_fn(move || {
-            let (&head, tail) = rest.split_first().filter(|(h, _)| **h != 0)?;
-            let n = usize::from(head & !SECTION_START);
-            let row = tail.get(..n)?;
-            rest = &tail[n..];
-            Some((head & SECTION_START != 0, row))
+            let (&[tag, n], tail) = rest.split_first_chunk()?;
+            let fields = if tag == TEXT { TEXT_FIELDS } else { 0 };
+            let (head, tail) = tail.split_at_checked(fields + usize::from(n))?;
+            rest = tail;
+            let (fields, text) = head.split_at(fields);
+            match (tag, fields) {
+                (ROW | TITLE, _) => Some(Entry::Row(tag == TITLE, text)),
+                (TEXT, &[x0, x1, y0, y1, c0, c1, w, h, align]) => Some(Entry::Text(Text {
+                    x: i16::from_le_bytes([x0, x1]),
+                    y: i16::from_le_bytes([y0, y1]),
+                    color: u16::from_le_bytes([c0, c1]),
+                    font: (w, h),
+                    align,
+                    text,
+                })),
+                _ => None,
+            }
+        })
+    }
+
+    /// The detail list rows: whether each starts a section, and its text.
+    pub fn rows(&self) -> impl Iterator<Item = (bool, &'a [u8])> {
+        self.entries().filter_map(|entry| match entry {
+            Entry::Row(title, text) => Some((title, text)),
+            Entry::Text(_) => None,
+        })
+    }
+
+    /// The strings drawn on screen.
+    pub fn texts(&self) -> impl Iterator<Item = Text<'a>> {
+        self.entries().filter_map(|entry| match entry {
+            Entry::Text(text) => Some(text),
+            Entry::Row(..) => None,
         })
     }
 }
