@@ -1161,7 +1161,7 @@ fn save(directory: &Path, name: &str, canvas: &Canvas) -> Result<()> {
         .encode(
             &canvas.rgb(),
             u32::from(WIDTH) * SCALE,
-            u32::from(HEIGHT) * SCALE,
+            (canvas.0.len() / usize::from(WIDTH)) as u32 * SCALE,
             ColorType::Rgb8,
         )
         .with_context(|| format!("encoding {}", path.display()))
@@ -1170,8 +1170,17 @@ fn save(directory: &Path, name: &str, canvas: &Canvas) -> Result<()> {
 /// Detail pages by their snapshot index (`Detail as u8`).
 const DETAILS: [Detail; 4] = [Detail::Pd, Detail::Charger, Detail::Cable, Detail::System];
 
-/// One snapshot's page as the meter drew it, and its rows as text.
-fn redraw(saved: &firmware_core::snapshot::Saved<'_>) -> Result<(Canvas, String)> {
+/// Detail list layout, measured from `draw_detail`: rows start below the
+/// header at this y, are this many pixels apart, and this many fit on screen.
+const LIST_TOP: usize = 25;
+const LIST_PITCH: usize = 12;
+const LIST_ROWS: usize = 8;
+/// The scrollbar starts at this x; the full page leaves it out.
+const SCROLLBAR_X: usize = 233;
+
+/// One snapshot's page as the meter drew it, the whole page as one tall
+/// picture, and its rows as text.
+fn redraw(saved: &firmware_core::snapshot::Saved<'_>) -> Result<(Canvas, Canvas, String)> {
     use firmware_core::snapshot::{LEVEL_SHIFT, PASSTHROUGH, SCROLLING};
     let page = *DETAILS
         .get(usize::from(saved.page))
@@ -1203,23 +1212,46 @@ fn redraw(saved: &firmware_core::snapshot::Saved<'_>) -> Result<(Canvas, String)
         text.push_str(&String::from_utf8_lossy(row));
         text.push('\n');
     }
-    let mut canvas = Canvas::new();
-    let mut strip = Vec::new();
-    ui::draw_detail(
-        &mut canvas,
-        &tabs(
-            Tab::detail(page),
-            level,
-            saved.flags & PASSTHROUGH != 0,
-            &mut strip,
-        ),
-        page,
-        &mut sections.into_iter(),
-        saved.top,
-        saved.flags & SCROLLING != 0,
-        None,
+    let draw = |top: u16, scrolling: bool| {
+        let mut canvas = Canvas::new();
+        let mut strip = Vec::new();
+        ui::draw_detail(
+            &mut canvas,
+            &tabs(
+                Tab::detail(page),
+                level,
+                saved.flags & PASSTHROUGH != 0,
+                &mut strip,
+            ),
+            page,
+            &mut sections.iter().copied(),
+            top,
+            scrolling,
+            None,
+        );
+        canvas
+    };
+    let shown = draw(saved.top, saved.flags & SCROLLING != 0);
+
+    // The whole page: the header, then each screenful's list rows in turn.
+    let width = usize::from(WIDTH);
+    let rows = saved.rows().count();
+    let mut full = draw(0, false).0;
+    full.truncate(LIST_TOP * width);
+    full.resize(
+        (LIST_TOP + rows * LIST_PITCH + LIST_PITCH / 2) * width,
+        Rgb565::BLACK,
     );
-    Ok((canvas, text))
+    for first in (0..rows).step_by(LIST_ROWS) {
+        let screen = draw(first as u16, false);
+        let count = (rows - first).min(LIST_ROWS) * LIST_PITCH;
+        for y in 0..count {
+            let from = (LIST_TOP + y) * width;
+            let to = (LIST_TOP + first * LIST_PITCH + y) * width;
+            full[to..to + SCROLLBAR_X].copy_from_slice(&screen.0[from..from + SCROLLBAR_X]);
+        }
+    }
+    Ok((shown, Canvas(full), text))
 }
 
 /// Redraw every snapshot in a charging log's `STORAGE.BIN`, numbered in the
@@ -1253,8 +1285,9 @@ fn snapshots(storage: &Path, directory: &Path) -> Result<()> {
             eprintln!("{name}: unknown format, skipped");
             continue;
         };
-        let (canvas, text) = redraw(&saved)?;
+        let (canvas, full, text) = redraw(&saved)?;
         save(directory, &name, &canvas)?;
+        save(directory, &format!("{name}_full"), &full)?;
         let path = directory.join(format!("{name}.txt"));
         std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
     }
@@ -1342,7 +1375,7 @@ mod tests {
             Some(&mut snapshot),
         );
         let raw: Vec<u8> = snapshot.chunks(256).flatten().copied().collect();
-        let (redrawn, text) = redraw(&Saved::parse(&raw).unwrap()).unwrap();
+        let (redrawn, _, text) = redraw(&Saved::parse(&raw).unwrap()).unwrap();
         assert!(shown.0 == redrawn.0);
         assert!(text.contains("uptime 7 s"));
     }

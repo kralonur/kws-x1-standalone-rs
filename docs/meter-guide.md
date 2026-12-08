@@ -237,8 +237,9 @@ and run, from this repository:
 cargo run -p firmware-core --example screens --features logger --locked -- snapshots /path/to/STORAGE.BIN snapshots
 ```
 
-Each snapshot becomes `snapshot_NNN.webp`, drawn by the same page code as the
-meter, and `snapshot_NNN.txt` with all its rows. Use the tool from the same
+Each snapshot becomes `snapshot_NNN.webp`, the screen as the meter showed it
+and drawn by the same page code, `snapshot_NNN_full.webp`, the whole page as one
+tall picture, and `snapshot_NNN.txt` with all its rows. Use the tool from the same
 release as the firmware so fonts and layout match exactly.
 
 ## Screens
