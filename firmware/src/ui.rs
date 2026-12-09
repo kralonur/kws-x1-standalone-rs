@@ -1676,6 +1676,9 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
         // Peak numbers at the foot of their bars, beside rather than over
         // the bar (a "1" would vanish into it), and over the trace so they
         // stay legible. Right of the bar, or left where the plot ends.
+        // Close peaks would print on top of each other, so a number that
+        // meets an earlier one moves up a row: (left, right, row) of each.
+        let mut placed = [(0, 0, 0); spectrum::PEAKS];
         for (index, position) in spectrum.peaks.iter().enumerate() {
             let Some(position) = *position else { break };
             let digit = [b'1' + index as u8];
@@ -1686,11 +1689,24 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
             } else {
                 (x - 1, HorizontalAlignment::Right)
             };
+            let left = match alignment {
+                HorizontalAlignment::Left => x,
+                _ => x - width(&SMALL, digit),
+            };
+            let right = left + width(&SMALL, digit);
+            let mut row = 0;
+            while placed[..index]
+                .iter()
+                .any(|&(l, r, used)| used == row && left < r && l < right)
+            {
+                row += 1;
+            }
+            placed[index] = (left, right, row);
             text(
                 target,
                 &SMALL,
                 digit,
-                Point::new(x, BOTTOM - 2),
+                Point::new(x, BOTTOM - 2 - row * (SMALL_INK + 2)),
                 alignment,
                 SPECTRUM_LABEL,
             );
