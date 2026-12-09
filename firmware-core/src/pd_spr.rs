@@ -27,6 +27,9 @@ pub const MAX_REQUEST_MV: u32 = 30_000;
 /// Maximum EPR power in W: requested voltage ceiling times the PD 5 A cable ceiling.
 pub const MAX_EPR_PDP_W: u16 = (MAX_REQUEST_MV / 1_000 * shared::FIXED_SINK_MAX_MA / 1_000) as u16;
 pub const MAX_PPS_MV: u32 = 21_000;
+/// Discover Modes replies kept per cable; cables seen so far report at most
+/// a few SVIDs (Thunderbolt, DisplayPort, vendor), so four avoids rereads.
+const CACHED_MODES: usize = 4;
 pub const TARGET_MV: u32 = 9_000;
 pub const REQUEST_MA: u32 = 100;
 /// Board marking "4-30V 0-12A". Fixed Requests ask for the
@@ -191,6 +194,8 @@ enum Query {
 pub struct Selection {
     inner: shared::Selection<BoardLimits>,
     mode_cursor: Cell<Option<u16>>,
+    /// Acknowledged Discover Modes replies, so returning to an SVID needs no reread.
+    modes: Cell<[pd_protocol::pd_cable_modes::Modes; CACHED_MODES]>,
     /// A query asked above 5 V: the meter requested 5 V first and asks once
     /// that contract is in place.
     after_5v: Cell<Option<Query>>,
@@ -210,6 +215,14 @@ impl Selection {
         Self {
             inner: shared::Selection::new(),
             mode_cursor: Cell::new(None),
+            modes: Cell::new(
+                [pd_protocol::pd_cable_modes::Modes {
+                    svid: 0,
+                    status: pd_protocol::pd_cable_modes::Status::NotQueried,
+                    objects: [0; 7],
+                    count: 0,
+                }; CACHED_MODES],
+            ),
             after_5v: Cell::new(None),
             five_volts_since: Cell::new(None),
             plug_in_charger: Cell::new(false),
@@ -224,8 +237,30 @@ impl Selection {
     pub fn mode_cursor(&self) -> Option<u16> {
         self.mode_cursor.get()
     }
+    /// `None` marks a new identity read, which also forgets cached modes.
     pub fn set_mode_cursor(&self, index: Option<u16>) {
         self.mode_cursor.set(index);
+        if index.is_none() {
+            self.modes.set(Default::default());
+        }
+    }
+    pub fn cached_mode(&self, svid: u16) -> Option<pd_protocol::pd_cable_modes::Modes> {
+        self.modes
+            .get()
+            .into_iter()
+            .find(|mode| mode.svid == svid && svid != 0)
+    }
+    /// Keep an acknowledged reply, replacing the oldest when full.
+    pub fn remember_mode(&self, mode: pd_protocol::pd_cable_modes::Modes) {
+        if mode.status != pd_protocol::pd_cable_modes::Status::Ack
+            || self.cached_mode(mode.svid).is_some()
+        {
+            return;
+        }
+        let mut modes = self.modes.get();
+        modes.rotate_right(1);
+        modes[0] = mode;
+        self.modes.set(modes);
     }
     /// Apply one request from the input task. Previews go through the shared
     /// selection's own checks; only `Confirm` schedules a Request.

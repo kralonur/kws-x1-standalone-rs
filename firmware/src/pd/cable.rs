@@ -64,6 +64,7 @@ pub fn control_cable_selection(
     {
         return;
     }
+    selection.remember_mode(spr.cable_modes.mode);
     let Some(index) = cable_svid_index((*observation).into(), page) else {
         return;
     };
@@ -75,6 +76,11 @@ pub fn control_cable_selection(
     };
     if spr.cable_modes.mode.svid == svid {
         selection.set_mode_cursor(Some(index));
+    } else if let Some(mode) = selection.cached_mode(svid) {
+        selection.set_mode_cursor(Some(index));
+        if let Some(spr) = observation.spr.as_mut() {
+            spr.cable_modes.mode = mode;
+        }
     } else if selection.request_cable_mode(svid) {
         selection.set_mode_cursor(Some(index));
         if let Some(spr) = observation.spr.as_mut() {
