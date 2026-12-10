@@ -6,12 +6,14 @@
 //! writes lossless WebPs with the release firmware's Charging Logs UI.
 //!
 //! `... -- snapshots <STORAGE.BIN> <directory>` redraws the page snapshots
-//! saved on a meter instead, as a WebP and a text file each.
+//! saved on a meter instead, as a WebP and a text file each. Snapshots that
+//! name another commit are redrawn by that commit's copy of this tool.
 
 use std::convert::Infallible;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::AtomicU32;
 
 use anyhow::{Context, Result};
@@ -32,7 +34,7 @@ use firmware_core::pd_svids::{Progress, Store};
 use firmware_core::power_history::{GraphTrace, GraphWindow, History, Sample};
 use firmware_core::ripple::{self, PeakHistory, SAMPLE_COUNT, Scale, Timebase};
 use firmware_core::settings::{EnergyMemory, Settings};
-use firmware_core::snapshot::Snapshot;
+use firmware_core::snapshot::{self, Snapshot};
 use firmware_core::spectrum::Spectrum;
 use image_webp::{ColorType, WebPEncoder};
 use qc_protocol::detect::{Outcome, Report};
@@ -1972,9 +1974,66 @@ fn redraw_detail(
     Ok((shown, Canvas(full, None), text))
 }
 
+/// This tool's commit, as the firmware records it after its version
+/// (`firmware/src/logger/snapshot.rs`); empty outside a git checkout.
+const COMMIT: &str = git_version::git_version!(
+    args = ["--always", "--abbrev=12", "--exclude=*", "--dirty=+"],
+    fallback = ""
+);
+
+/// The commit a snapshot's firmware was built from, if it recorded a clean
+/// one; older firmware saved only its version. Read straight from the raw
+/// header, whose bytes up to the version stay the same in every format, so
+/// it also works for formats this tool cannot draw.
+fn clean_commit(raw: &[u8]) -> Option<&str> {
+    let (&len, version) = raw.get(snapshot::VERSION_AT..)?.split_first()?;
+    let version = std::str::from_utf8(version.get(..usize::from(len))?).ok()?;
+    let (_, commit) = version.split_once(' ')?;
+    (!commit.ends_with('+')).then_some(commit)
+}
+
+/// Redraw the snapshots from `commit`'s firmware with that commit's copy of
+/// this tool, checked out and built once under `target/snapshot-tools`.
+fn redraw_with(commit: &str, storage: &Path, directory: &Path) -> Result<()> {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .context("no repository")?;
+    let tools = repo.join("target/snapshot-tools");
+    let tree = tools.join(commit);
+    if !tree.exists() {
+        println!("building the snapshot tool of commit {commit}");
+        run(Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["worktree", "add", "--quiet", "--detach"])
+            .arg(&tree)
+            .arg(commit))?;
+    }
+    run(
+        Command::new(std::env::var_os("CARGO").unwrap_or("cargo".into()))
+            .current_dir(&tree)
+            .env("CARGO_TARGET_DIR", tools.join("target"))
+            .args(["run", "--quiet", "-p", "firmware-core"])
+            .args(["--example", "screens", "--features", "logger", "--locked"])
+            .args(["--", "snapshots"])
+            .arg(std::path::absolute(storage)?)
+            .arg(std::path::absolute(directory)?)
+            .args(["--commit", commit]),
+    )
+}
+
+fn run(command: &mut Command) -> Result<()> {
+    let status = command
+        .status()
+        .with_context(|| format!("running {command:?}"))?;
+    anyhow::ensure!(status.success(), "{command:?}: {status}");
+    Ok(())
+}
+
 /// Redraw every snapshot in a charging log's `STORAGE.BIN`, numbered in the
-/// order they were saved.
-fn snapshots(storage: &Path, directory: &Path) -> Result<()> {
+/// order they were saved, each with the page code of the commit that saved
+/// it. With `only`, draw just that commit's snapshots, here.
+fn snapshots(storage: &Path, directory: &Path, only: Option<&str>) -> Result<()> {
     use firmware_core::charging_log as log;
     use firmware_core::snapshot::Saved;
     let bytes = std::fs::read(storage).with_context(|| format!("reading {}", storage.display()))?;
@@ -1997,8 +2056,29 @@ fn snapshots(storage: &Path, directory: &Path) -> Result<()> {
             _ => raws.push(raw.to_vec()),
         }
     }
+    // Other commits' snapshots go to their own tool; if that fails, this
+    // one draws them as well as it can.
+    let mut others: Vec<&str> = raws
+        .iter()
+        .filter_map(|raw| clean_commit(raw))
+        .filter(|commit| only.is_none() && *commit != COMMIT)
+        .collect();
+    others.sort_unstable();
+    others.dedup();
+    others.retain(|commit| match redraw_with(commit, storage, directory) {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("commit {commit}: {error:#}; redrawing with this tool");
+            false
+        }
+    });
     for (number, raw) in raws.iter().enumerate() {
         let name = format!("snapshot_{:03}", number + 1);
+        let commit = clean_commit(raw);
+        let elsewhere = commit.is_some_and(|commit| others.contains(&commit));
+        if elsewhere || only.is_some_and(|only| commit != Some(only)) {
+            continue;
+        }
         let Some(saved) = Saved::parse(raw) else {
             eprintln!("{name}: unknown format, skipped");
             continue;
@@ -2017,7 +2097,9 @@ fn snapshots(storage: &Path, directory: &Path) -> Result<()> {
         let path = directory.join(format!("{name}.txt"));
         std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
     }
-    println!("{} snapshots", raws.len());
+    if only.is_none() {
+        println!("{} snapshots", raws.len());
+    }
     Ok(())
 }
 
@@ -2030,7 +2112,9 @@ fn main() -> Result<()> {
         let (Some(storage), Some(directory)) = (args.next(), args.next()) else {
             anyhow::bail!("usage: screens snapshots <STORAGE.BIN> <directory>");
         };
-        return snapshots(Path::new(&storage), Path::new(&directory));
+        // `--commit <hash>`: only that commit's snapshots, drawn here.
+        let only = args.next().filter(|arg| arg == "--commit").and(args.next());
+        return snapshots(Path::new(&storage), Path::new(&directory), only.as_deref());
     }
     let directory = PathBuf::from(first);
     let pages: &[(&str, Draw)] = &[

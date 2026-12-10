@@ -6,6 +6,15 @@ use crate::{I2C3, render::Canvas, render::Frame, ui};
 use firmware_core::buttons::{Page, View};
 use firmware_core::snapshot::{self, Snapshot};
 
+/// The firmware version and the commit it was built from (`+` when built
+/// with uncommitted changes), so the PC tool can redraw with that commit's
+/// page code. `--exclude=*` keeps tags out, so `git describe` gives the hash.
+const BUILD: &str = git_version::git_version!(
+    args = ["--always", "--abbrev=12", "--exclude=*", "--dirty=+"],
+    prefix = concat!(env!("CARGO_PKG_VERSION"), " "),
+    fallback = env!("CARGO_PKG_VERSION")
+);
+
 /// How long a snapshot result shows, in whole seconds of uptime. Chosen.
 const TOAST_S: u32 = 2;
 
@@ -51,8 +60,7 @@ impl Snapshots {
         let flags = (u8::from(passthrough) * snapshot::PASSTHROUGH)
             | (u8::from(scrolling) * snapshot::SCROLLING)
             | ((page.level() as u8) << snapshot::LEVEL_SHIFT);
-        self.buffer
-            .start(detail, flags, top, uptime_s, env!("CARGO_PKG_VERSION"));
+        self.buffer.start(detail, flags, top, uptime_s, BUILD);
         Some(&mut self.buffer)
     }
 

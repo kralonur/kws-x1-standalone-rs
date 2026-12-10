@@ -5,7 +5,9 @@
 //! Format, all integers little endian: [`FORMAT`], the detail page index or
 //! [`NOT_DETAIL`], [`flags`](PASSTHROUGH), the top row (u16), uptime in
 //! seconds (u32), the firmware version length and bytes, then entries in the
-//! order drawn and a zero byte. An entry is a tag ([`ROW`], [`TITLE`] or
+//! order drawn and a zero byte. The bytes up to the version stay the same in
+//! every format: the version names the commit whose page code can redraw
+//! the snapshot. An entry is a tag ([`ROW`], [`TITLE`] or
 //! [`TEXT`]), the text length, any [`TEXT`] fields, then the text.
 //! - [`ROW`], [`TITLE`]: one non-blank detail list row, without trailing
 //!   spaces; a title row starts a section.
@@ -35,6 +37,8 @@ pub const TITLE: u8 = 2;
 pub const TEXT: u8 = 3;
 pub const VALUES: u8 = 4;
 const FLAGS_AT: usize = 2;
+/// Offset of the version's length byte, the same in every format.
+pub const VERSION_AT: usize = 9;
 /// Bytes of a [`TEXT`] entry's fields after the tag and length.
 const TEXT_FIELDS: usize = 9;
 /// Longest text kept per entry; screen strings are at most 40 characters.
