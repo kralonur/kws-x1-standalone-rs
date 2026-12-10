@@ -385,11 +385,25 @@ pub fn clear_mask(sectors: [&[u8]; SECTORS]) -> [bool; SECTORS] {
 }
 
 pub const BLOCK_BYTES: usize = 512;
-pub const BLOCKS: u32 = 512;
+/// USB volume size in 512-byte blocks (6 MiB), sized for the worst-case CSV
+/// expansion below, plus file allocation and filesystem overhead.
+pub const BLOCKS: u32 = 12_288;
+// Four blocks per cluster keep the 6 MiB volume below the FAT12 cluster limit.
+const CLUSTER_BLOCKS: usize = 4;
+const CLUSTER_BYTES: usize = CLUSTER_BLOCKS * BLOCK_BYTES;
+const FAT_START: usize = 1;
+// FAT12 uses 3 bytes per pair of entries. The reserved and metadata blocks
+// take more than two clusters, so this upper bound includes the reserved entries.
+const FAT_BLOCKS: usize = (BLOCKS as usize / CLUSTER_BLOCKS * 3)
+    .div_ceil(2)
+    .div_ceil(BLOCK_BYTES);
+const ROOT_START: usize = FAT_START + FAT_BLOCKS;
 const ROOT_BLOCKS: usize = 5; // 80 entries: volume + 64 streams + status and raw storage
-const FIRST_DATA: usize = 3 + ROOT_BLOCKS;
+const FIRST_DATA: usize = ROOT_START + ROOT_BLOCKS;
+const DATA_CLUSTERS: usize = (BLOCKS as usize - FIRST_DATA) / CLUSTER_BLOCKS;
 const FILES: usize = MAX_SESSIONS as usize * 2;
-const RAW_BLOCKS: usize = SECTORS * SECTOR / BLOCK_BYTES;
+const RAW_BYTES: usize = SECTORS * SECTOR;
+const RAW_CLUSTERS: usize = RAW_BYTES.div_ceil(CLUSTER_BYTES);
 const EVENT_CSV_HEADER: &[u8] = b"session,elapsed_ms,event_tag,raw_u32\r\n";
 const EXTREMA_CSV_HEADER: &[u8] =
     b"session,elapsed_ms,avg_voltage_mV,avg_current_mA,min_voltage_mV,peak_current_mA\r\n";
@@ -398,6 +412,15 @@ const ROW: usize = 46;
 // XSL2: ten-digit session and time, two 5-digit voltages, two signed
 // 5-digit currents, five separators and CRLF. Only the USB view is wider.
 const MAX_ROW: usize = 49;
+// A heatshrink backreference outputs at most 16 bytes for 13 bits with
+// WINDOW_BITS and LOOKAHEAD_BITS above; literals expand less. Thus a byte
+// of flash yields less than ten raw bytes. Every PD row takes at least
+// four raw bytes on average within its packet; XSL2 rows take 16 directly.
+// Allow a header and a partial cluster per CSV, then status and the raw log.
+const CSV_BYTES_MAX: usize = RAW_BYTES * 10 / 4 * MAX_ROW + FILES * (BLOCK_BYTES + CLUSTER_BYTES);
+const _: () = assert!(DATA_CLUSTERS < 4085); // FAT12 cluster-count limit.
+const _: () = assert!((DATA_CLUSTERS + 2) * 3 <= FAT_BLOCKS * BLOCK_BYTES * 2);
+const _: () = assert!(CSV_BYTES_MAX.div_ceil(CLUSTER_BYTES) + 1 + RAW_CLUSTERS <= DATA_CLUSTERS);
 
 // Reflected CRC-32 polynomial; XSL2/XSP1 use the low 31 bits of the running CRC.
 const CRC_POLYNOMIAL: u32 = 0xedb8_8320;
@@ -623,7 +646,7 @@ impl<'a> Disk<'a> {
     }
     fn cluster(&self, i: usize) -> usize {
         2 + (0..i)
-            .map(|j| self.len(j).div_ceil(BLOCK_BYTES))
+            .map(|j| self.len(j).div_ceil(CLUSTER_BYTES))
             .sum::<usize>()
     }
     fn status_cluster(&self) -> usize {
@@ -701,13 +724,13 @@ impl<'a> Disk<'a> {
                 block[..3].copy_from_slice(&[0xeb, 0x3c, 0x90]);
                 block[3..11].copy_from_slice(b"MSDOS5.0");
                 put16(block, 11, BLOCK_BYTES as u16);
-                block[13] = 1;
-                put16(block, 14, 1);
+                block[13] = CLUSTER_BLOCKS as u8;
+                put16(block, 14, FAT_START as u16);
                 block[16] = 1;
                 put16(block, 17, (ROOT_BLOCKS * 16) as u16);
                 put16(block, 19, BLOCKS as u16);
                 block[21] = 0xf8;
-                put16(block, 22, 2);
+                put16(block, 22, FAT_BLOCKS as u16);
                 put16(block, 24, 1);
                 put16(block, 26, 1);
                 block[38] = 0x29;
@@ -716,27 +739,32 @@ impl<'a> Disk<'a> {
                 block[54..62].copy_from_slice(b"FAT12   ");
                 block[510..].copy_from_slice(&[0x55, 0xaa]);
             }
-            1..=2 => {
-                let start = (lba as usize - 1) * BLOCK_BYTES;
-                for cluster in 0..self.raw_cluster() + RAW_BLOCKS {
+            _ if (FAT_START..ROOT_START).contains(&(lba as usize)) => {
+                let start = (lba as usize - FAT_START) * BLOCK_BYTES;
+                let first = start * 2 / 3;
+                let end = ((start + BLOCK_BYTES) * 2).div_ceil(3);
+                let status = self.status_cluster();
+                let last = status + RAW_CLUSTERS;
+                // Each file has a contiguous chain. Walk its end markers once,
+                // and visit only entries that overlap this FAT block.
+                let mut ends = (0..self.nfiles)
+                    .scan(1, |last, i| {
+                        *last += self.len(i).div_ceil(CLUSTER_BYTES);
+                        Some(*last)
+                    })
+                    .peekable();
+                for cluster in first..end.min(last + 1) {
+                    while ends.next_if(|&end| end < cluster).is_some() {}
                     let value = if cluster == 0 {
                         0xff8
-                    } else if cluster == 1 || cluster == self.status_cluster() {
+                    } else if cluster == 1
+                        || cluster == status
+                        || cluster == last
+                        || ends.peek() == Some(&cluster)
+                    {
                         0xfff
-                    } else if cluster >= self.raw_cluster() {
-                        if cluster + 1 == self.raw_cluster() + RAW_BLOCKS {
-                            0xfff
-                        } else {
-                            (cluster + 1) as u16
-                        }
                     } else {
-                        if (0..self.nfiles).any(|i| {
-                            cluster + 1 == self.cluster(i) + self.len(i).div_ceil(BLOCK_BYTES)
-                        }) {
-                            0xfff
-                        } else {
-                            (cluster + 1) as u16
-                        }
+                        (cluster + 1) as u16
                     };
                     let at = cluster + cluster / 2;
                     for (j, b) in (value << (4 * (cluster % 2)))
@@ -750,9 +778,9 @@ impl<'a> Disk<'a> {
                     }
                 }
             }
-            _ if (3..FIRST_DATA as u32).contains(&lba) => {
+            _ if (ROOT_START..FIRST_DATA).contains(&(lba as usize)) => {
                 for slot in 0..16 {
-                    let entry = (lba as usize - 3) * 16 + slot;
+                    let entry = (lba as usize - ROOT_START) * 16 + slot;
                     let at = slot * 32;
                     if entry == 0 {
                         block[..11].copy_from_slice(b"CHARGE LOG ");
@@ -765,7 +793,7 @@ impl<'a> Disk<'a> {
                     } else if i == self.nfiles {
                         (*b"STATUS  TXT", self.status_cluster(), BLOCK_BYTES)
                     } else if i == self.nfiles + 1 {
-                        (*b"STORAGE BIN", self.raw_cluster(), SECTORS * SECTOR)
+                        (*b"STORAGE BIN", self.raw_cluster(), RAW_BYTES)
                     } else {
                         continue;
                     };
@@ -777,21 +805,25 @@ impl<'a> Disk<'a> {
                 }
             }
             _ if lba >= FIRST_DATA as u32 && lba < BLOCKS => {
-                let cluster = lba as usize - FIRST_DATA + 2;
-                if cluster == self.status_cluster() {
+                let data = lba as usize - FIRST_DATA;
+                let cluster = 2 + data / CLUSTER_BLOCKS;
+                let within = (data % CLUSTER_BLOCKS) * BLOCK_BYTES;
+                let status = self.status_cluster();
+                let raw = status + 1;
+                if cluster == status && within == 0 {
                     block.copy_from_slice(&self.status());
-                } else if (self.raw_cluster()..self.raw_cluster() + RAW_BLOCKS).contains(&cluster) {
-                    let offset = (cluster - self.raw_cluster()) * BLOCK_BYTES;
+                } else if (raw..raw + RAW_CLUSTERS).contains(&cluster) {
+                    let offset = (cluster - raw) * CLUSTER_BYTES + within;
                     if let Some(bytes) = self.sectors[offset / SECTOR]
                         .get(offset % SECTOR..offset % SECTOR + BLOCK_BYTES)
                     {
                         block.copy_from_slice(bytes);
                     }
                 } else if let Some(i) = (0..self.nfiles).find(|&i| {
-                    (self.cluster(i)..self.cluster(i) + self.len(i).div_ceil(BLOCK_BYTES))
+                    (self.cluster(i)..self.cluster(i) + self.len(i).div_ceil(CLUSTER_BYTES))
                         .contains(&cluster)
                 }) {
-                    let start = (cluster - self.cluster(i)) * BLOCK_BYTES;
+                    let start = (cluster - self.cluster(i)) * CLUSTER_BYTES + within;
                     let end = (start + BLOCK_BYTES).min(self.len(i));
                     let mut at = start;
                     let row_len = self.files[i].row_len();

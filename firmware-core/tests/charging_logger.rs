@@ -95,29 +95,50 @@ fn export(disk: &storage::Disk<'_>, name: &[u8; 11]) -> Vec<u8> {
     let mut block = [0; storage::BLOCK_BYTES];
     disk.read(0, &mut block);
     assert_eq!(&block[54..62], b"FAT12   ");
-    let root = u16::from_le_bytes([block[14], block[15]]) as u32
-        + u32::from(block[16]) * u16::from_le_bytes([block[22], block[23]]) as u32;
+    let cluster_blocks = u32::from(block[13]);
+    let fat = u32::from(u16::from_le_bytes([block[14], block[15]]));
+    let root = fat + u32::from(block[16]) * u32::from(u16::from_le_bytes([block[22], block[23]]));
     let root_blocks = (u16::from_le_bytes([block[17], block[18]]) as usize * 32)
         .div_ceil(storage::BLOCK_BYTES) as u32;
     let data = root + root_blocks;
-    for lba in root..data {
-        disk.read(lba, &mut block);
-        for entry in block.as_chunks::<32>().0 {
-            if &entry[..11] == name {
-                let first = data + u32::from(u16::from_le_bytes([entry[26], entry[27]])) - 2;
-                let size = u32::from_le_bytes(entry[28..32].try_into().unwrap()) as usize;
-                let mut bytes = Vec::new();
-                // The logger allocates contiguous clusters.
-                for lba in first..first + size.div_ceil(storage::BLOCK_BYTES) as u32 {
-                    disk.read(lba, &mut block);
-                    bytes.extend_from_slice(&block);
-                }
-                bytes.truncate(size);
-                return bytes;
-            }
+    let (mut cluster, size) = (root..data)
+        .find_map(|lba| {
+            disk.read(lba, &mut block);
+            let entry = block
+                .as_chunks::<32>()
+                .0
+                .iter()
+                .find(|e| &e[..11] == name)?;
+            Some((
+                u32::from(u16::from_le_bytes([entry[26], entry[27]])),
+                u32::from_le_bytes(entry[28..32].try_into().unwrap()) as usize,
+            ))
+        })
+        .unwrap_or_else(|| panic!("file not found: {name:?}"));
+    let mut remaining = size.div_ceil(storage::BLOCK_BYTES) as u32;
+    let mut bytes = Vec::with_capacity(size);
+    while remaining != 0 {
+        assert!((2..0xff8).contains(&cluster));
+        let first = data + (cluster - 2) * cluster_blocks;
+        assert!(first + cluster_blocks <= storage::BLOCKS);
+        let count = remaining.min(cluster_blocks);
+        for lba in first..first + count {
+            disk.read(lba, &mut block);
+            bytes.extend_from_slice(&block);
         }
+        remaining -= count;
+        let offset = cluster as usize * 3 / 2;
+        let [lo, hi] = [offset, offset + 1].map(|i| {
+            let lba = fat + (i / storage::BLOCK_BYTES) as u32;
+            assert!(lba < root);
+            disk.read(lba, &mut block);
+            block[i % storage::BLOCK_BYTES]
+        });
+        cluster = (u32::from(u16::from_le_bytes([lo, hi])) >> (cluster % 2 * 4)) & 0xfff;
     }
-    panic!("file not found: {name:?}");
+    assert_eq!(cluster, 0xfff);
+    bytes.truncate(size);
+    bytes
 }
 
 // Protect the journal tags, signed CSV fields, and session splitting on tail reuse.
@@ -216,6 +237,63 @@ fn journal_round_trips_to_read_only_disk() {
         storage::clear_mask([&vi, &pd, &old, &blank, &blank]),
         [true, true, true, false, false]
     );
+}
+
+// Regression: the compressed journal can expand past the old 256 KiB
+// volume. All file chains, including raw storage at the end, must still fit.
+#[test]
+fn full_compressed_pd_journal_fits_on_the_export_disk() {
+    let mut sectors = [[0xff; storage::SECTOR]; storage::SECTORS];
+    put(&mut sectors[0], storage::header(1, 0, false));
+    put(
+        &mut sectors[0][storage::HEADER..],
+        storage::extrema_record(1000, 5000, 0, 5000, 0),
+    );
+    let mut packet = 1;
+    for (segment, sector) in sectors.iter_mut().enumerate().skip(1) {
+        put(sector, storage::header(1, segment as u32, true));
+        let mut at = storage::HEADER;
+        loop {
+            let mut pd = storage::PdBlock::new(1);
+            let mut next = packet;
+            loop {
+                // Repeated source capabilities with five PDOs and rolling PD message IDs.
+                let words = [
+                    0x751a1 | ((next % 8) << 9),
+                    0x00019096,
+                    0x0002d096,
+                    0x0003c096,
+                    0x0004b096,
+                    0x00064096,
+                ];
+                if !pd.push(next * 1000, next << 8, &words) {
+                    break;
+                }
+                next += 1;
+            }
+            let mut words = [0; storage::PD_BLOCK_WORDS];
+            let len = pd.seal(&mut words).unwrap();
+            let end = at + 4 * len;
+            if end > storage::SECTOR {
+                break;
+            }
+            for (dst, word) in sector[at..end].as_chunks_mut::<4>().0.iter_mut().zip(words) {
+                *dst = word.to_le_bytes();
+            }
+            at = end;
+            packet = next;
+        }
+    }
+    let disk = storage::Disk::new(sectors.each_ref().map(|sector| &sector[..]));
+    let pd = export(&disk, b"PD000101CSV");
+    assert!(pd.len() > 256 * 1024);
+    assert_eq!(
+        pd.split(|&byte| byte == b'\n').count() - 2,
+        (packet - 1) as usize * 6
+    );
+    assert!(export(&disk, b"VI000102CSV").ends_with(b"05000,+00000,05000,+00000\r\n"));
+    assert!(export(&disk, b"STATUS  TXT").starts_with(b"LOG STORAGE\r\n"));
+    assert_eq!(export(&disk, b"STORAGE BIN"), sectors.as_flattened());
 }
 
 // Clear must not erase old formats, foreign payloads, or partly written headers.
@@ -328,6 +406,9 @@ fn snapshot_round_trips_through_storage_without_a_session() {
     let blank = [0xff; storage::SECTOR];
     let disk = storage::Disk::new([&sector, &blank, &blank, &blank, &blank]);
     let mut block = [0; storage::BLOCK_BYTES];
-    disk.read(3, &mut block);
+    disk.read(0, &mut block);
+    let root = u32::from(u16::from_le_bytes([block[14], block[15]]))
+        + u32::from(block[16]) * u32::from(u16::from_le_bytes([block[22], block[23]]));
+    disk.read(root, &mut block);
     assert_eq!(&block[32..43], b"STATUS  TXT");
 }
