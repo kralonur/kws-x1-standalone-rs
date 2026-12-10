@@ -30,8 +30,16 @@ cargo test --locked -p fusb302-pd --lib
 cargo test --locked -p firmware-core --lib
 cargo test --locked -p firmware-core --test settings_store --test temperature
 cargo test --locked -p firmware-core --features logger --test charging_logger --test logger_controls --test settings_store
-cargo test --locked -p firmware-core --features logger --example screens system_info_preserves_serial_format
+cargo test --locked -p log-viewer --features logger --lib --example screens
 cargo test --locked -p firmware-pack --test cli
+```
+
+For the local browser log & snapshot viewer (`web/`), install the `wasm32-unknown-unknown` target, `wasm-bindgen-cli`, and `pnpm`:
+
+```sh
+cd web
+pnpm install --frozen-lockfile
+pnpm run format:check && pnpm run lint && pnpm run check && pnpm run build
 ```
 
 Run these test commands on the host, without an embedded `--target`.
@@ -370,6 +378,11 @@ register map, bit fields and FIFO tokens come directly from the
 - `flasher/`: host-only Rust USB flashing.
 - `fusb302-pd/`: checked controller configuration, FIFO transport, gated sink
   sessions and receive-only passthrough.
+- `log-viewer/`: shared host/WASM library for parsing `STORAGE.BIN`, decoding
+  USB PD logs, and redrawing page snapshots (`examples/screens.rs` CLI).
+- `web-wasm/`: thin `wasm-bindgen` wrapper over `log-viewer` for the browser.
+- `web/`: static Svelte 5 + Tailwind CSS v4 + TypeScript viewer for
+  `STORAGE.BIN` and exported CSV logs (runs 100% locally in the browser).
 
 The firmware starts at the existing bootloader's application entry. The PD
 stack runs from upper flash, starting at `0x44000` and ending before

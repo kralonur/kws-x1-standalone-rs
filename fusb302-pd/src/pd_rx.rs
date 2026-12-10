@@ -5,10 +5,10 @@
 
 pub use pd_protocol::pd_rx::*;
 
-/// SOP* address from an RX FIFO token byte. The low five token bits are
-/// undefined (DS Table 42), not flags.
-fn address(token: u8) -> Result<Sop, Error> {
-    match token >> 5 {
+/// Decode the 3-bit SOP* address code (`token >> 5`) from an FUSB302 RX FIFO
+/// token byte (DS Table 42).
+pub fn sop_from_code(code: u8) -> Result<Sop, Error> {
+    match code {
         7 => Ok(Sop::Partner),
         6 => Ok(Sop::Cable),
         5 => Ok(Sop::CableDoublePrime),
@@ -16,6 +16,12 @@ fn address(token: u8) -> Result<Sop, Error> {
         3 => Ok(Sop::DebugDoublePrime),
         _ => Err(Error::InvalidToken),
     }
+}
+
+/// SOP* address from an RX FIFO token byte. The low five token bits are
+/// undefined (DS Table 42), not flags.
+fn address(token: u8) -> Result<Sop, Error> {
+    sop_from_code(token >> 5)
 }
 
 /// Parse one frame from a captured FIFO byte prefix; returns bytes consumed.

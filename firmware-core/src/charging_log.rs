@@ -47,9 +47,15 @@ const _: () = assert!(PD_PACKED <= FIELD_MASK as usize && MAX_SESSIONS <= SESSIO
 const LONG_ENTRY: u8 = 0x80;
 const SHORT_HEAD: usize = 5;
 const LONG_HEAD: usize = 9;
-// Packet word 0 holds the 16-bit PD header with the 3-bit SOP code above it.
-const SOP_SHIFT: u32 = 16;
-const SOP_MASK: u32 = 7;
+// Packet word 0 holds the 16-bit PD header with the 3-bit SOP token code above it.
+pub const PD_SOP_SHIFT: u32 = 16;
+pub const PD_SOP_MASK: u32 = 7;
+/// PD CSV `event_tag` packs the 24-bit packet sequence ID above an 8-bit kind.
+pub const PD_PACKET_ID_SHIFT: u32 = 8;
+/// PD CSV `event_tag` recording dropped receive events (raw_u32 = count).
+pub const PD_DROP_TAG: u32 = 8;
+/// PD CSV fragment kind (`event_tag & 0xff`) marking passive RX stop.
+pub const PD_STOP_KIND: u32 = 9;
 const ID_STEP: u8 = 1 << 3;
 // Bits 12..14 of a PD header: the number of data objects.
 fn data_objects(word0: u32) -> usize {
@@ -96,16 +102,16 @@ impl PdBlock {
             return false;
         };
         let mut entry = [0; LONG_HEAD + 4 * PACKET_WORDS];
-        let id = tag >> 8;
+        let id = tag >> PD_PACKET_ID_SHIFT;
         let id_step = id.wrapping_sub(self.id).wrapping_sub(1);
         let (head, rest) = match u16::try_from(at.wrapping_sub(self.at)) {
             Ok(dt)
                 if tag & 0xff == 0
                     && id_step <= 1
-                    && word0 >> SOP_SHIFT <= SOP_MASK
+                    && word0 >> PD_SOP_SHIFT <= PD_SOP_MASK
                     && words.len() == 1 + data_objects(word0) =>
             {
-                entry[0] = (word0 >> SOP_SHIFT) as u8 | (id_step as u8 * ID_STEP);
+                entry[0] = (word0 >> PD_SOP_SHIFT) as u8 | (id_step as u8 * ID_STEP);
                 entry[1..3].copy_from_slice(&dt.to_le_bytes());
                 entry[3..5].copy_from_slice(&(word0 as u16).to_le_bytes());
                 (SHORT_HEAD, &words[1..])
@@ -250,9 +256,9 @@ fn pd_row(b: &Block<'_>, mut index: usize) -> Option<[u32; 3]> {
             at = at.wrapping_add(u32::from(u16::from_le_bytes([field[0], field[1]])));
             id = id.wrapping_add(1 + u32::from(flag & ID_STEP != 0));
             let word0 = u32::from(u16::from_le_bytes([field[2], field[3]]))
-                | (u32::from(flag) & SOP_MASK) << SOP_SHIFT;
+                | (u32::from(flag) & PD_SOP_MASK) << PD_SOP_SHIFT;
             (
-                id << 8,
+                id << PD_PACKET_ID_SHIFT,
                 word0,
                 1 + data_objects(word0),
                 pos + SHORT_HEAD - 4,
@@ -260,7 +266,7 @@ fn pd_row(b: &Block<'_>, mut index: usize) -> Option<[u32; 3]> {
         } else {
             at = le(pos + 1)?;
             let tag = le(pos + 5)?;
-            id = tag >> 8;
+            id = tag >> PD_PACKET_ID_SHIFT;
             (
                 tag,
                 le(pos + LONG_HEAD)?,

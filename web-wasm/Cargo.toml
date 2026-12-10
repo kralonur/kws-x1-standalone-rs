@@ -1,0 +1,16 @@
+[package]
+name = "web-wasm"
+version = "0.1.0"
+edition = "2024"
+description = "Thin WebAssembly bindings over log-viewer for the browser Charging Log & Snapshot Viewer."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+log-viewer = { workspace = true, features = ["logger"] }
+serde.workspace = true
+serde-wasm-bindgen.workspace = true
+wasm-bindgen.workspace = true
