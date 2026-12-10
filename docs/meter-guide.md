@@ -247,9 +247,13 @@ showed it, drawn from the saved values by the same page code. For an Info page,
 `snapshot_NNN_full.webp` is also the whole list as one tall picture, and the
 text has all its rows. For Graph and Ripple, the picture has the screen's text in
 place, without frames, graph lines or bars. Apart from Info pages, the text
-file lays the page's strings out by line. Use the tool from the same release as the firmware so fonts and
-layout match exactly. Snapshots saved by the first snapshot firmware are
-skipped.
+file lays the page's strings out by line. Each snapshot records the commit
+its firmware was built from. For a snapshot from another commit, the tool
+checks that commit out under `target/snapshot-tools/`, builds its own copy
+there once, and redraws the snapshot with that commit's page code, so later
+changes to pages never misread it. Snapshots without a commit (older
+firmware, or a build with uncommitted changes) are redrawn by the tool you
+run. Snapshots saved by the first snapshot firmware are skipped.
 
 ## Screens
 
