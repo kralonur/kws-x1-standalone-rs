@@ -3,7 +3,8 @@
 [Project home](../README.md) · [Flashing](flashing.md#flashing) · [Charging protocol details](protocols.md)
 
 - [Using the meter](#using-the-meter): controls, modes, pages and saved settings
-- [Charging Logs](#charging-logs): recording, export and clearing
+- [Charging Logs](#charging-logs): recording, [USB export](#export-to-a-computer), and clearing
+- [Page snapshots](#page-snapshots) and the [Web Viewer](web-viewer.md)
 - [Screens](#screens): screenshots and field reference
 - [Features](#features) and [limitations](#limitations)
 
@@ -166,27 +167,43 @@ validation before treating an energy-memory build as qualified.
 
 ## Charging Logs
 
-Published firmware starting with v0.13.0 includes Charging Logs. Recording is
-off on a fresh install. Source builds need the
+Published firmware starting with v0.13.0 includes Charging Logs. Firmware
+v0.14.0 added compressed PD logs and page snapshots. Recording is off on a
+fresh install. Source builds need the
 [`logger` feature](development.md#build-with-charging-logs).
 
 From Overview, press **Back**, then open **Settings → Charging Logs** to start
-or stop recording. Holding **Left + Right** for 0.5 s is a shortcut. Overview shows `REC` while recording, and
-**Info → System → Charging Logs** shows saved sessions and storage status.
-See the [Charging Logs screens](#charging-log-screens). Recording stays enabled
-until you press Stop. After a mode restart or power
-loss, a normal boot starts a new session with boot-relative timestamps. In
-OFF/PASS, the logger can buffer passive PD packets while the display starts.
-A planned mode restart saves pending readings first; a sudden power cut keeps
-only readings that reached flash. PD packets are compressed in small blocks,
-so a power cut can also lose the last unsaved block, up to about a minute of
-steady PD traffic. If the menu shows `SETTINGS NOT SAVED`
-after Start or Stop, the switch may revert on reboot. Export mode is read-only
-and does not start a session.
+or stop recording. Holding **Left + Right** for 0.5 s is a shortcut. Overview
+shows `REC` while recording, and **Info → System → Charging Logs** shows saved
+sessions and storage status. See the [Charging Logs screens](#charging-log-screens).
 
-To export, disconnect the output, set the slider to **OFF/PASS**, then hold
-**Left + Right** (not Back) while connecting to a PC USB port at 5 V. The
-logger mounts as a read-only FAT12 drive:
+Recording stays enabled until you press Stop. After a mode restart or power
+loss, a normal boot starts a new session. The CSV times are relative to the
+start of each session, not the wall clock. In OFF/PASS, the logger can buffer
+passive PD packets while the display starts. A planned mode restart saves
+pending readings first; a sudden power cut keeps only data that reached flash.
+The last unwritten PD block can hold about a minute of steady traffic, or a
+longer stretch of sparse traffic. If the menu shows `SETTINGS NOT SAVED` after
+Start or Stop, the switch may revert on reboot. Export mode is read-only and
+does not start a session.
+
+### Export to a computer
+
+1. If recording, stop it and wait for the `REC` badge to disappear. This saves
+   pending measurements and PD data rather than losing them at power-off.
+2. Unplug the meter, disconnect anything from its output, and set the slider
+   to **OFF/PASS**. Hold **Left + Right**, then plug the meter into a 5 V USB
+   port on your computer with a data-capable cable. This is not **Back + OK**,
+   which starts the bootloader.
+3. The meter shows `USB LOG EXPORT` and mounts a read-only drive named
+   **CHARGE LOG**. Copy `STORAGE.BIN` to your computer. Before clearing logs or
+   updating firmware, keep a copy of all the files on the drive. Eject the drive
+   when you're done and unplug the meter to leave export mode.
+4. Open your copy of `STORAGE.BIN` in the [Web Viewer](web-viewer.md). One file
+   gives you all saved sessions and snapshots; you can also open an individual
+   CSV. No files are uploaded.
+
+### Exported files
 
 - `VIssss02.CSV`: `session,elapsed_ms,avg_voltage_mV,avg_current_mA,min_voltage_mV,peak_current_mA`.
   The first nonempty one-second window is kept. Later windows are kept when a
@@ -197,7 +214,13 @@ logger mounts as a read-only FAT12 drive:
 - `PDssss01.CSV`: `session,elapsed_ms,event_tag,raw_u32`. Only sessions with
   retained passive PD traffic/events get a PD file. Known routine SOP packets
   are omitted.
-- `STATUS.TXT` shows storage use; `STORAGE.BIN` is the raw journal area.
+- `STATUS.TXT` shows storage use. `No clean-stop marker` describes the log
+  format; it does not mean that recording stopped with an error.
+- `STORAGE.BIN` is a copy of the log journal (40 KiB in v0.14.0). It contains
+  the saved sessions and snapshots. `firmware.X1C` is a different file used
+  for flashing.
+
+### When storage fills up
 
 If the PD log runs out of room, Overview shows `REC V/I`: the PD file ends
 early but voltage/current recording continues. A new session can also
@@ -211,12 +234,15 @@ log sectors are erased; unknown data is kept and can still limit capacity.
 You can start a new recording without unplugging. Export before installing
 non-logger firmware, which can overwrite part of the log area.
 
-Firmware with compressed PD logs cannot export PD logs recorded by earlier
-firmware, and earlier firmware cannot export the new ones. It also uses the
-first of the earlier six log sectors for code, so updating overwrites any log
-data stored there. Export before updating. Afterwards, Info → System → Charging Logs shows
-`OLD LOG FORMAT - CLEAR` and `STATUS.TXT` lists those sectors as `PD OLD`
-until you clear the logs.
+### Upgrading from older firmware
+
+Firmware v0.14.0 cannot export PD logs recorded before the format change, and
+older firmware cannot export the compressed logs. v0.14.0 also uses the first
+of the previous six log sectors for code, so updating can overwrite log data.
+Copy the whole drive **before updating**. If legacy PD sectors remain,
+**Info → System → Charging Logs** shows `OLD LOG FORMAT - CLEAR` and
+`STATUS.TXT` lists them as `PD OLD`. Clear logs only after verifying your backup;
+this also erases saved snapshots.
 
 ### Page snapshots
 
@@ -226,19 +252,18 @@ Settings and Calibration it saves the values the page shows (readings, peaks,
 protocol, offer, charger findings, settings). On an Info page (PD Session,
 Charger, Cable or System) it saves every row of the list, including the rows
 scrolled out of view. Graph and Ripple save the text on screen: every string
-with its position, font and colour. The meter shows `SNAPSHOT SAVED`. It saves what the page knows at that
-moment: hold OK first for a full charger scan or a cable read if you want
-those results included. Snapshots work whether or not recording is on and are
-not counted as sessions. A snapshot only takes a new log sector when another
+with its position, font and colour. Wait for `SNAPSHOT SAVED` before
+unplugging. The snapshot saves what the page knows at that moment: for charger
+or cable results, hold OK first to run the scan and wait for it to finish.
+Snapshots work whether or not recording is on and are not counted as sessions.
+A snapshot only takes a new log sector when another
 sector stays free for recording; otherwise the meter shows `LOGGER FULL - EXPORT`.
 Clear Logs erases snapshots too.
 
-Snapshots are stored compressed in `STORAGE.BIN` and listed there as
-`SNAPSHT` sectors in `STATUS.TXT`. To view logs and redraw snapshots without
-installing anything, drop `STORAGE.BIN` into the hosted
-[Web Viewer](https://kralonur.github.io/kws-x1-standalone-rs/) (runs locally
-in your browser via WebAssembly; nothing is uploaded). To redraw snapshots from
-the command line in this repository instead, run:
+Snapshots are stored compressed in `STORAGE.BIN`. `STATUS.TXT` lists the
+sectors they occupy as `SNAPSHT`. Open `STORAGE.BIN` in the
+[Web Viewer](web-viewer.md) to browse and download snapshots, or run this
+command from the repository root:
 
 ```sh
 cargo run -p log-viewer --example screens --features logger --locked -- snapshots /path/to/STORAGE.BIN snapshots
@@ -253,13 +278,14 @@ place, without frames, graph lines or bars. Apart from Info pages, the text
 file lays the page's strings out by line. The tool creates the output directory
 if needed and skips damaged or unsupported snapshots.
 
-Each snapshot records the commit its firmware was built from. The tool uses
-only the checkout you run it from. If the recorded commit differs, it warns
-that the redraw may not match. For an exact redraw, verify the commit is one
-you trust, check it out yourself, and run the command there with
-`--commit <hash>` after the output directory to select only that commit's
-snapshots. Older snapshots without a commit and snapshots from builds with
-uncommitted changes use the current renderer as well.
+Each snapshot records its firmware version and, when available, its build
+commit. The command uses only the renderer from your current checkout; it
+warns if a recorded commit differs. To use a matching renderer, verify the
+recorded commit is one you trust, check it out yourself, and run the command
+there. Add `--commit <hash>` after the output directory to select only that
+commit's snapshots; the flag does not change checkouts. Snapshots without a
+clean commit can still be redrawn where supported, but a matching layout is
+not guaranteed.
 
 ## Screens
 
@@ -1134,7 +1160,8 @@ left out when the cable's layout does not have it):
 **`LAST SVID REPLY`**: the cable's list of supported SVIDs (`VDO:nn` words).
 **`SVID:xxxx MODES SORTED`**: the modes of each SVID, or `SVID SET
 REFRESHING`, `LIST NOT COMPLETE`, `READ IN PROGRESS`, `READ NEEDS SAFE
-FIXED5V`.
+FIXED5V`. The meter can show a cached reply when you return to an SVID page
+instead of querying the same modes again.
 **`MANUFACTURER INFO`** (`VID`/`PID`), **`ACTIVE CABLE STATUS`** and
 **`SOP2 CABLE STATUS`** (`T:` temperature or `N/A`/`LOW`, `SHUTDOWN:0/1`,
 `SYNC:`, `NO SOP2 ADVERTISED`, `LAYOUT/PRESENCE UNKNOWN`, `PD2 NO
@@ -1373,7 +1400,8 @@ outside the firmware. It is not yet known.
   Off, 5s, 10s, 30s or 60s).
 - A power, voltage or current graph over the last 1, 2, 5 or 10 minutes.
 - [Charging Logs](#charging-logs): flash-backed voltage/current and passive PD
-  recordings with read-only USB export.
+  recordings and page snapshots, with read-only USB export and a
+  [browser viewer](web-viewer.md).
 
 ## Limitations
 

@@ -159,7 +159,7 @@
   {/if}
 
   {#if !archive}
-    <main class="grid flex-1 place-items-center py-8">
+    <main class="grid flex-1 content-center justify-items-center gap-4 py-8">
       <button
         type="button"
         class={[
@@ -187,6 +187,12 @@
           <span>Everything stays on your device</span>
         </div>
       </button>
+      <a
+        href="https://github.com/kralonur/kws-x1-standalone-rs/blob/main/docs/web-viewer.md"
+        class="text-sm text-blue-700 underline dark:text-blue-400"
+      >
+        How to export files from the meter
+      </a>
     </main>
   {:else}
     {@const current = archive}

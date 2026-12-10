@@ -3,6 +3,7 @@
 [Project home](../README.md) · [Flashing](flashing.md#flashing) · [Safety contract](SAFETY.md)
 
 - [Build and validation](#build-and-validation)
+- [Develop the web viewer](#develop-the-web-viewer)
 - [Release automation](#release-automation)
 - [Hand-test checklist](#hand-test-checklist)
 - [Layout](#layout) and [related repositories](#related-repositories)
@@ -34,17 +35,7 @@ cargo test --locked -p log-viewer --features logger --lib --example screens
 cargo test --locked -p firmware-pack --test cli
 ```
 
-For the browser log & snapshot viewer (`web/`, deployed automatically to
-GitHub Pages at <https://kralonur.github.io/kws-x1-standalone-rs/>), install
-the `wasm32-unknown-unknown` target, `wasm-bindgen-cli`, and `pnpm`:
-
-```sh
-cd web
-pnpm install --frozen-lockfile
-pnpm run build && pnpm run format:check && pnpm run lint && pnpm run check
-```
-
-Run these test commands on the host, without an embedded `--target`.
+Run the host test commands without an embedded `--target`.
 The libraries set `test = false`, so their unit tests need the explicit
 `--lib`; integration and screenshot tests are selected separately above. See
 the [screen gallery](meter-guide.md#screens) for the regeneration command.
@@ -191,6 +182,37 @@ the exact confirmed firmware container to Windows. No Rust installation or
 separate HIDAPI DLL is required on the destination. The shared `firmware-image`
 crate keeps the host flasher independent of the embedded runtime dependencies.
 
+## Develop the web viewer
+
+Follow [Run locally](web-viewer.md#run-locally) for Node, pnpm, and the
+matching `wasm-bindgen` CLI. Run these commands from `web/` once dependencies
+are installed:
+
+```sh
+pnpm run build:wasm
+pnpm run dev
+```
+
+Open the URL Vite prints. Frontend edits reload automatically. Rerun
+`pnpm run build:wasm` after changing Rust parser or renderer code; `dev`
+starts Vite but does not compile the WASM. Before submitting changes, run:
+
+```sh
+pnpm run build
+pnpm run format:check
+pnpm run lint
+pnpm run check
+```
+
+The viewer uses the same log definitions and snapshot renderer as the native
+`log-viewer` tool. Sector and record tags identify the storage formats. The
+firmware version and build commit carried by each snapshot are provenance for
+redraws, not a substitute for a format tag; a `STORAGE.BIN` can contain
+snapshots made by different builds. When changing an on-disk format, update
+its reader in the same change, give incompatible records a distinguishable
+format, and document what users need to export before updating. The viewer
+never fetches or runs renderer code named by a snapshot.
+
 ## Release automation
 
 ### Firmware builds and release downloads
@@ -266,6 +288,16 @@ run `git tag "$tag"` and `git push origin "$tag"`.
 Only the final publishing job receives release-write permission. The actions
 are pinned to full commit hashes. Binaries are not certificate-signed or Apple
 notarized; packaging does not replace hardware validation.
+
+### Web viewer deployment
+
+[`.github/workflows/deploy-pages.yml`](../.github/workflows/deploy-pages.yml)
+builds the viewer on pushes to `main` or runs started manually. It uses the
+`wasm-bindgen` version in `Cargo.lock` and the pnpm version in `web/package.json`.
+After the build, format, lint and type checks pass, it publishes `web/dist` to
+[GitHub Pages](https://kralonur.github.io/kws-x1-standalone-rs/). In the repo's
+Pages settings, the source is **GitHub Actions**. No firmware tag is required;
+the hosted viewer follows `main`, not the latest firmware release tag.
 
 ## Hand-test checklist
 
@@ -345,9 +377,14 @@ Charging Logs (logger builds, with the output disconnected):
 - Boot normally and verify **Overview** appears. Start a short recording in
   **Settings → Charging Logs** and check `REC`. Reboot normally and check
   that `REC` returns. Stop recording and reboot again; `REC` should stay off.
+- With the output disconnected, save an Overview snapshot and an Info-page
+  snapshot with **OK + Right**. Wait for `SNAPSHOT SAVED` each time.
 - Boot in **OFF/PASS** while holding **Left + Right**. Verify that **CHARGE LOG**
-  mounts read-only and the voltage/current CSVs contain sample rows from
-  separate sessions. Eject it before unplugging.
+  mounts read-only. Copy `STORAGE.BIN` and the CSVs, then eject it before unplugging.
+- Open the copy in the [viewer](web-viewer.md). Check that the voltage/current
+  table has samples from separate sessions, the Info snapshot offers a full
+  list, and **Export all (.zip)** includes the same session CSVs as the drive.
+  To check decoded PD traffic, use a passthrough session recorded with a PD load.
 
 ## Safety
 

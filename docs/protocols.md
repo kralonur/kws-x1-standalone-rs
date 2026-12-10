@@ -193,6 +193,11 @@ info, without a PD restart.
 **The Quick Charge test can put up to 20 V on the output.** The SCP and FCP
 stages only read reported capabilities, and the AFC stage does not test 9 V.
 See the [Charger section](meter-guide.md#15-charger) for how to read the results.
+Once the scan finishes, hold **OK + Right** on the Charger page to save its
+results as a [snapshot](meter-guide.md#page-snapshots). The
+[Web Viewer](web-viewer.md) can show the full saved list. A snapshot is not a
+trace of the scan: PD traffic logs record only in passthrough, and the logs
+do not capture Quick Charge, SCP, FCP or AFC messages.
 
 USB PD chargers only offer more than 3 A (for example 20 V 5 A, or PPS 5 A)
 when they know the cable can carry it. A 5 A cable proves that with an

@@ -11,6 +11,11 @@ releases**, introduced in v0.13.0. One command handles both stages without a
 manual reconnect or a manufacturer flag. Keep USB connected until **Overview**
 appears.
 
+**Before updating from a logger build, [copy the CHARGE LOG drive](meter-guide.md#export-to-a-computer).**
+Firmware v0.14.0 changes the PD log format and can overwrite part of the old
+log area. The [Web Viewer](web-viewer.md) opens `STORAGE.BIN` and CSV exports;
+it does not install firmware. The flasher opens `firmware.X1C`, not `STORAGE.BIN`.
+
 ## Download and prerequisites
 
 Download the archive and its `.sha256` file from a **`flasher-v*` release** under
@@ -154,7 +159,7 @@ See [the safety contract](SAFETY.md) for the full limits.
 
 ## Going back to stock
 
-[Export your Charging Logs](meter-guide.md#charging-logs) before downgrading.
+[Export your logs and snapshots](meter-guide.md#export-to-a-computer) before downgrading.
 The bootloader is never touched, so Back + OK still works after this
 firmware has run. The flasher does not erase upper flash when installing a
 stock image. Flashing the stock V1.0.5V image was tested on a

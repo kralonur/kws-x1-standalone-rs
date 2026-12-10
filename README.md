@@ -4,7 +4,7 @@ Open Rust firmware for the **KOWSI KWS-X1** USB-C power meter. Replaces the
 meter’s application while keeping the factory USB bootloader intact. Not
 affiliated with or endorsed by KOWSI.
 
-[Flashing](docs/flashing.md) · [Meter guide](docs/meter-guide.md) · [Screen gallery (29)](docs/meter-guide.md#screens) · [Charging Logs](#charging-logs) · [Web Viewer](https://kralonur.github.io/kws-x1-standalone-rs/) · [Protocols](docs/protocols.md) · [Development](docs/development.md)
+[Open Web Viewer](https://kralonur.github.io/kws-x1-standalone-rs/) · [Flashing](docs/flashing.md) · [Meter guide](docs/meter-guide.md) · [Screen gallery (29)](docs/meter-guide.md#screens) · [Charging Logs](#charging-logs) · [Protocols](docs/protocols.md) · [Development](docs/development.md)
 
 | [Overview](docs/meter-guide.md#1-overview) | [PD Profiles](docs/meter-guide.md#6-pd-profiles) |
 | :---: | :---: |
@@ -31,7 +31,7 @@ including [Charging Logs](docs/meter-guide.md#charging-log-screens),
 - **Inspection:** charger capability scans (including e-marker/5 A cable test),
   battery status, cable e-marker decoding, and line voltages (D+/D−/CC1/CC2).
 - **[Charging Logs](#charging-logs):** flash-backed voltage/current and passive
-  PD recordings with read-only USB CSV export.
+  PD recordings, page snapshots, and a browser viewer for read-only USB exports.
 
 ## Download and flashing
 
@@ -41,7 +41,9 @@ download the flasher archive and `.sha256` checksum for your OS from a
 **`flasher-v*`** release. No Rust or Python installation is required.
 
 Use **flasher v0.3.1 or newer** for **two-stage firmware releases**, introduced
-in v0.13.0. No manufacturer flag is needed.
+in v0.13.0. No manufacturer flag is needed. If you're updating from an older
+build, [back up your logs and snapshots](docs/meter-guide.md#export-to-a-computer)
+first. The web viewer is not a flasher.
 
 1. Verify the checksums and run the flasher’s `--dry-run` with the exact
    lowercase firmware SHA-256 from `SHA256SUMS`.
@@ -60,23 +62,21 @@ you are reading the README bundled with the flasher archive, open the
 
 ## Charging Logs
 
-Recording is off on a fresh install. Start or stop it in **Settings → Charging
-Logs**, or hold **Left + Right** for 0.5 s from any normal screen. Once enabled,
-Overview shows `REC` and recording resumes in a new session after a reboot until
-you stop it.
+1. **Record:** Hold **Left + Right** for half a second to start (`REC` appears)
+   or stop recording. Hold **OK + Right** to save the current page as a snapshot,
+   even when recording is off (firmware v0.14.0 and newer).
+2. **Copy:** If recording, stop it and wait for `REC` to disappear. Unplug the
+   meter, disconnect the output, and set the slider to **OFF/PASS**. Hold
+   **Left + Right** while plugging it into your computer. Copy `STORAGE.BIN`
+   from the **CHARGE LOG** drive.
+3. **View:** Drop the copy into the **[Web Viewer](https://kralonur.github.io/kws-x1-standalone-rs/)**.
+   You can also open one exported `VI*.CSV` or `PD*.CSV` on its own. Files stay
+   in your browser and are never uploaded.
 
-To export, disconnect the output, set the slider to **OFF/PASS**, and hold
-**Left + Right** while plugging the meter into a PC USB port. The read-only
-**CHARGE LOG** drive contains voltage/current (`VI*.CSV`), passive PD
-(`PD*.CSV`), `STATUS.TXT`, and `STORAGE.BIN` (including compressed page
-snapshots).
-
-Open the hosted **[Web Viewer](https://kralonur.github.io/kws-x1-standalone-rs/)**
-to inspect `STORAGE.BIN` or exported CSVs directly in your browser without
-installing anything — it runs 100% locally via WebAssembly and never uploads
-your files. See the [meter guide](docs/meter-guide.md#charging-logs) and
-[Charging Log screens](docs/meter-guide.md#charging-log-screens) for formats,
-storage limits, and clearing.
+See the [viewer guide](docs/web-viewer.md) for ZIP export, troubleshooting, and
+[how to run it locally](docs/web-viewer.md#run-locally). See the
+[meter guide](docs/meter-guide.md#charging-logs) for storage limits, log format
+compatibility, and clearing.
 
 ## Documentation
 
@@ -84,6 +84,7 @@ storage limits, and clearing.
 | --- | --- |
 | [Meter guide](docs/meter-guide.md) | Controls, modes, settings, Charging Logs, and limitations |
 | [Screen gallery](docs/meter-guide.md#screens) | All 29 rendered screens with field-by-field descriptions |
+| [Web viewer](docs/web-viewer.md) | Open logs and snapshots, download a ZIP, or run the app locally |
 | [Flashing](docs/flashing.md) | Downloads, OS commands, USB permissions, recovery, and stock firmware |
 | [Charging protocols](docs/protocols.md) | Quick Charge, SCP, FCP, AFC, charger scans, and the 5 A cable test |
 | [Development](docs/development.md) | Source builds, packaging, CI releases, hand tests, and repository layout |

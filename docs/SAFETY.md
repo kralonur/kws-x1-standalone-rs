@@ -274,7 +274,8 @@ Clock startup parks on HRC before changing PLL factors and verifies the final
 state before publishing frequencies. The display retains its initialization,
 window offsets and wire byte order. SRAM2 holds only the 64.8 KiB framebuffer;
 startup initializes it before tasks run. The stack stays in SRAMH/SRAM1, leaving
-SRAM3 unused. The painted stack remains observable on the IRQ page.
+SRAM3 unused. Stack high-water use is shown under
+**Info → System → Timing and Memory**.
 
 The application starts at `0x10000`. Release code plus initialized data must
 fit below the footer descriptor at `0x433fc` (209916 bytes), enforced by the
@@ -390,7 +391,9 @@ read-only and does not start a writer. Clearing requires recording disabled,
 a passthrough boot and explicit confirmation; only recognized log sectors are
 erased, with the slider and measured 5 V rechecked before each erase. A build
 without the logger can overwrite part of this area with upper code, so export
-first. See [Charging Logs](meter-guide.md#charging-logs).
+first. Page snapshots share the journal and are erased when the logs are cleared.
+The [Web Viewer](web-viewer.md) reads exported files in the browser; it does not
+access the meter's USB interface, modify storage or flash firmware.
 
 Both programming and erase narrow and restore the EFM window, run from RAM with
 interrupts disabled and read back their result. The sector erase routine is
@@ -423,7 +426,7 @@ length, zero fill, descriptor, checksum, marker and zero trailer/alignment.
 The generated erase envelope is checked against the application ceiling.
 These checks do not establish bootloader acceptance or runtime safety.
 
-The Rust `flasher` is the sole host tool that accesses the device. It checks the
+The Rust `flasher` accesses the bootloader and USB installer. It checks the
 exact candidate hash, container framing/checksum and erase ceiling before
 discovering hardware, and keeps the validated payload in memory rather than
 rereading the image after approval. It has no hash deny list, accepts stock/custom
