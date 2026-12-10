@@ -2,6 +2,12 @@
 
 [Open the Web Viewer](https://kralonur.github.io/kws-x1-standalone-rs/) · [Project home](../README.md) · [Meter guide](meter-guide.md#charging-logs)
 
+Choose **Try example** on the opening screen to explore a simulated USB PD
+charging session without a meter. Under **Snapshots**, click **Inspect** on
+**Charger Info** or **Cable Info**, then choose **Full list** to see the
+recreated charger scan or the USB4 cable's E-marker details. The sample uses
+the current storage format and page code and does not bundle a meter export.
+
 ## Open a recording or snapshot
 
 Already have `STORAGE.BIN` or a CSV from the meter? Skip to step 4.

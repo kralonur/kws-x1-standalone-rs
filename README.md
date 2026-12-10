@@ -73,6 +73,7 @@ you are reading the README bundled with the flasher archive, open the
    You can also open one exported `VI*.CSV` or `PD*.CSV` on its own. Files stay
    in your browser and are never uploaded.
 
+No meter or export yet? Choose **Try example** in the viewer.
 See the [viewer guide](docs/web-viewer.md) for ZIP export, troubleshooting, and
 [how to run it locally](docs/web-viewer.md#run-locally). See the
 [meter guide](docs/meter-guide.md#charging-logs) for storage limits, log format

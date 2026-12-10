@@ -8,6 +8,12 @@
 //! `... -- snapshots <STORAGE.BIN> <directory>` redraws the page snapshots
 //! saved on a meter instead, as a WebP and a text file each. Add
 //! `--commit <hash>` to select only snapshots from that firmware commit.
+//!
+//! `... -- example-storage <file>` generates the viewer's synthetic demo.
+
+#[cfg(feature = "logger")]
+#[path = "screens/example_storage.rs"]
+mod example_storage;
 
 use std::fs::File;
 use std::io::BufWriter;
@@ -775,41 +781,49 @@ fn pd_sniff(canvas: &mut Canvas) -> Result<()> {
     Ok(())
 }
 
+/// A charger scan that read the SPR offer and optionally an EPR profile.
+fn charger_scan(pdos: &[u32], epr: Option<u32>) -> Observation {
+    let mut observation = session(pdos, Supply::Fixed, 5_000, 3_000);
+    observation.scan_pd = true;
+    if let (Some(spr), Some(epr)) = (observation.spr.as_mut(), epr) {
+        let mut objects = [0; EPR_OBJECTS];
+        objects[..pdos.len()].copy_from_slice(pdos);
+        objects[SPR_OBJECTS] = epr;
+        spr.epr_offer = EprOffer::Received(objects);
+    }
+    observation
+}
+
 /// Charger photo: the same charger after the full scan received its EPR
 /// offer.
 fn charger(canvas: &mut Canvas) -> Result<()> {
-    let mut observation = five_volt_session();
-    observation.scan_pd = true;
-    if let Some(spr) = observation.spr.as_mut() {
-        let mut objects = [0; EPR_OBJECTS];
-        objects[..CHARGER.len()].copy_from_slice(&CHARGER);
-        objects[SPR_OBJECTS] = EPR_28V;
-        spr.epr_offer = EprOffer::Received(objects);
-    }
+    let observation = charger_scan(&CHARGER, Some(EPR_28V));
     detail(
         canvas,
         Detail::Charger,
         false,
-        charger_sections(observation),
+        charger_sections(observation, Settings::default()),
         0,
     );
     Ok(())
 }
 
-/// The Charger page's sections, as the firmware lists them, with nothing
-/// from the Quick Charge, SCP, FCP and AFC tests yet.
-fn charger_sections(observation: Observation) -> Vec<[[u8; 24]; 8]> {
+/// The Charger page's sections in firmware order.
+fn charger_sections(observation: Observation, findings: Settings) -> Vec<[[u8; 24]; 8]> {
     let partner = pd::partner_sections(observation);
     let offer = partner.min(pd::CAPABILITY_SECTIONS);
+    let qc = findings.qc_findings;
     (0..offer)
         .map(|section| pd::partner_lines(observation, section))
         .chain(
-            (0..ui::qc_charger_sections(None))
-                .map(|section| ui::qc_charger_lines(None, QcMode::Pd, section)),
+            (0..ui::qc_charger_sections(qc))
+                .map(|section| ui::qc_charger_lines(qc, QcMode::Pd, section)),
         )
-        .chain(core::iter::once(ui::scp_charger_lines(None, None, None)))
-        .chain(core::iter::once(ui::fcp_charger_lines(None, None, None)))
-        .chain(core::iter::once(ui::afc_charger_lines(None, None)))
+        .chain([
+            ui::scp_charger_lines(findings.scp_findings, findings.scp_ratings, None),
+            ui::fcp_charger_lines(findings.fcp_findings, None, None),
+            ui::afc_charger_lines(findings.afc_findings, None),
+        ])
         .chain((offer..partner).map(|section| pd::partner_lines(observation, section)))
         .collect()
 }
@@ -847,7 +861,7 @@ fn charger_battery(canvas: &mut Canvas) -> Result<()> {
         battery: Some(Some(Charging::Charging)),
         invalid_reference: false,
     });
-    let sections = charger_sections(observation);
+    let sections = charger_sections(observation, Settings::default());
     let top = shown_rows(&sections)
         .position(|row| row == "BATTERY")
         .context("no BATTERY row on the Charger page")?;
@@ -879,18 +893,22 @@ fn cable_page(canvas: &mut Canvas, heading: &str) -> Result<()> {
         peer_revision: Some(PD3),
         ..SprObservation::pending()
     });
-    let sections: Vec<_> = (0..pd::cable_sections(observation))
-        .map(|section| {
-            let svid =
-                pd::cable_svid_index(observation, section).and_then(|index| CableSvids.at(index));
-            pd::cable_lines(observation, section, svid, &CableSvids, true)
-        })
-        .collect();
+    let sections: Vec<_> = cable_sections(observation, &CableSvids).collect();
     let top = shown_rows(&sections)
         .position(|row| row.starts_with(heading))
         .with_context(|| format!("no {heading} row on the Cable page"))?;
     detail(canvas, Detail::Cable, false, sections, top as u16);
     Ok(())
+}
+
+fn cable_sections(
+    observation: Observation,
+    svids: &dyn Store,
+) -> impl Iterator<Item = [[u8; ui::WIDE_COLUMNS]; 8]> {
+    (0..pd::cable_sections(observation)).map(move |section| {
+        let svid = pd::cable_svid_index(observation, section).and_then(|index| svids.at(index));
+        pd::cable_lines(observation, section, svid, svids, true)
+    })
 }
 
 /// The rows a detail list shows, in order: `ui::draw_detail` leaves out
@@ -1076,9 +1094,20 @@ fn snapshots(storage: &Path, directory: &Path, only: Option<&str>) -> Result<()>
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let first = args
-        .next()
-        .context("usage: screens <output directory> | snapshots <STORAGE.BIN> <directory>")?;
+    let first = args.next().context(
+        "usage: screens <directory> | snapshots <STORAGE.BIN> <directory> | example-storage <file>",
+    )?;
+    if first == "example-storage" {
+        #[cfg(not(feature = "logger"))]
+        anyhow::bail!("example-storage requires --features logger");
+        #[cfg(feature = "logger")]
+        {
+            let (Some(output), None) = (args.next(), args.next()) else {
+                anyhow::bail!("usage: screens example-storage <file>");
+            };
+            return example_storage::write(Path::new(&output));
+        }
+    }
     if first == "snapshots" {
         let (Some(storage), Some(directory)) = (args.next(), args.next()) else {
             anyhow::bail!("usage: screens snapshots <STORAGE.BIN> <directory>");
@@ -1190,7 +1219,7 @@ mod tests {
             &mut shown,
             &tabs(Tab::detail(page), Level::Page, false, &mut strip),
             page,
-            &mut charger_sections(observation).into_iter(),
+            &mut charger_sections(observation, Settings::default()).into_iter(),
             top,
             true,
         );

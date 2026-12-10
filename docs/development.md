@@ -190,12 +190,28 @@ are installed:
 
 ```sh
 pnpm run build:wasm
+pnpm run build:example
 pnpm run dev
 ```
 
-Open the URL Vite prints. Frontend edits reload automatically. Rerun
-`pnpm run build:wasm` after changing Rust parser or renderer code; `dev`
-starts Vite but does not compile the WASM. Before submitting changes, run:
+Open the URL Vite prints. Frontend edits reload automatically. Rerun both
+build commands after changing the Rust log format or page renderer; `dev`
+starts Vite but does not regenerate assets.
+
+To change **Try example**, edit
+[`example-storage.json`](../log-viewer/examples/screens/example-storage.json)
+and rerun `pnpm run build:example` from `web/`. No Rust edits are needed for
+new values. `session` holds chart samples as `[mV, mA]` pairs, a zero-based
+snapshot sample index, a one-based request PDO position, and packet times in
+milliseconds (Source Capabilities, Request, Accept, PS_RDY). `charger` holds
+PDO ratings in mV/mA, probe findings, and the USB PD extended capabilities
+and status payload bytes. `cable` holds the Discover Identity and Discover
+SVIDs replies as hex VDOs (including the message headers), plus only the
+manufacturer VID/PID bytes.
+
+The `screens example-storage <file>` command writes the journal in the
+current format and renders the snapshots. Production builds regenerate it
+automatically. Never bundle a raw meter export. Before submitting changes, run:
 
 ```sh
 pnpm run build

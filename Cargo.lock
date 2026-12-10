@@ -901,6 +901,7 @@ dependencies = [
  "pd-protocol",
  "qc-protocol",
  "serde",
+ "serde_json",
  "single-wire-protocols",
  "u8g2-fonts",
  "usbpd",

@@ -6,6 +6,7 @@
   import { LoadedArchive } from '$lib/utils/archive';
   import { downloadBlob } from '$lib/utils/export';
   import { formatBytes } from '$lib/utils/format';
+  import exampleUrl from '$lib/wasm/example-storage.bin?url&no-inline';
   import init from '$lib/wasm/web_wasm.js';
 
   type Tab = 'snapshots' | 'logs' | 'storage';
@@ -16,6 +17,7 @@
   let dragging = $state(false);
   let activeTab = $state<Tab>('snapshots');
   let archive = $state.raw<LoadedArchive | null>(null);
+  let loadingExample = $state(false);
   let busyExport = $state(false);
   let fileInput = $state<HTMLInputElement | undefined>(undefined);
 
@@ -36,7 +38,7 @@
     };
   });
 
-  async function loadFile(file: File) {
+  async function loadFile(file: File, initialTab?: Tab) {
     if (!wasmReady) return;
     loadError = null;
     try {
@@ -44,7 +46,9 @@
       archive?.dispose();
       archive = next;
 
-      if (next.summary) {
+      if (initialTab) {
+        activeTab = initialTab;
+      } else if (next.summary) {
         if (next.summary.snapshots.length > 0) {
           activeTab = 'snapshots';
         } else if (next.summary.sessions.length > 0) {
@@ -57,6 +61,21 @@
       }
     } catch (err) {
       loadError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  async function loadExample() {
+    loadingExample = true;
+    loadError = null;
+    try {
+      const response = await fetch(exampleUrl);
+      if (!response.ok) throw new Error(`Could not load the example (HTTP ${response.status}).`);
+      const blob = await response.blob();
+      if (!archive) await loadFile(new File([blob], 'example-storage.bin'), 'logs');
+    } catch (err) {
+      if (!archive) loadError = err instanceof Error ? err.message : String(err);
+    } finally {
+      loadingExample = false;
     }
   }
 
@@ -187,12 +206,22 @@
           <span>Everything stays on your device</span>
         </div>
       </button>
-      <a
-        href="https://github.com/kralonur/kws-x1-standalone-rs/blob/main/docs/web-viewer.md"
-        class="text-sm text-blue-700 underline dark:text-blue-400"
-      >
-        How to export files from the meter
-      </a>
+      <div class="flex flex-wrap items-center justify-center gap-4">
+        <button
+          type="button"
+          class="cursor-pointer rounded-md border border-slate-200 bg-slate-50 px-3.5 py-1.5 text-sm font-medium text-slate-900 transition hover:border-blue-500 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:border-blue-400"
+          onclick={loadExample}
+          disabled={!wasmReady || loadingExample}
+        >
+          {loadingExample ? 'Loading example…' : 'Try example'}
+        </button>
+        <a
+          href="https://github.com/kralonur/kws-x1-standalone-rs/blob/main/docs/web-viewer.md"
+          class="text-sm text-blue-700 underline dark:text-blue-400"
+        >
+          How to export files from the meter
+        </a>
+      </div>
     </main>
   {:else}
     {@const current = archive}
