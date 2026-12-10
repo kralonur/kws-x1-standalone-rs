@@ -8,6 +8,7 @@ use embedded_graphics::prelude::*;
 
 use crate::ui::Lines;
 use crate::{BUTTON_GAP_MS, FRAME_MS};
+use firmware_core::snapshot::Snapshot;
 
 /// One full RGB565 frame in memory order.
 pub type Frame = [u16; firmware_core::panel::PIXELS];
@@ -28,9 +29,21 @@ pub fn clear(frame: &mut Frame) {
     frame.fill(BACKGROUND);
 }
 
-/// The frame as an `embedded-graphics` draw target. Colours are stored in
-/// [`color`]'s byte order; pixels outside the panel are dropped.
-pub struct Canvas<'a>(pub &'a mut Frame);
+/// The frame as an `embedded-graphics` draw target, recording the page in
+/// the snapshot, if any. Colours are stored in [`color`]'s byte order; pixels
+/// outside the panel are dropped.
+pub struct Canvas<'a>(
+    pub &'a mut Frame,
+    /// Only logger builds record snapshots.
+    #[cfg_attr(not(feature = "logger"), allow(dead_code))]
+    pub Option<&'a mut Snapshot>,
+);
+
+impl crate::ui::Target for Canvas<'_> {
+    fn snapshot(&mut self) -> Option<&mut Snapshot> {
+        self.1.as_deref_mut()
+    }
+}
 
 impl OriginDimensions for Canvas<'_> {
     fn size(&self) -> Size {

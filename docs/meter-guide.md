@@ -17,6 +17,7 @@
 | OK | go into the group's tabs; on a tab, select, confirm, scroll or start (see each page) | 0.5 s: page action (cable query, full charger scan); on Overview, Energy and Graph, a fill sweeps left to right and resets the page once full (about 1 s); let go earlier to cancel |
 | Back | up one level: cancel the edit or scroll, leave the tabs; from a group, back to the overview; on the overview, open the settings | – |
 | Left + Right | – | 0.5 s: start or stop Charging Logs recording (logger builds); held while plugging into a PC in **OFF/PASS**: mount the read-only **CHARGE LOG** USB drive |
+| OK + Right | – | 0.5 s: save a [page snapshot](#page-snapshots) (logger builds) |
 
 The pages sit in three groups: **Monitor** (Overview, Lines, Energy, Graph, Ripple), **Trigger**
 (PD Profiles, PPS, AVS, QC 2.0, QC 3.0, SCP, FCP, AFC) and **Info** (PD Session, Charger, Cable,
@@ -177,7 +178,9 @@ until you press Stop. After a mode restart or power
 loss, a normal boot starts a new session with boot-relative timestamps. In
 OFF/PASS, the logger can buffer passive PD packets while the display starts.
 A planned mode restart saves pending readings first; a sudden power cut keeps
-only readings that reached flash. If the menu shows `SETTINGS NOT SAVED`
+only readings that reached flash. PD packets are compressed in small blocks,
+so a power cut can also lose the last unsaved block, up to about a minute of
+steady PD traffic. If the menu shows `SETTINGS NOT SAVED`
 after Start or Stop, the switch may revert on reboot. Export mode is read-only
 and does not start a session.
 
@@ -207,6 +210,53 @@ then hold **OK** alone for two seconds. Back cancels. Only recognized charging
 log sectors are erased; unknown data is kept and can still limit capacity.
 You can start a new recording without unplugging. Export before installing
 non-logger firmware, which can overwrite part of the log area.
+
+Firmware with compressed PD logs cannot export PD logs recorded by earlier
+firmware, and earlier firmware cannot export the new ones. It also uses the
+first of the earlier six log sectors for code, so updating overwrites any log
+data stored there. Export before updating. Afterwards, Info → System → Charging Logs shows
+`OLD LOG FORMAT - CLEAR` and `STATUS.TXT` lists those sectors as `PD OLD`
+until you clear the logs.
+
+### Page snapshots
+
+On any page, hold **OK + Right** for 0.5 s to save what the screen shows. On
+Overview, Lines, Energy, PD Profiles, PPS, AVS, QC 2.0, QC 3.0, SCP, FCP, AFC,
+Settings and Calibration it saves the values the page shows (readings, peaks,
+protocol, offer, charger findings, settings). On an Info page (PD Session,
+Charger, Cable or System) it saves every row of the list, including the rows
+scrolled out of view. Graph and Ripple save the text on screen: every string
+with its position, font and colour. The meter shows `SNAPSHOT SAVED`. It saves what the page knows at that
+moment: hold OK first for a full charger scan or a cable read if you want
+those results included. Snapshots work whether or not recording is on and are
+not counted as sessions. A snapshot only takes a new log sector when another
+sector stays free for recording; otherwise the meter shows `LOGGER FULL - EXPORT`.
+Clear Logs erases snapshots too.
+
+Snapshots are stored compressed in `STORAGE.BIN` and listed there as
+`SNAPSHT` sectors in `STATUS.TXT`. To redraw them on a PC, export the drive
+and run, from this repository:
+
+```sh
+cargo run -p firmware-core --example screens --features logger --locked -- snapshots /path/to/STORAGE.BIN snapshots
+```
+
+Each snapshot becomes `snapshot_NNN.webp` and `snapshot_NNN.txt`. For pages
+saved as values and for Info pages, the picture is the screen as the meter
+showed it, drawn from the saved values by the same page code. For an Info page,
+`snapshot_NNN_full.webp` is also the whole list as one tall picture, and the
+text has all its rows. For Graph and Ripple, the picture has the screen's text in
+place, without frames, graph lines or bars. Apart from Info pages, the text
+file lays the page's strings out by line. The tool creates the output directory
+if needed and skips damaged or unsupported snapshots.
+
+Each snapshot records the commit its firmware was built from. The tool uses
+only the checkout you run it from. If the recorded commit differs, it warns
+that the redraw may not match. For an exact redraw, verify the commit is one
+you trust, check it out yourself, and run the command there with
+`--commit <hash>` after the output directory to select only that commit's
+snapshots. Older snapshots without a commit and snapshots from builds with
+uncommitted changes use the current renderer as well.
 
 ## Screens
 
@@ -1151,7 +1201,7 @@ health. Press OK to scroll through its sections.
 - **`RECORDING`** / **`NOT RECORDING`**: whether a session is currently active.
 - **`SESSIONS: nn/32`**: latest recorded session number out of the 32-session
   limit.
-- **`FREE SECTORS: n/6`**: unused log sectors out of the 6 reserved sectors.
+- **`FREE SECTORS: n/5`**: unused log sectors out of the 5 reserved sectors.
 - **`VOLT/CURRENT FULL`** / **`PD STORAGE FULL`**: shown when the
   corresponding stream has no room left.
 

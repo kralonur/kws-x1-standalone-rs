@@ -55,10 +55,16 @@ SECTIONS
     *(.rodata.*_5usbpd* .rodata.*_12usbpd_traits* .rodata.*_11pd_protocol* .rodata.*_10fusb302_pd* .rodata.*_8firmware7pd_task* .rodata.*_8microfft* .rodata.*_11qc_protocol* .rodata.*_21single_wire_protocols*);
     /* These logger RX entry points are called only by the verified upper PD task. */
     *(.text.*_8firmware6logger9pd_packet* .text.*_8firmware6logger10pd_stopped*);
+    /* Recording, page snapshots and the button task run only after the upper
+     * check; the export boot only decompresses. */
+    *(.text.*_13firmware_core8snapshot* .text.*_8firmware6logger8snapshot* .text.*_8firmware2ui6logger10draw_toast* .text.*_8firmware2ui6record* .text.*_8firmware2ui6values*);
+    /* Page renderers the meter task calls only after the upper check. */
+    *(.text.*_8firmware2ui10draw_graph* .text.*_8firmware2ui11draw_ripple*);
+    *(.text.*_13firmware_core12charging_log4seal* .text.*_13firmware_core12charging_log10block_tail* .text.*_13firmware_core12charging_log13snapshot_tail* .text.*_10heatshrink7encoder* .text.*_13firmware_core7buttons*10Navigation5chord*);
     . = ALIGN(4);
     __eupper = .;
     /* Logger builds reserve the erase sectors starting at LOGGER_UPPER_END. */
-    ASSERT(!DEFINED(__logger_image) || __eupper <= 0x62000,
+    ASSERT(!DEFINED(__logger_image) || __eupper <= 0x64000,
            "upper region overlaps charging log sectors");
   } > UPPER
 } INSERT BEFORE .text;

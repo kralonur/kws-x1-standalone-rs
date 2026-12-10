@@ -1,9 +1,12 @@
 use super::*;
 use firmware_core::buttons::LogFocus;
 
-pub fn draw_recording_badge<D: DrawTarget<Color = Rgb565>>(target: &mut D, badge: &str) {
+pub fn draw_recording_badge<D: Target>(target: &mut D, badge: &str) {
     // Clear of the Overview tab strip on the left and group dots on the right.
     const BADGE_RIGHT: i32 = RIGHT - 3 * GROUP_DOT_PITCH;
+    if let Some(snapshot) = target.snapshot() {
+        super::values::record_badge(snapshot, badge);
+    }
     text(
         target,
         &BOLD,
@@ -15,7 +18,7 @@ pub fn draw_recording_badge<D: DrawTarget<Color = Rgb565>>(target: &mut D, badge
 }
 
 #[inline(never)]
-pub fn draw_menu<D: DrawTarget<Color = Rgb565>>(
+pub fn draw_menu<D: Target>(
     target: &mut D,
     header: &Header<'_>,
     focus: LogFocus,
@@ -120,6 +123,29 @@ pub fn draw_menu<D: DrawTarget<Color = Rgb565>>(
     hint(target, header, "< > choose  OK select  BACK exit");
 }
 
-pub fn draw_boot_notice<D: DrawTarget<Color = Rgb565>>(target: &mut D, title: &str, detail: &str) {
+pub fn draw_boot_notice<D: Target>(target: &mut D, title: &str, detail: &str) {
     notice(target, title, detail, CYAN);
 }
+
+/// A short message across the hint line, such as a snapshot's result.
+#[inline(never)]
+pub fn draw_toast<D: Target>(target: &mut D, message: &str) {
+    fill(
+        target,
+        Rectangle::new(
+            Point::new(0, HINT_BASELINE - TOAST_HEIGHT + 2),
+            Size::new(u32::from(firmware_core::panel::WIDTH), TOAST_HEIGHT as u32),
+        ),
+        BLACK,
+    );
+    text(
+        target,
+        &BOLD,
+        message,
+        Point::new(LEFT, HINT_BASELINE),
+        HorizontalAlignment::Left,
+        ORANGE,
+    );
+}
+/// The toast's band in pixels, enough for the bold font. Chosen.
+const TOAST_HEIGHT: i32 = 14;

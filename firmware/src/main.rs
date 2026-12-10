@@ -1156,13 +1156,15 @@ async fn meter_task(
     let mut frame_time = WindowPeak::new(&FRAME_MS);
     #[cfg(feature = "logger")]
     let mut journal = logger::Writer::new();
+    #[cfg(feature = "logger")]
+    let mut snapshots = logger::Snapshots::new();
 
     // Without this build's upper region the pages would call the PD stack's
     // missing code: show only the notice.
     if !upper_installed {
         let frame = unsafe { &mut *(fb as *mut Frame) };
         render::clear(frame);
-        ui::draw_upper_missing(&mut Canvas(frame));
+        ui::draw_upper_missing(&mut Canvas(frame, None));
         unsafe {
             panel::flush(fb, current_rotation).await;
         }
@@ -1197,6 +1199,9 @@ async fn meter_task(
                     } else {
                         journal.flush(now.as_millis(), false).await;
                     }
+                }
+                if input.snapshot != update.snapshot {
+                    snapshots.request();
                 }
                 if input.logs_clear != update.logs_clear {
                     journal
@@ -1458,12 +1463,17 @@ async fn meter_task(
             let mut tabs = [Tab::default(); MAX_TABS];
             let header = header(page, input.passthrough, &mut tabs);
             render::clear(frame);
+            #[cfg(feature = "logger")]
+            let snapshot = snapshots.begin(page, input.passthrough, secs);
+            #[cfg(not(feature = "logger"))]
+            let snapshot = None::<&mut firmware_core::snapshot::Snapshot>;
+            let canvas = &mut Canvas(frame, snapshot);
             match view {
                 View::Overview => {
                     let observation = latest_observation();
                     let reading = reading(last_raw_v, last_raw_i, input.settings.calibration);
                     ui::draw_meter(
-                        &mut Canvas(frame),
+                        canvas,
                         &header,
                         &ui::Meter {
                             reading,
@@ -1486,12 +1496,12 @@ async fn meter_task(
                     );
                     #[cfg(feature = "logger")]
                     if let Some(badge) = journal.badge(input.settings.log_enabled) {
-                        ui::logger::draw_recording_badge(&mut Canvas(frame), badge);
+                        ui::logger::draw_recording_badge(canvas, badge);
                     }
                 }
                 View::Graph(focus) => {
                     ui::draw_graph(
-                        &mut Canvas(frame),
+                        canvas,
                         &header,
                         &power_history,
                         input.graph_trace,
@@ -1502,7 +1512,7 @@ async fn meter_task(
                 }
                 View::Energy => {
                     ui::draw_energy(
-                        &mut Canvas(frame),
+                        canvas,
                         &header,
                         energy.totals,
                         energy_memory,
@@ -1511,11 +1521,11 @@ async fn meter_task(
                     );
                 }
                 View::Lines => {
-                    ui::draw_lines(&mut Canvas(frame), &header, lines);
+                    ui::draw_lines(canvas, &header, lines);
                 }
                 View::Ripple => {
                     ui::draw_ripple(
-                        &mut Canvas(frame),
+                        canvas,
                         &header,
                         &ui::Ripple {
                             reading: ripple_reading.as_ref(),
@@ -1537,7 +1547,7 @@ async fn meter_task(
                         .filter(|(attempt, _)| *attempt == input.scp_attempt)
                         .map(|(_, status)| status);
                     ui::draw_scp(
-                        &mut Canvas(frame),
+                        canvas,
                         &header,
                         &ui::Scp {
                             probing,
@@ -1563,7 +1573,7 @@ async fn meter_task(
                 }
                 View::Fcp { probing, preview } => {
                     ui::draw_fcp(
-                        &mut Canvas(frame),
+                        canvas,
                         &header,
                         &ui::Fcp {
                             mode: qc_mode(latest_observation()),
@@ -1582,7 +1592,7 @@ async fn meter_task(
                 }
                 View::Afc { probing, preview } => {
                     ui::draw_afc(
-                        &mut Canvas(frame),
+                        canvas,
                         &header,
                         &ui::Afc {
                             mode: qc_mode(latest_observation()),
@@ -1602,7 +1612,7 @@ async fn meter_task(
                 View::Qc2(preview) => {
                     let mode = qc_mode(latest_observation());
                     ui::draw_qc2(
-                        &mut Canvas(frame),
+                        canvas,
                         &header,
                         &ui::Qc2 {
                             preview,
@@ -1614,12 +1624,12 @@ async fn meter_task(
                     );
                 }
                 View::Probe => {
-                    ui::draw_probe(&mut Canvas(frame), &header, qc_status);
+                    ui::draw_probe(canvas, &header, qc_status);
                 }
                 View::Qc3 { adjusting } => {
                     let mode = qc_mode(latest_observation());
                     ui::draw_qc3(
-                        &mut Canvas(frame),
+                        canvas,
                         &header,
                         &ui::Qc3 {
                             target_mv: input.trigger.and_then(QcTarget::steps),
@@ -1633,16 +1643,11 @@ async fn meter_task(
                     );
                 }
                 View::Fixed { choosing } => {
-                    ui::draw_fixed(
-                        &mut Canvas(frame),
-                        &header,
-                        &pd::offer(&latest_observation()),
-                        choosing,
-                    );
+                    ui::draw_fixed(canvas, &header, &pd::offer(&latest_observation()), choosing);
                 }
                 View::Pps(focus) => {
                     ui::draw_pps(
-                        &mut Canvas(frame),
+                        canvas,
                         &header,
                         &pd::offer(&latest_observation()),
                         focus,
@@ -1651,7 +1656,7 @@ async fn meter_task(
                 }
                 View::Avs { adjusting } => {
                     ui::draw_avs(
-                        &mut Canvas(frame),
+                        canvas,
                         &header,
                         &pd::offer(&latest_observation()),
                         adjusting,
@@ -1660,7 +1665,7 @@ async fn meter_task(
                 }
                 View::Settings(button_logic::SettingsFocus::Calibrate(wizard)) => {
                     ui::draw_calibration(
-                        &mut Canvas(frame),
+                        canvas,
                         &header,
                         &wizard,
                         reading(last_raw_v, last_raw_i, wizard.pending),
@@ -1669,7 +1674,7 @@ async fn meter_task(
                 #[cfg(feature = "logger")]
                 View::Settings(button_logic::SettingsFocus::Logs(focus)) => {
                     ui::logger::draw_menu(
-                        &mut Canvas(frame),
+                        canvas,
                         &header,
                         focus,
                         input.settings.log_enabled,
@@ -1680,7 +1685,7 @@ async fn meter_task(
                 }
                 View::Settings(focus) => {
                     ui::draw_settings(
-                        &mut Canvas(frame),
+                        canvas,
                         &header,
                         input.settings,
                         focus,
@@ -1694,7 +1699,6 @@ async fn meter_task(
                     scrolling,
                 } => {
                     let observation = detail_observation(last_raw_v, input.settings.calibration);
-                    let canvas = &mut Canvas(frame);
                     let view = match detail {
                         Detail::Pd => ui::draw_detail(
                             canvas,
@@ -1845,6 +1849,8 @@ async fn meter_task(
                     });
                 }
             }
+            #[cfg(feature = "logger")]
+            snapshots.finish(frame, secs);
             let frame_start = Instant::now();
             unsafe {
                 panel::flush(fb, current_rotation).await;
