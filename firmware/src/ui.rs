@@ -2123,6 +2123,10 @@ pub fn draw_scp<D: Target>(target: &mut D, header: &Header<'_>, scp: &Scp) {
         status,
         ..
     } = *scp;
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        control_values::record_scp(snapshot, scp);
+    }
     draw_header(target, header);
     if mode == QcMode::Pd {
         notice(
@@ -2273,6 +2277,10 @@ pub struct Fcp {
 /// per voltage the adapter lists and an off row, laid out as the Quick
 /// Charge 2.0 tab.
 pub fn draw_fcp<D: Target>(target: &mut D, header: &Header<'_>, page: &Fcp) {
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        control_values::record_fcp(snapshot, page);
+    }
     // The rated power is the adapter's, shown once at its top voltage.
     let power = page
         .adapter
@@ -2322,6 +2330,10 @@ const AFC_LEVELS_MV: [u16; 2] = [
 /// The AFC tab, laid out as FCP's. These are request choices, not ratings
 /// discovered by detection; only VBUS confirms an applied output.
 pub fn draw_afc<D: Target>(target: &mut D, header: &Header<'_>, page: &Afc) {
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        control_values::record_afc(snapshot, page);
+    }
     let (pill, failure) = wire_progress(page.status);
     draw_levels(
         target,
@@ -2493,6 +2505,10 @@ pub fn draw_qc2<D: Target>(target: &mut D, header: &Header<'_>, page: &Qc2) {
         status,
         qc,
     } = page;
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        control_values::record_qc2(snapshot, page);
+    }
     draw_header(target, header);
     if mode == QcMode::Pd {
         pd_mode(target, header);
@@ -2538,6 +2554,10 @@ pub fn draw_qc2<D: Target>(target: &mut D, header: &Header<'_>, page: &Qc2) {
 
 /// The probe, on either Quick Charge tab: what it is asking the charger.
 pub fn draw_probe<D: Target>(target: &mut D, header: &Header<'_>, status: Status) {
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        control_values::record_probe(snapshot, header, status);
+    }
     draw_header(target, header);
     let step;
     let (title, detail, color) = match status {
@@ -2605,6 +2625,10 @@ pub fn draw_qc3<D: Target>(target: &mut D, header: &Header<'_>, page: &Qc3) {
         lines,
         reading,
     } = page;
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        control_values::record_qc3(snapshot, page);
+    }
     draw_header(target, header);
     if mode == QcMode::Pd {
         pd_mode(target, header);
@@ -2823,6 +2847,8 @@ pub fn draw_upper_missing<D: Target>(target: &mut D) {
     );
 }
 
+#[cfg(feature = "logger")]
+pub mod control_values;
 #[cfg(feature = "logger")]
 pub mod logger;
 #[cfg(feature = "logger")]
@@ -3529,6 +3555,10 @@ pub fn draw_calibration<D: Target>(
     wizard: &Wizard,
     live: Option<Reading>,
 ) {
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        control_values::record_calibration(snapshot, wizard, live);
+    }
     draw_header(target, header);
     let (title, detail, (unit, color), hint_text) = match wizard.step {
         Step::Zero => (

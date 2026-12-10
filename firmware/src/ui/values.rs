@@ -16,8 +16,16 @@ pub const FIXED: u8 = 5;
 pub const PPS: u8 = 6;
 pub const AVS: u8 = 7;
 pub const SETTINGS: u8 = 8;
+/// Kinds `ui::control_values` records.
+pub const QC2: u8 = 9;
+pub const QC3: u8 = 10;
+pub const PROBE: u8 = 11;
+pub const SCP: u8 = 12;
+pub const FCP: u8 = 13;
+pub const AFC: u8 = 14;
+pub const CALIBRATION: u8 = 15;
 
-fn reading(values: &mut Values, reading: Option<Reading>) {
+pub(super) fn reading(values: &mut Values, reading: Option<Reading>) {
     let Reading { mv, ma } = reading.unwrap_or_default();
     values.u8(reading.is_some() as u8).u32(mv).u32(ma as u32);
 }

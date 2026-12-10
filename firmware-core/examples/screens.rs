@@ -122,13 +122,23 @@ mod values {
         values,
     };
     use super::line_adc::LineVoltages;
+    use super::single_wire_drive::{
+        Adapter as WireAdapter, Failure as Failure1, Output as WireOutput, Status as WireStatus,
+    };
+    use super::{Infallible, QcStatus};
     use embedded_graphics::pixelcolor::Rgb565;
-    use firmware_core::buttons::{Level, MAX_TABS, PpsFocus, SettingsFocus, Tab};
+    use firmware_core::buttons::{
+        Detail, Level, MAX_TABS, PpsFocus, Qc2Choice, QcOffer, SettingsFocus, Tab,
+    };
     use firmware_core::calibration::Calibration;
     use firmware_core::dcp::Dcp;
     use firmware_core::energy::Totals;
+    use firmware_core::settings::ScpFindings;
     use firmware_core::settings::{EnergyMemory, Item, Settings};
     use firmware_core::snapshot::Reader;
+    use qc_protocol::detect::{Outcome, Report, Stage};
+    use qc_protocol::qc2::{Failure, Voltage};
+    use ui::{Qc2, Qc3, QcMode};
 
     fn flag(r: &mut Reader<'_>) -> Option<bool> {
         Some(r.u8()? != 0)
@@ -225,8 +235,175 @@ mod values {
             values::FIXED => Tab::Fixed,
             values::PPS => Tab::Pps,
             values::AVS => Tab::Avs,
+            values::QC2 => Tab::Qc2,
+            values::QC3 => Tab::Qc3,
+            values::SCP => Tab::Scp,
+            values::FCP => Tab::Fcp,
+            values::AFC => Tab::Afc,
             _ => return None,
         })
+    }
+
+    /// A fieldless option saved as `1 +` its value.
+    fn option(r: &mut Reader<'_>) -> Option<Option<u8>> {
+        Some(r.u8()?.checked_sub(1))
+    }
+
+    fn qc_mode(r: &mut Reader<'_>) -> Option<QcMode> {
+        [QcMode::Plain, QcMode::Pd, QcMode::Silent]
+            .get(usize::from(r.u8()?))
+            .copied()
+    }
+
+    fn voltage(code: u8) -> Option<Voltage> {
+        [Voltage::V5, Voltage::V9, Voltage::V12, Voltage::V20]
+            .get(usize::from(code))
+            .copied()
+    }
+
+    fn qc_status(r: &mut Reader<'_>) -> Option<QcStatus> {
+        let (tag, x, mv) = (r.u8()?, r.u8()?, r.u16()?);
+        Some(match tag {
+            0 => QcStatus::Off,
+            1 => QcStatus::Entering,
+            2 => QcStatus::Failed(*[Failure::NotDcp, Failure::NoEntry].get(usize::from(x))?),
+            3 => QcStatus::Active(
+                voltage(x)?,
+                match u8::try_from(mv).ok()?.checked_sub(1) {
+                    None => None,
+                    Some(o) => Some(
+                        *[Outcome::Waiting, Outcome::Followed, Outcome::Ignored]
+                            .get(usize::from(o))?,
+                    ),
+                },
+            ),
+            4 => QcStatus::Stepping(mv),
+            5 => QcStatus::Detecting(Stage::Continuous),
+            6 => QcStatus::Detecting(Stage::StepUp(x)),
+            7 => QcStatus::Detecting(Stage::Back),
+            8 => QcStatus::Detecting(Stage::Fixed(voltage(x)?)),
+            _ => return None,
+        })
+    }
+
+    fn qc_offer(r: &mut Reader<'_>) -> Option<QcOffer> {
+        let bits = r.u8()?;
+        if bits & 1 == 0 {
+            return Some(QcOffer::default());
+        }
+        let bit = |n: u8| bits & 1 << n != 0;
+        Some(super::offer_from(Report {
+            v9: bit(1),
+            v12: bit(2),
+            v20: bit(3),
+            steps: bit(4),
+        }))
+    }
+
+    fn lines(r: &mut Reader<'_>) -> Option<Option<LineVoltages>> {
+        let some = flag(r)?;
+        let lines = LineVoltages {
+            dp_mv: r.u16()?,
+            dm_mv: r.u16()?,
+            cc1_mv: r.u16()?,
+            cc2_mv: r.u16()?,
+        };
+        Some(some.then_some(lines))
+    }
+
+    fn wire_error(code: u8) -> Option<single_wire_protocols::Error<Infallible>> {
+        use single_wire_protocols::Error;
+        [
+            Error::Timing,
+            Error::Timeout,
+            Error::Framing,
+            Error::Parity,
+            Error::Crc,
+            Error::Nack,
+            Error::Ack,
+            Error::NotScp,
+            Error::NotFcp,
+        ]
+        .get(usize::from(code))
+        .copied()
+    }
+
+    fn wire_failure(code: u8) -> Option<Failure1> {
+        use single_wire_protocols::control::{ControlError, RequestError};
+        Some(match (code >> 4, code & 0xf) {
+            (0, kind) => *[
+                Failure1::Entry,
+                Failure1::DriveLevel,
+                Failure1::Vbus,
+                Failure1::Clock,
+                Failure1::Silent,
+            ]
+            .get(usize::from(kind))?,
+            (1, error) => Failure1::Wire(wire_error(error)?),
+            (2, error) => Failure1::Control(ControlError::Wire(wire_error(error)?)),
+            (3, 0) => Failure1::Control(ControlError::Request(RequestError::Range)),
+            (3, 1) => Failure1::Control(ControlError::Readback),
+            (3, 2) => Failure1::Control(ControlError::Protection),
+            _ => return None,
+        })
+    }
+
+    /// A single-wire status. The pages never draw a detected adapter or an
+    /// output from it, so stand-ins fill those.
+    fn wire_status(r: &mut Reader<'_>, adapter: Option<WireAdapter>) -> Option<Option<WireStatus>> {
+        let (tag, failure) = (r.u8()?, r.u8()?);
+        let output = WireOutput::Afc(single_wire_protocols::afc::Voltage::V5);
+        Some(Some(match tag {
+            0 => return Some(None),
+            1 => WireStatus::Entering,
+            2 => WireStatus::Reading,
+            3 => WireStatus::Detected(
+                adapter.unwrap_or(WireAdapter::Afc(single_wire_protocols::afc::Adapter)),
+            ),
+            4 | 5 => WireStatus::Output {
+                output,
+                applied: tag == 5,
+            },
+            6 => WireStatus::Stopping,
+            7 => WireStatus::Stopped,
+            8 => WireStatus::Failed(wire_failure(failure)?),
+            _ => return None,
+        }))
+    }
+
+    fn scp_adapter(r: &mut Reader<'_>) -> Option<Option<single_wire_protocols::scp::Adapter>> {
+        use single_wire_protocols::scp::{Adapter, Capabilities, Modes};
+        let modes = option(r)?;
+        let has_cap = flag(r)?;
+        let nonzero = |v: u16| (v != 0).then_some(v);
+        let cap = Capabilities {
+            min_mv: r.u16()?,
+            max_mv: r.u16()?,
+            min_ma: r.u16()?,
+            max_ma: r.u16()?,
+            vstep_mv: nonzero(r.u16()?),
+            istep_ma: nonzero(r.u16()?),
+            max_power_dw: nonzero(r.u16()?),
+        };
+        let Some(modes) = modes else {
+            return Some(None);
+        };
+        Some(Some(Adapter {
+            modes: *[Modes::LowVoltage, Modes::HighVoltage, Modes::Both].get(usize::from(modes))?,
+            type0: None,
+            type1: None,
+            capabilities: has_cap.then_some(cap),
+        }))
+    }
+
+    /// The FCP and AFC tabs' shared fields, after the mode, probing flag,
+    /// preview and request; the status last.
+    fn wire_page(r: &mut Reader<'_>) -> Option<(QcMode, bool, Option<usize>, Option<u16>)> {
+        let mode = qc_mode(r)?;
+        let probing = flag(r)?;
+        let preview = option(r)?.map(usize::from);
+        let request = Some(r.u16()?).filter(|mv| *mv != 0);
+        Some((mode, probing, preview, request))
     }
 
     /// Draw the page one values entry of `kind` describes, under the header
@@ -239,7 +416,14 @@ mod values {
         passthrough: bool,
     ) -> Option<()> {
         let mut tabs = [Tab::default(); MAX_TABS];
-        let header = match tab(kind) {
+        // The probe saves the tab it shows on first.
+        let shown = match kind {
+            values::PROBE => Some(
+                *[Tab::Qc2, Tab::Qc3, Tab::detail(Detail::Charger)].get(usize::from(r.u8()?))?,
+            ),
+            _ => tab(kind),
+        };
+        let header = match shown {
             Some(shown) => {
                 let group = shown.group();
                 let mut count = 0;
@@ -343,6 +527,159 @@ mod values {
                 let status = *[Status::Saved, Status::NoSpace, Status::WriteFailed]
                     .get(usize::from(r.u8()?))?;
                 ui::draw_settings(target, &header, settings, focus, status, r.u8()?);
+            }
+            values::QC2 => {
+                let preview =
+                    option(r)?.map(|code| voltage(code).map_or(Qc2Choice::Off, Qc2Choice::Volts));
+                let request = option(r)?.map(voltage);
+                let page = Qc2 {
+                    preview,
+                    request: request.flatten(),
+                    mode: qc_mode(r)?,
+                    status: qc_status(r)?,
+                    qc: qc_offer(r)?,
+                };
+                ui::draw_qc2(target, &header, &page);
+            }
+            values::QC3 => {
+                let page = Qc3 {
+                    target_mv: Some(r.u16()?).filter(|mv| *mv != 0),
+                    adjusting: flag(r)?,
+                    mode: qc_mode(r)?,
+                    status: qc_status(r)?,
+                    qc: qc_offer(r)?,
+                    lines: lines(r)?,
+                    reading: reading(r)?,
+                };
+                ui::draw_qc3(target, &header, &page);
+            }
+            values::PROBE => {
+                ui::draw_probe(target, &header, qc_status(r)?);
+            }
+            values::SCP => {
+                let probing = flag(r)?;
+                let mode = qc_mode(r)?;
+                let findings = match option(r)? {
+                    None => None,
+                    Some(f) => Some(
+                        *[
+                            ScpFindings::Unverified,
+                            ScpFindings::Confirmed,
+                            ScpFindings::Absent,
+                        ]
+                        .get(usize::from(f))?,
+                    ),
+                };
+                let mut status_reader = *r;
+                r.u8()?;
+                r.u8()?;
+                let detected = scp_adapter(r)?;
+                let status = wire_status(&mut status_reader, detected.map(WireAdapter::Scp))?;
+                let selected = scp_adapter(r)?;
+                let (mv, ma) = (r.u16()?, r.u16()?);
+                let selection =
+                    selected
+                        .and_then(firmware_core::scp::Selection::new)
+                        .map(|mut selection| {
+                            selection.reset_to(mv, ma);
+                            selection
+                        });
+                let focus = option(r)?.map(|f| {
+                    if f == 0 {
+                        PpsFocus::Voltage
+                    } else {
+                        PpsFocus::Current
+                    }
+                });
+                let page = ui::Scp {
+                    probing,
+                    mode,
+                    findings,
+                    status,
+                    selection,
+                    focus,
+                    active: flag(r)?,
+                    reading: reading(r)?,
+                };
+                ui::draw_scp(target, &header, &page);
+            }
+            values::FCP => {
+                let (mode, probing, preview, request) = wire_page(r)?;
+                let mut status_reader = *r;
+                r.u8()?;
+                r.u8()?;
+                let mut levels = [0; 3];
+                let count = usize::from(r.u8()?);
+                for level in levels.get_mut(..count)? {
+                    *level = r.u16()?;
+                }
+                let has_power = flag(r)?;
+                let power = r.u32()?;
+                let adapter = match count {
+                    0 => None,
+                    _ => Some(single_wire_protocols::fcp::Adapter::new(
+                        &levels[..count],
+                        has_power.then_some(power),
+                    )?),
+                };
+                let page = ui::Fcp {
+                    mode,
+                    probing,
+                    preview,
+                    adapter,
+                    request,
+                    status: wire_status(&mut status_reader, adapter.map(WireAdapter::Fcp))?,
+                };
+                ui::draw_fcp(target, &header, &page);
+            }
+            values::AFC => {
+                let (mode, probing, preview, request) = wire_page(r)?;
+                let status = wire_status(r, None)?;
+                let page = ui::Afc {
+                    mode,
+                    probing,
+                    preview,
+                    adapter: flag(r)?.then_some(single_wire_protocols::afc::Adapter),
+                    request,
+                    status,
+                };
+                ui::draw_afc(target, &header, &page);
+            }
+            values::CALIBRATION => {
+                use firmware_core::calibration::{Quantity, Refusal, Step, Wizard};
+                let step = r.u8()?;
+                let has_start = flag(r)?;
+                let start = r.u32()?;
+                let adjust = r.u32()? as i32;
+                let refusal = option(r)?;
+                let step = match step {
+                    0 => Step::Zero,
+                    quantity => Step::Entry {
+                        quantity: *[Quantity::Current, Quantity::Voltage]
+                            .get(usize::from(quantity - 1))?,
+                        start: has_start.then_some(start),
+                        adjust,
+                    },
+                };
+                let refusal = match refusal {
+                    None => None,
+                    Some(code) => Some(
+                        *[
+                            Refusal::NoReading,
+                            Refusal::Load,
+                            Refusal::NoLoad,
+                            Refusal::NoVoltage,
+                            Refusal::OutOfRange,
+                        ]
+                        .get(usize::from(code))?,
+                    ),
+                };
+                let wizard = Wizard {
+                    step,
+                    refusal,
+                    ..Wizard::new(Calibration::default())
+                };
+                ui::draw_calibration(target, &header, &wizard, reading(r)?);
             }
             _ => return None,
         }
@@ -637,13 +974,18 @@ fn sniffing() -> Observation {
 /// The Quick Charge probe's findings in the QC photos: 9 V, 12 V and
 /// steps, no 20 V.
 fn probed() -> QcOffer {
-    let mut navigation = Navigation::new(Page::default(), Settings::default());
-    navigation.finish_probe(Report {
+    offer_from(Report {
         v9: true,
         v12: true,
         v20: false,
         steps: true,
-    });
+    })
+}
+
+/// The offer a finished probe leaves with `report`.
+fn offer_from(report: Report) -> QcOffer {
+    let mut navigation = Navigation::new(Page::default(), Settings::default());
+    navigation.finish_probe(report);
     navigation.update(0).0.qc
 }
 
@@ -1764,8 +2106,7 @@ mod tests {
     // lit pixel of the redraw must be lit in the same colour on the meter.
     #[test]
     fn snapshot_redraws_every_page_text() {
-        let pages: &[(&str, Draw)] =
-            &[("graph", graph), ("qc3", qc3), ("calibration", calibration)];
+        let pages: &[(&str, Draw)] = &[("graph", graph), ("ripple", ripple)];
         for &(name, draw) in pages {
             let mut shown = Canvas::new();
             let mut snapshot = Box::new(Snapshot::EMPTY);
@@ -1803,6 +2144,25 @@ mod tests {
             ("pps", pps_page),
             ("avs", avs_page),
             ("settings", settings),
+            ("qc2", qc2),
+            ("qc2 choosing", qc2_choosing),
+            ("qc2 no dcp", qc2_failed),
+            ("qc2 pd mode", qc2_pd_mode),
+            ("qc3", qc3),
+            ("qc3 untested", qc3_untested),
+            ("probe", probe),
+            ("probe no qc", probe_failed),
+            ("scp", scp),
+            ("scp output", scp_output),
+            ("scp failed", scp_failed),
+            ("scp probing", scp_probing),
+            ("fcp", fcp),
+            ("fcp choosing", fcp_choosing),
+            ("fcp failed", fcp_failed),
+            ("afc", afc),
+            ("afc untested", afc_untested),
+            ("calibration", calibration),
+            ("calibration zero", calibration_zero),
         ];
         for &(name, draw) in pages {
             let mut shown = Canvas::new();
@@ -1821,6 +2181,244 @@ mod tests {
             assert!(shown.0 == redrawn.0, "{name}: pixels differ");
             assert!(text.lines().count() > 3, "{name}: no text");
         }
+    }
+
+    fn qc2_page(canvas: &mut Canvas, page: Qc2) -> Result<()> {
+        let mut strip = Vec::new();
+        ui::draw_qc2(
+            canvas,
+            &tabs(Tab::Qc2, Level::Tabs, false, &mut strip),
+            &page,
+        );
+        Ok(())
+    }
+
+    fn qc2_choosing(canvas: &mut Canvas) -> Result<()> {
+        qc2_page(
+            canvas,
+            Qc2 {
+                preview: Some(firmware_core::buttons::Qc2Choice::Off),
+                request: Some(Voltage::V12),
+                mode: QcMode::Silent,
+                status: QcStatus::Active(Voltage::V12, Some(Outcome::Ignored)),
+                qc: probed(),
+            },
+        )
+    }
+
+    fn qc2_failed(canvas: &mut Canvas) -> Result<()> {
+        qc2_page(
+            canvas,
+            Qc2 {
+                preview: None,
+                request: Some(Voltage::V9),
+                mode: QcMode::Plain,
+                status: QcStatus::Failed(qc_protocol::qc2::Failure::NotDcp),
+                qc: QcOffer::default(),
+            },
+        )
+    }
+
+    fn qc2_pd_mode(canvas: &mut Canvas) -> Result<()> {
+        qc2_page(
+            canvas,
+            Qc2 {
+                preview: None,
+                request: None,
+                mode: QcMode::Pd,
+                status: QcStatus::Off,
+                qc: QcOffer::default(),
+            },
+        )
+    }
+
+    fn qc3_untested(canvas: &mut Canvas) -> Result<()> {
+        let mut strip = Vec::new();
+        ui::draw_qc3(
+            canvas,
+            &tabs(Tab::Qc3, Level::Tabs, false, &mut strip),
+            &Qc3 {
+                target_mv: None,
+                adjusting: true,
+                mode: QcMode::Plain,
+                status: QcStatus::Entering,
+                qc: QcOffer::default(),
+                lines: None,
+                reading: None,
+            },
+        );
+        Ok(())
+    }
+
+    fn probe(canvas: &mut Canvas) -> Result<()> {
+        let mut strip = Vec::new();
+        ui::draw_probe(
+            canvas,
+            &tabs(Tab::Qc3, Level::Tabs, false, &mut strip),
+            QcStatus::Detecting(qc_protocol::detect::Stage::StepUp(2)),
+        );
+        Ok(())
+    }
+
+    fn probe_failed(canvas: &mut Canvas) -> Result<()> {
+        let mut strip = Vec::new();
+        ui::draw_probe(
+            canvas,
+            &tabs(Tab::Qc2, Level::Tabs, false, &mut strip),
+            QcStatus::Failed(qc_protocol::qc2::Failure::NoEntry),
+        );
+        Ok(())
+    }
+
+    fn scp_page(canvas: &mut Canvas, page: ui::Scp) -> Result<()> {
+        let mut strip = Vec::new();
+        ui::draw_scp(
+            canvas,
+            &tabs(Tab::Scp, Level::Tabs, false, &mut strip),
+            &page,
+        );
+        Ok(())
+    }
+
+    fn scp_output(canvas: &mut Canvas) -> Result<()> {
+        let mut selection = firmware_core::scp::Selection::new(scp_fixture_adapter())
+            .context("SCP fixture selection")?;
+        selection.reset_to(9_000, 2_000);
+        scp_page(
+            canvas,
+            ui::Scp {
+                probing: false,
+                mode: QcMode::Plain,
+                findings: Some(ScpFindings::Confirmed),
+                status: Some(single_wire_drive::Status::Output {
+                    output: single_wire_drive::Output::Scp(selection.output()),
+                    applied: true,
+                }),
+                selection: Some(selection),
+                focus: Some(firmware_core::buttons::PpsFocus::Current),
+                active: true,
+                reading: Some(Reading {
+                    mv: 9_020,
+                    ma: 1_480,
+                }),
+            },
+        )
+    }
+
+    fn scp_failed(canvas: &mut Canvas) -> Result<()> {
+        scp_page(
+            canvas,
+            ui::Scp {
+                probing: false,
+                mode: QcMode::Plain,
+                findings: Some(ScpFindings::Unverified),
+                status: Some(single_wire_drive::Status::Failed(
+                    single_wire_drive::Failure::Wire(single_wire_protocols::Error::Crc),
+                )),
+                selection: None,
+                focus: None,
+                active: false,
+                reading: None,
+            },
+        )
+    }
+
+    fn scp_probing(canvas: &mut Canvas) -> Result<()> {
+        scp_page(
+            canvas,
+            ui::Scp {
+                probing: true,
+                mode: QcMode::Plain,
+                findings: None,
+                status: Some(single_wire_drive::Status::Reading),
+                selection: None,
+                focus: None,
+                active: false,
+                reading: None,
+            },
+        )
+    }
+
+    fn fcp_page(canvas: &mut Canvas, page: ui::Fcp) -> Result<()> {
+        let mut strip = Vec::new();
+        ui::draw_fcp(
+            canvas,
+            &tabs(Tab::Fcp, Level::Tabs, false, &mut strip),
+            &page,
+        );
+        Ok(())
+    }
+
+    fn fcp_choosing(canvas: &mut Canvas) -> Result<()> {
+        let adapter = single_wire_protocols::fcp::Adapter::new(&[5_000, 9_000], Some(18_500))
+            .context("FCP adapter")?;
+        fcp_page(
+            canvas,
+            ui::Fcp {
+                mode: QcMode::Plain,
+                probing: false,
+                preview: Some(1),
+                adapter: Some(adapter),
+                request: Some(5_000),
+                status: Some(single_wire_drive::Status::Output {
+                    output: single_wire_drive::Output::Fcp(
+                        single_wire_protocols::fcp::Output::new(adapter, 5_000)
+                            .context("FCP output")?,
+                    ),
+                    applied: false,
+                }),
+            },
+        )
+    }
+
+    fn fcp_failed(canvas: &mut Canvas) -> Result<()> {
+        use single_wire_protocols::control::{ControlError, RequestError};
+        fcp_page(
+            canvas,
+            ui::Fcp {
+                mode: QcMode::Plain,
+                probing: false,
+                preview: None,
+                adapter: None,
+                request: None,
+                status: Some(single_wire_drive::Status::Failed(
+                    single_wire_drive::Failure::Control(ControlError::Request(RequestError::Power)),
+                )),
+            },
+        )
+    }
+
+    fn afc_untested(canvas: &mut Canvas) -> Result<()> {
+        let mut strip = Vec::new();
+        ui::draw_afc(
+            canvas,
+            &tabs(Tab::Afc, Level::Tabs, false, &mut strip),
+            &ui::Afc {
+                mode: QcMode::Plain,
+                probing: false,
+                preview: None,
+                adapter: None,
+                request: None,
+                status: Some(single_wire_drive::Status::Failed(
+                    single_wire_drive::Failure::Silent,
+                )),
+            },
+        );
+        Ok(())
+    }
+
+    fn calibration_zero(canvas: &mut Canvas) -> Result<()> {
+        let wizard = Wizard {
+            refusal: Some(firmware_core::calibration::Refusal::Load),
+            ..Wizard::new(Calibration::default())
+        };
+        ui::draw_calibration(
+            canvas,
+            &Header::Settings,
+            &wizard,
+            Some(Reading { mv: 5_000, ma: 120 }),
+        );
+        Ok(())
     }
 
     // Moving the serial must preserve the stock format for erased, short and
