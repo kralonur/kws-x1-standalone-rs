@@ -18,40 +18,40 @@ clap = "4.6.10"
 cortex-m = "0.7.10"
 cortex-m-rt = "0.7.7"
 embassy-executor = "0.10.0"
-embassy-hc32 = { git = "https://github.com/kralonur/hc32f460-embassy-rs", rev = "08a2603185d5acd05fda156e9cef468d47526be1" }
-embassy-sync = "0.8.0"
-embassy-time = "0.5.1"
+embassy-hc32 = { git = "https://github.com/kralonur/hc32f460-embassy-rs", rev = "1aac1cd591b0a2ef173e2541759d30f55dbb4d37" }
+embassy-sync = "0.9.0"
+embassy-time = "0.5.2"
 embedded-graphics = "0.8.2"
 embedded-hal-async = "1.0.0"
 firmware-core = { path = "firmware-core" }
 firmware-image = { path = "firmware-image" }
 fusb302-pd = { path = "fusb302-pd" }
 git-version = "0.3.9"
+hc32f460-pac = { git = "https://github.com/kralonur/hc32f460-embassy-rs", rev = "1aac1cd591b0a2ef173e2541759d30f55dbb4d37" }
 heatshrink = "0.2.0"
-hc32f460-pac = { git = "https://github.com/kralonur/hc32f460-embassy-rs", rev = "08a2603185d5acd05fda156e9cef468d47526be1" }
 hidapi = "2.6.7"
 image-webp = "0.2.5"
 libm = "0.2.16"
 log-viewer = { path = "log-viewer" }
-lzma-rust2 = "0.22.0"
+lzma-rust2 = "0.26.0"
 # Only the 1024-point FFT tables: members enable `size-1024`.
 microfft = { version = "0.6.0", default-features = false }
-object = "0.40.0"
+object = "0.41.1"
 panic-halt = "1.0.0"
-pd-protocol = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "414ef4489541b3dfa5f64b25dd0e6f3961a714c1" }
-qc-protocol = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "414ef4489541b3dfa5f64b25dd0e6f3961a714c1" }
-serde = "1.0.229"
+pd-protocol = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "388bf891d3060b7a469e26d4572491dd983caaa5" }
+qc-protocol = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "388bf891d3060b7a469e26d4572491dd983caaa5" }
+serde = "1.0.230"
 serde-wasm-bindgen = "0.6.5"
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 sha2 = "0.11.3"
-single-wire-protocols = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "414ef4489541b3dfa5f64b25dd0e6f3961a714c1" }
+single-wire-protocols = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "388bf891d3060b7a469e26d4572491dd983caaa5" }
 tempfile = "3.27.0"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
-u8g2-fonts = "0.8.0"
+u8g2-fonts = "0.9.1"
 usb-device = { version = "0.3.3", default-features = false }
-usbpd = { git = "https://github.com/kralonur/usbpd", rev = "4e6ba26851aee66a6b7cc90165d5063097094b53" }
-usbpd-traits = { git = "https://github.com/kralonur/usbpd", rev = "4e6ba26851aee66a6b7cc90165d5063097094b53" }
+usbpd = { git = "https://github.com/kralonur/usbpd", rev = "f52a5004c7e43202927e7f3b26e5257b495a7020" }
+usbpd-traits = { git = "https://github.com/kralonur/usbpd", rev = "f52a5004c7e43202927e7f3b26e5257b495a7020" }
 wasm-bindgen = "0.2.130"
 
 # Size optimization keeps the application below the preserved graphics bank.
