@@ -4,7 +4,7 @@ Open Rust firmware for the **KOWSI KWS-X1** USB-C power meter. Replaces the
 meter’s application while keeping the factory USB bootloader intact. Not
 affiliated with or endorsed by KOWSI.
 
-[Flashing](docs/flashing.md) · [Meter guide](docs/meter-guide.md) · [Screen gallery (29)](docs/meter-guide.md#screens) · [Charging Logs](#charging-logs) · [Protocols](docs/protocols.md) · [Development](docs/development.md)
+[Flashing](docs/flashing.md) · [Meter guide](docs/meter-guide.md) · [Screen gallery (29)](docs/meter-guide.md#screens) · [Charging Logs](#charging-logs) · [Web Viewer](https://kralonur.github.io/kws-x1-standalone-rs/) · [Protocols](docs/protocols.md) · [Development](docs/development.md)
 
 | [Overview](docs/meter-guide.md#1-overview) | [PD Profiles](docs/meter-guide.md#6-pd-profiles) |
 | :---: | :---: |
@@ -67,9 +67,15 @@ you stop it.
 
 To export, disconnect the output, set the slider to **OFF/PASS**, and hold
 **Left + Right** while plugging the meter into a PC USB port. The read-only
-**CHARGE LOG** drive contains voltage/current (`VI*.CSV`) and, when available,
-passive PD (`PD*.CSV`) files. See the [meter guide](docs/meter-guide.md#charging-logs)
-and [Charging Log screens](docs/meter-guide.md#charging-log-screens) for formats,
+**CHARGE LOG** drive contains voltage/current (`VI*.CSV`), passive PD
+(`PD*.CSV`), `STATUS.TXT`, and `STORAGE.BIN` (including compressed page
+snapshots).
+
+Open the hosted **[Web Viewer](https://kralonur.github.io/kws-x1-standalone-rs/)**
+to inspect `STORAGE.BIN` or exported CSVs directly in your browser without
+installing anything — it runs 100% locally via WebAssembly and never uploads
+your files. See the [meter guide](docs/meter-guide.md#charging-logs) and
+[Charging Log screens](docs/meter-guide.md#charging-log-screens) for formats,
 storage limits, and clearing.
 
 ## Documentation

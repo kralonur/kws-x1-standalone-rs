@@ -34,12 +34,14 @@ cargo test --locked -p log-viewer --features logger --lib --example screens
 cargo test --locked -p firmware-pack --test cli
 ```
 
-For the local browser log & snapshot viewer (`web/`), install the `wasm32-unknown-unknown` target, `wasm-bindgen-cli`, and `pnpm`:
+For the browser log & snapshot viewer (`web/`, deployed automatically to
+GitHub Pages at <https://kralonur.github.io/kws-x1-standalone-rs/>), install
+the `wasm32-unknown-unknown` target, `wasm-bindgen-cli`, and `pnpm`:
 
 ```sh
 cd web
 pnpm install --frozen-lockfile
-pnpm run format:check && pnpm run lint && pnpm run check && pnpm run build
+pnpm run build && pnpm run format:check && pnpm run lint && pnpm run check
 ```
 
 Run these test commands on the host, without an embedded `--target`.

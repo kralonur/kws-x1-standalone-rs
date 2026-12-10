@@ -234,8 +234,11 @@ sector stays free for recording; otherwise the meter shows `LOGGER FULL - EXPORT
 Clear Logs erases snapshots too.
 
 Snapshots are stored compressed in `STORAGE.BIN` and listed there as
-`SNAPSHT` sectors in `STATUS.TXT`. To redraw them on a PC, export the drive
-and run, from this repository:
+`SNAPSHT` sectors in `STATUS.TXT`. To view logs and redraw snapshots without
+installing anything, drop `STORAGE.BIN` into the hosted
+[Web Viewer](https://kralonur.github.io/kws-x1-standalone-rs/) (runs locally
+in your browser via WebAssembly; nothing is uploaded). To redraw snapshots from
+the command line in this repository instead, run:
 
 ```sh
 cargo run -p log-viewer --example screens --features logger --locked -- snapshots /path/to/STORAGE.BIN snapshots
