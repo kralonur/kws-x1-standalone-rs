@@ -156,7 +156,7 @@ mod values {
     fn supply(r: &mut Reader<'_>) -> Option<Option<Supply>> {
         let some = flag(r)?;
         let (mv, ma) = (r.u16()?, r.u16()?);
-        let kind = [Kind::Fixed, Kind::Pps, Kind::Avs][usize::from(r.u8()?)];
+        let kind = *[Kind::Fixed, Kind::Pps, Kind::Avs].get(usize::from(r.u8()?))?;
         Some(some.then_some(Supply { mv, ma, kind }))
     }
 
@@ -2003,7 +2003,13 @@ fn snapshots(storage: &Path, directory: &Path) -> Result<()> {
             eprintln!("{name}: unknown format, skipped");
             continue;
         };
-        let (canvas, full, text) = redraw(&saved)?;
+        // A damaged snapshot can hold values the meter never shows, which
+        // the page code may not handle; skip it and keep the others.
+        let redrawn = std::panic::catch_unwind(|| redraw(&saved));
+        let Ok(Ok((canvas, full, text))) = redrawn else {
+            eprintln!("{name}: damaged, skipped");
+            continue;
+        };
         save(directory, &name, &canvas)?;
         if let Some(full) = full {
             save(directory, &format!("{name}_full"), &full)?;
