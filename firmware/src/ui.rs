@@ -484,11 +484,14 @@ impl Label {
 
 /// A frame to draw on, which may also record the page for a snapshot.
 pub trait Target: DrawTarget<Color = Rgb565> {
+    /// Only logger builds record snapshots.
+    #[cfg_attr(not(feature = "logger"), allow(dead_code))]
     fn snapshot(&mut self) -> Option<&mut firmware_core::snapshot::Snapshot>;
 }
 
 /// Add a string [`text`] draws to `snapshot`. Kept out of line, so the
 /// logger build can link it into the upper region with the snapshot code.
+#[cfg(feature = "logger")]
 #[inline(never)]
 fn record(
     snapshot: &mut firmware_core::snapshot::Snapshot,
@@ -519,6 +522,7 @@ fn text<D: Target>(
     horizontal: HorizontalAlignment,
     color: Rgb565,
 ) -> i32 {
+    #[cfg(feature = "logger")]
     if let Some(snapshot) = target.snapshot() {
         record(snapshot, font, content, position, horizontal, color);
     }
@@ -3753,6 +3757,7 @@ pub fn draw_detail<D: Target, const WIDTH: usize>(
     let mut rows = 0u16;
     let mut view = ListView::default();
     for (section, lines) in sections.enumerate() {
+        #[cfg(feature = "logger")]
         if let Some(snapshot) = target.snapshot() {
             snapshot.section(&lines);
         }
