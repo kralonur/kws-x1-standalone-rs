@@ -136,6 +136,11 @@ impl Snapshot {
     /// Add the inputs a page renderer drew from.
     #[inline(never)]
     pub fn values(&mut self, values: &Values) {
+        // Keep the tag and payload together, even when the snapshot is cut.
+        if self.len + 2 + values.len >= BYTES {
+            self.raw[FLAGS_AT] |= TRUNCATED;
+            return;
+        }
         self.has_values = true;
         self.push(&[VALUES, values.len as u8]);
         self.push(&values.raw[..values.len]);
@@ -272,45 +277,59 @@ pub struct Saved<'a> {
 }
 
 impl<'a> Saved<'a> {
-    /// Parse a snapshot's raw bytes, or `None` for another format.
+    /// Parse a complete snapshot of this format. A snapshot cut at the
+    /// writer's size limit is valid: it still ends on an entry boundary.
     pub fn parse(raw: &'a [u8]) -> Option<Self> {
         let (&[format, page, flags, t0, t1, u0, u1, u2, u3, n], rest) = raw.split_first_chunk()?;
-        let version = rest.get(..usize::from(n))?;
-        (format == FORMAT).then_some(Self {
+        if format != FORMAT {
+            return None;
+        }
+        let (version, entries) = rest.split_at_checked(usize::from(n))?;
+        let mut tail = entries;
+        while tail != [0] {
+            (_, tail) = Self::entry(tail)?;
+        }
+        Some(Self {
             page,
             flags,
             top: u16::from_le_bytes([t0, t1]),
             uptime_s: u32::from_le_bytes([u0, u1, u2, u3]),
             version,
-            entries: &rest[usize::from(n)..],
+            entries,
         })
     }
 
-    /// The entries in the order drawn, up to the end or the first bad one.
+    fn entry(rest: &'a [u8]) -> Option<(Entry<'a>, &'a [u8])> {
+        let (&[tag, n], tail) = rest.split_first_chunk()?;
+        let fields = if tag == TEXT { TEXT_FIELDS } else { 0 };
+        let (head, tail) = tail.split_at_checked(fields + usize::from(n))?;
+        let (fields, text) = head.split_at(fields);
+        let entry = match (tag, fields) {
+            (VALUES, _) => {
+                let (&kind, fields) = text.split_first()?;
+                Entry::Values(kind, Reader(fields))
+            }
+            (ROW | TITLE, _) => Entry::Row(tag == TITLE, text),
+            (TEXT, &[x0, x1, y0, y1, c0, c1, w, h, align]) => Entry::Text(Text {
+                x: i16::from_le_bytes([x0, x1]),
+                y: i16::from_le_bytes([y0, y1]),
+                color: u16::from_le_bytes([c0, c1]),
+                font: (w, h),
+                align,
+                text,
+            }),
+            _ => return None,
+        };
+        Some((entry, tail))
+    }
+
+    /// The entries in the order drawn.
     pub fn entries(&self) -> impl Iterator<Item = Entry<'a>> {
         let mut rest = self.entries;
         core::iter::from_fn(move || {
-            let (&[tag, n], tail) = rest.split_first_chunk()?;
-            let fields = if tag == TEXT { TEXT_FIELDS } else { 0 };
-            let (head, tail) = tail.split_at_checked(fields + usize::from(n))?;
+            let (entry, tail) = Self::entry(rest)?;
             rest = tail;
-            let (fields, text) = head.split_at(fields);
-            match (tag, fields) {
-                (VALUES, _) => {
-                    let (&kind, fields) = text.split_first()?;
-                    Some(Entry::Values(kind, Reader(fields)))
-                }
-                (ROW | TITLE, _) => Some(Entry::Row(tag == TITLE, text)),
-                (TEXT, &[x0, x1, y0, y1, c0, c1, w, h, align]) => Some(Entry::Text(Text {
-                    x: i16::from_le_bytes([x0, x1]),
-                    y: i16::from_le_bytes([y0, y1]),
-                    color: u16::from_le_bytes([c0, c1]),
-                    font: (w, h),
-                    align,
-                    text,
-                })),
-                _ => None,
-            }
+            Some(entry)
         })
     }
 

@@ -6,14 +6,13 @@
 //! writes lossless WebPs with the release firmware's Charging Logs UI.
 //!
 //! `... -- snapshots <STORAGE.BIN> <directory>` redraws the page snapshots
-//! saved on a meter instead, as a WebP and a text file each. Snapshots that
-//! name another commit are redrawn by that commit's copy of this tool.
+//! saved on a meter instead, as a WebP and a text file each. Add
+//! `--commit <hash>` to select only snapshots from that firmware commit.
 
 use std::convert::Infallible;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::AtomicU32;
 
 use anyhow::{Context, Result};
@@ -1989,54 +1988,47 @@ fn clean_commit(raw: &[u8]) -> Option<&str> {
     let (&len, version) = raw.get(snapshot::VERSION_AT..)?.split_first()?;
     let version = std::str::from_utf8(version.get(..usize::from(len))?).ok()?;
     let (_, commit) = version.split_once(' ')?;
-    (!commit.ends_with('+')).then_some(commit)
+    // Git uses at least 12 digits for our build IDs, and up to 64 for SHA-256.
+    ((12..=64).contains(&commit.len()) && commit.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then_some(commit)
 }
 
-/// Redraw the snapshots from `commit`'s firmware with that commit's copy of
-/// this tool, checked out and built once under `target/snapshot-tools`.
-fn redraw_with(commit: &str, storage: &Path, directory: &Path) -> Result<()> {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .context("no repository")?;
-    let tools = repo.join("target/snapshot-tools");
-    let tree = tools.join(commit);
-    if !tree.exists() {
-        println!("building the snapshot tool of commit {commit}");
-        run(Command::new("git")
-            .arg("-C")
-            .arg(repo)
-            .args(["worktree", "add", "--quiet", "--detach"])
-            .arg(&tree)
-            .arg(commit))?;
+/// Assemble journal chunks in recording order. An incomplete snapshot keeps
+/// its number but cannot absorb chunks from the next snapshot.
+fn snapshot_raws<'a>(chunks: impl Iterator<Item = (usize, &'a [u8])>) -> Vec<Option<Vec<u8>>> {
+    use firmware_core::charging_log as log;
+    let mut raws = Vec::new();
+    for (index, packed) in chunks {
+        if index == 0 {
+            raws.push(Some(Vec::new()));
+        }
+        let Some(slot) = raws.last_mut() else {
+            continue;
+        };
+        let Some(bytes) = slot else { continue };
+        let mut out = [0; log::PD_BLOCK + 1];
+        match log::unpack(packed, &mut out) {
+            Some(raw)
+                if bytes.len() == index * log::PD_BLOCK
+                    && (1..=log::PD_BLOCK).contains(&raw.len())
+                    && bytes.len() + raw.len() <= snapshot::BYTES =>
+            {
+                bytes.extend_from_slice(raw);
+            }
+            _ => *slot = None,
+        }
     }
-    run(
-        Command::new(std::env::var_os("CARGO").unwrap_or("cargo".into()))
-            .current_dir(&tree)
-            .env("CARGO_TARGET_DIR", tools.join("target"))
-            .args(["run", "--quiet", "-p", "firmware-core"])
-            .args(["--example", "screens", "--features", "logger", "--locked"])
-            .args(["--", "snapshots"])
-            .arg(std::path::absolute(storage)?)
-            .arg(std::path::absolute(directory)?)
-            .args(["--commit", commit]),
-    )
+    raws
 }
 
-fn run(command: &mut Command) -> Result<()> {
-    let status = command
-        .status()
-        .with_context(|| format!("running {command:?}"))?;
-    anyhow::ensure!(status.success(), "{command:?}: {status}");
-    Ok(())
-}
-
-/// Redraw every snapshot in a charging log's `STORAGE.BIN`, numbered in the
-/// order they were saved, each with the page code of the commit that saved
-/// it. With `only`, draw just that commit's snapshots, here.
+/// Redraw snapshots with this checkout's page code. `only` limits the
+/// selection without changing the numbering or choosing any code to execute.
 fn snapshots(storage: &Path, directory: &Path, only: Option<&str>) -> Result<()> {
     use firmware_core::charging_log as log;
     use firmware_core::snapshot::Saved;
     let bytes = std::fs::read(storage).with_context(|| format!("reading {}", storage.display()))?;
+    std::fs::create_dir_all(directory)
+        .with_context(|| format!("creating {}", directory.display()))?;
     let segment = |sector: &[u8]| u32::from_le_bytes(sector[8..12].try_into().unwrap_or_default());
     let mut sectors: Vec<&[u8]> = bytes
         .as_chunks::<{ log::SECTOR }>()
@@ -2046,41 +2038,21 @@ fn snapshots(storage: &Path, directory: &Path, only: Option<&str>) -> Result<()>
         .filter(|sector| log::snapshots(sector))
         .collect();
     sectors.sort_by_key(|sector| segment(sector));
-    // Chunk 0 starts each snapshot; the rest follow in order.
-    let mut raws: Vec<Vec<u8>> = Vec::new();
-    for (index, packed) in sectors.into_iter().flat_map(log::snapshot_chunks) {
-        let mut out = [0; log::PD_BLOCK + 1];
-        let raw = log::unpack(packed, &mut out).context("corrupt snapshot chunk")?;
-        match raws.last_mut() {
-            Some(last) if index != 0 => last.extend_from_slice(raw),
-            _ => raws.push(raw.to_vec()),
-        }
-    }
-    // Other commits' snapshots go to their own tool; if that fails, this
-    // one draws them as well as it can.
-    let mut others: Vec<&str> = raws
-        .iter()
-        .filter_map(|raw| clean_commit(raw))
-        .filter(|commit| only.is_none() && *commit != COMMIT)
-        .collect();
-    others.sort_unstable();
-    others.dedup();
-    others.retain(|commit| match redraw_with(commit, storage, directory) {
-        Ok(()) => true,
-        Err(error) => {
-            eprintln!("commit {commit}: {error:#}; redrawing with this tool");
-            false
-        }
-    });
+    let raws = snapshot_raws(sectors.into_iter().flat_map(log::snapshot_chunks));
+    let mut drawn = 0;
     for (number, raw) in raws.iter().enumerate() {
         let name = format!("snapshot_{:03}", number + 1);
-        let commit = clean_commit(raw);
-        let elsewhere = commit.is_some_and(|commit| others.contains(&commit));
-        if elsewhere || only.is_some_and(|only| commit != Some(only)) {
+        let commit = raw.as_deref().and_then(clean_commit);
+        if only.is_some_and(|only| commit != Some(only)) {
             continue;
         }
-        let Some(saved) = Saved::parse(raw) else {
-            eprintln!("{name}: unknown format, skipped");
+        if let Some(commit) = commit.filter(|&commit| commit != COMMIT) {
+            eprintln!(
+                "{name}: firmware commit {commit} differs; use its trusted checkout for an exact redraw"
+            );
+        }
+        let Some(saved) = raw.as_deref().and_then(Saved::parse) else {
+            eprintln!("{name}: damaged or unknown format, skipped");
             continue;
         };
         // A damaged snapshot can hold values the meter never shows, which
@@ -2096,10 +2068,9 @@ fn snapshots(storage: &Path, directory: &Path, only: Option<&str>) -> Result<()>
         }
         let path = directory.join(format!("{name}.txt"));
         std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
+        drawn += 1;
     }
-    if only.is_none() {
-        println!("{} snapshots", raws.len());
-    }
+    println!("{drawn} snapshots redrawn");
     Ok(())
 }
 
@@ -2112,8 +2083,13 @@ fn main() -> Result<()> {
         let (Some(storage), Some(directory)) = (args.next(), args.next()) else {
             anyhow::bail!("usage: screens snapshots <STORAGE.BIN> <directory>");
         };
-        // `--commit <hash>`: only that commit's snapshots, drawn here.
-        let only = args.next().filter(|arg| arg == "--commit").and(args.next());
+        let only = match (args.next().as_deref(), args.next(), args.next()) {
+            (None, None, None) => None,
+            (Some("--commit"), Some(commit), None) => Some(commit),
+            _ => anyhow::bail!(
+                "usage: screens snapshots <STORAGE.BIN> <directory> [--commit <hash>]"
+            ),
+        };
         return snapshots(Path::new(&storage), Path::new(&directory), only.as_deref());
     }
     let directory = PathBuf::from(first);
@@ -2164,6 +2140,39 @@ mod tests {
     use firmware_core::settings::ScpFindings;
     use firmware_core::snapshot::{NOT_DETAIL, SCROLLING, Saved};
     use pd_protocol::{pd_partner::Answer, pd_port::Identity};
+
+    // A missing chunk or unfinished write must not consume the next snapshot.
+    #[test]
+    fn snapshot_export_recovers_after_missing_chunks() {
+        use firmware_core::charging_log as log;
+        let mut snap = Box::new(Snapshot::EMPTY);
+        snap.start(Detail::Charger as u8, 0, 0, 1, "test");
+        for _ in 0..2 {
+            snap.section(&[[b'A'; 40]; 8]);
+        }
+        let mut sector = log::snapshot_header(0).map(u32::to_le_bytes).concat();
+        for (index, raw) in snap.chunks(log::PD_BLOCK).enumerate() {
+            let mut words = [0; log::PD_BLOCK_WORDS];
+            let n = log::seal_snapshot(raw, index as u32, &mut words).unwrap();
+            sector.extend(words[..n].iter().flat_map(|word| word.to_le_bytes()));
+        }
+        let chunks: Vec<_> = log::snapshot_chunks(&sector).collect();
+        let raws = snapshot_raws(
+            [chunks[0], chunks[2], chunks[0]]
+                .into_iter()
+                .chain(chunks.iter().copied()),
+        );
+        assert_eq!(raws.len(), 3);
+        assert!(raws[0].is_none()); // Middle chunk was lost.
+        assert!(Saved::parse(raws[1].as_deref().unwrap()).is_none()); // No end marker.
+        assert_eq!(
+            Saved::parse(raws[2].as_deref().unwrap())
+                .unwrap()
+                .rows()
+                .count(),
+            16
+        );
+    }
 
     // A snapshot must redraw the exact pixels the meter showed, or the PC
     // pictures would silently disagree with the screen.
