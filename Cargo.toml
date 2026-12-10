@@ -34,19 +34,19 @@ lzma-rust2 = "0.22.0"
 microfft = { version = "0.6.0", default-features = false }
 object = "0.40.0"
 panic-halt = "1.0.0"
-pd-protocol = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "2c3d511cb7214f1db9f5e3528900e1fd9d1bc323" }
-qc-protocol = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "2c3d511cb7214f1db9f5e3528900e1fd9d1bc323" }
+pd-protocol = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "414ef4489541b3dfa5f64b25dd0e6f3961a714c1" }
+qc-protocol = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "414ef4489541b3dfa5f64b25dd0e6f3961a714c1" }
 serde = "1.0.229"
 serde_json = "1.0.154"
 sha2 = "0.11.3"
-single-wire-protocols = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "cdd11012eab7dffd00ca90942014c64c9bf39f1c" }
+single-wire-protocols = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "414ef4489541b3dfa5f64b25dd0e6f3961a714c1" }
 tempfile = "3.27.0"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 u8g2-fonts = "0.8.0"
 usb-device = { version = "0.3.3", default-features = false }
-usbpd = { git = "https://github.com/kralonur/usbpd", rev = "16b13a23dafad6c5dd0c18801ee978b785730f83" }
-usbpd-traits = { git = "https://github.com/kralonur/usbpd", rev = "16b13a23dafad6c5dd0c18801ee978b785730f83" }
+usbpd = { git = "https://github.com/kralonur/usbpd", rev = "4e6ba26851aee66a6b7cc90165d5063097094b53" }
+usbpd-traits = { git = "https://github.com/kralonur/usbpd", rev = "4e6ba26851aee66a6b7cc90165d5063097094b53" }
 
 # Size optimization keeps the application below the preserved graphics bank.
 # This is the source firmware's release profile, not a new hardware qualification.

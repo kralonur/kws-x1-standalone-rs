@@ -1003,7 +1003,7 @@ checksum = "a513e167849a384b7f9b746e517604398518590a9142f4846a32e3c2a4de7b11"
 [[package]]
 name = "pd-protocol"
 version = "0.1.0"
-source = "git+https://github.com/kralonur/embedded-charging-protocols-rs?rev=2c3d511cb7214f1db9f5e3528900e1fd9d1bc323#2c3d511cb7214f1db9f5e3528900e1fd9d1bc323"
+source = "git+https://github.com/kralonur/embedded-charging-protocols-rs?rev=414ef4489541b3dfa5f64b25dd0e6f3961a714c1#414ef4489541b3dfa5f64b25dd0e6f3961a714c1"
 dependencies = [
  "usbpd",
  "usbpd-traits",
@@ -1060,7 +1060,7 @@ dependencies = [
 [[package]]
 name = "qc-protocol"
 version = "0.1.0"
-source = "git+https://github.com/kralonur/embedded-charging-protocols-rs?rev=2c3d511cb7214f1db9f5e3528900e1fd9d1bc323#2c3d511cb7214f1db9f5e3528900e1fd9d1bc323"
+source = "git+https://github.com/kralonur/embedded-charging-protocols-rs?rev=414ef4489541b3dfa5f64b25dd0e6f3961a714c1#414ef4489541b3dfa5f64b25dd0e6f3961a714c1"
 
 [[package]]
 name = "quick-error"
@@ -1230,7 +1230,7 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 [[package]]
 name = "single-wire-protocols"
 version = "0.1.0"
-source = "git+https://github.com/kralonur/embedded-charging-protocols-rs?rev=cdd11012eab7dffd00ca90942014c64c9bf39f1c#cdd11012eab7dffd00ca90942014c64c9bf39f1c"
+source = "git+https://github.com/kralonur/embedded-charging-protocols-rs?rev=414ef4489541b3dfa5f64b25dd0e6f3961a714c1#414ef4489541b3dfa5f64b25dd0e6f3961a714c1"
 dependencies = [
  "crc",
  "thiserror",
@@ -1436,7 +1436,7 @@ dependencies = [
 [[package]]
 name = "usbpd"
 version = "2.0.0"
-source = "git+https://github.com/kralonur/usbpd?rev=16b13a23dafad6c5dd0c18801ee978b785730f83#16b13a23dafad6c5dd0c18801ee978b785730f83"
+source = "git+https://github.com/kralonur/usbpd?rev=4e6ba26851aee66a6b7cc90165d5063097094b53#4e6ba26851aee66a6b7cc90165d5063097094b53"
 dependencies = [
  "byteorder",
  "embassy-futures",
@@ -1450,7 +1450,7 @@ dependencies = [
 [[package]]
 name = "usbpd-traits"
 version = "2.0.0"
-source = "git+https://github.com/kralonur/usbpd?rev=16b13a23dafad6c5dd0c18801ee978b785730f83#16b13a23dafad6c5dd0c18801ee978b785730f83"
+source = "git+https://github.com/kralonur/usbpd?rev=4e6ba26851aee66a6b7cc90165d5063097094b53#4e6ba26851aee66a6b7cc90165d5063097094b53"
 
 [[package]]
 name = "utf8parse"
