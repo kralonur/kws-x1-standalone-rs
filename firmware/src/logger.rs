@@ -23,9 +23,6 @@ const QUEUE_CAPACITY: usize = 32;
 const DRAIN_LIMIT: usize = 4;
 // PD tags use the top 24 bits for the packet ID.
 const MAX_EVENT_ID: u32 = 0x00ff_ffff;
-// PD tag 8 is a loss count and fragment kind 9 is RX stop.
-const DROP_TAG: u32 = 8;
-const STOP_KIND: u32 = 9;
 const FULL: &str = "LOGGER FULL - EXPORT";
 const SESSION_LIMIT: &str = "LOGGER SESSION LIMIT";
 const PD_FULL: &str = "PD FULL - VI RECORDING";
@@ -80,7 +77,7 @@ pub fn pd_packet(bytes: &[u8]) {
         return;
     };
     let mut words = [0; format::PACKET_WORDS];
-    words[0] = u32::from(header) | (u32::from(token >> 5) << 16);
+    words[0] = u32::from(header) | (u32::from(token >> 5) << format::PD_SOP_SHIFT);
     for (word, object) in words[1..].iter_mut().zip(objects.as_chunks::<4>().0) {
         *word = u32::from_le_bytes(*object);
     }
@@ -98,7 +95,7 @@ pub fn pd_stopped() {
             at: embassy_time::Instant::now().as_millis(),
             words: [1; format::PACKET_WORDS],
             count: 1,
-            kind: STOP_KIND,
+            kind: format::PD_STOP_KIND,
         });
     }
 }
@@ -297,7 +294,7 @@ impl Writer {
                 continue;
             }
             let bus = I2C3.lock().await;
-            let tag = (self.event_id << 8) | event.kind;
+            let tag = (self.event_id << format::PD_PACKET_ID_SHIFT) | event.kind;
             if !self.push_pd(elapsed, tag, &event.words[..event.count]) {
                 return;
             }
@@ -314,7 +311,7 @@ impl Writer {
             self.fail("LOGGER TIME LIMIT");
             return;
         }
-        if dropped != 0 && !self.push_pd(elapsed, DROP_TAG, &[dropped]) {
+        if dropped != 0 && !self.push_pd(elapsed, format::PD_DROP_TAG, &[dropped]) {
             return;
         }
         if self.stopping {

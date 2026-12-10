@@ -238,7 +238,7 @@ Snapshots are stored compressed in `STORAGE.BIN` and listed there as
 and run, from this repository:
 
 ```sh
-cargo run -p firmware-core --example screens --features logger --locked -- snapshots /path/to/STORAGE.BIN snapshots
+cargo run -p log-viewer --example screens --features logger --locked -- snapshots /path/to/STORAGE.BIN snapshots
 ```
 
 Each snapshot becomes `snapshot_NNN.webp` and `snapshot_NNN.txt`. For pages
@@ -286,7 +286,7 @@ some values and states are illustrative. These are layout examples, not
 hardware validation. To regenerate the gallery from the repository root:
 
 ```sh
-cargo run -p firmware-core --example screens --features logger --locked -- pictures
+cargo run -p log-viewer --example screens --features logger --locked -- pictures
 ```
 
 ### Charging Log screens

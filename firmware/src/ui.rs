@@ -115,7 +115,7 @@ const GROUP_DOT_PITCH: i32 = 10;
 /// The group dots' centre line, level with the tab labels' capitals.
 const GROUP_DOT_Y: i32 = TITLE_BASELINE - 5;
 /// Button hint baseline, along the bottom edge.
-const HINT_BASELINE: i32 = 131;
+pub(crate) const HINT_BASELINE: i32 = 131;
 /// Card corner radius.
 const CORNER: Size = Size::new(5, 5);
 /// Gap between a number and its unit, in pixels.
