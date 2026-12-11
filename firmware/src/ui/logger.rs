@@ -131,7 +131,7 @@ pub fn draw_boot_notice<D: Target>(target: &mut D, export: Result<(), &str>) {
             "Read-only - copy logs to PC",
             CYAN,
         ),
-        Err(reason) => notice(target, "! USB EXPORT BLOCKED", reason, Rgb565::RED),
+        Err(reason) => notice(target, "USB EXPORT BLOCKED!", reason, Rgb565::RED),
     }
 }
 
