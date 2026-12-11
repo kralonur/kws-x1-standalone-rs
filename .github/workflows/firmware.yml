@@ -38,7 +38,8 @@ jobs:
           cargo clippy --workspace --exclude firmware --all-targets --locked -- -D warnings
           cargo test -p firmware-pack --test cli --locked
           cargo test -p firmware-core --features logger --locked \
-            --test charging_logger --test logger_controls --test settings_store
+            --test charging_logger --test logger_controls --test settings_store \
+            --test afc_controls --test charger_scan
       - name: Build release firmware with Charging Logs and both unpackers
         run: |
           cargo build --release -p firmware --target thumbv7em-none-eabihf --features logger --locked

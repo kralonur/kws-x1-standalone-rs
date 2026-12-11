@@ -1752,11 +1752,17 @@ async fn meter_task(
                             let scp_section = offer + qc_sections;
                             let fcp_section = scp_section + 1;
                             let afc_section = fcp_section + 1;
+                            // Show a failed return to 5 V on the first screen,
+                            // without duplicating the section in the list or snapshot.
+                            let warning = afc.filter(|f| f.restore_failed()).map(|_| afc_section);
+                            let sections = warning.into_iter().chain(
+                                (0..partner + qc_sections + 3).filter(|&i| Some(i) != warning),
+                            );
                             ui::draw_detail(
                                 canvas,
                                 &header,
                                 detail,
-                                &mut (0..partner + qc_sections + 3).map(|section| {
+                                &mut sections.map(|section| {
                                     if section < offer {
                                         pd::partner_lines(observation, section)
                                     } else if section < scp_section {
@@ -1993,14 +1999,13 @@ async fn main(spawner: Spawner) {
     let mut settings = saved.unwrap_or_default();
     let requested = settings.next_boot;
     let resume = settings.resume;
-    let qc_findings = settings.qc_findings;
-    // A normal new attachment must not inherit another charger's SCP, FCP
-    // or AFC proof. Carry evidence only through the explicitly requested scan
-    // continuation.
+    // A normal new attachment must not inherit another charger's results.
+    // Carry evidence only through explicit scan continuations.
     let scan = matches!(
         requested,
         NextBoot::ScanQuickCharge { .. } | NextBoot::ScanPd | NextBoot::CableTest
     );
+    let qc_findings = settings.qc_findings.filter(|_| scan);
     let scp_findings = settings.scp_findings.filter(|_| scan);
     let scp_ratings = settings
         .scp_ratings

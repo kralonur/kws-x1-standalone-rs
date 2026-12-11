@@ -2084,10 +2084,20 @@ pub fn afc_charger_lines(
     };
     match findings {
         Some(AfcFindings::Detected | AfcFindings::Scanned(_)) => {
+            use firmware_core::afc::VoltageCheck;
+            if let Some(AfcFindings::Scanned(report)) = findings
+                && report.restore_failed
+            {
+                line(b"5V RETURN NOT VERIFIED");
+                line(b"UNPLUG AND RECONNECT");
+                // Back can cancel before the initial exchange has completed.
+                if report.v9 == VoltageCheck::NotTested {
+                    return rows;
+                }
+            }
             line(b"AFC DETECTED");
             line(b"5V EXCHANGE CHECKED");
             if let Some(AfcFindings::Scanned(report)) = findings {
-                use firmware_core::afc::VoltageCheck;
                 for (prefix, check) in [(b"9V: ".as_slice(), report.v9), (b"12V: ", report.v12)] {
                     let result = match check {
                         VoltageCheck::NotTested => b"NOT TESTED".as_slice(),
@@ -2097,8 +2107,6 @@ pub fn afc_charger_lines(
                     line(Label::new().push(prefix).push(result).as_str().as_bytes());
                 }
                 if report.restore_failed {
-                    line(b"5V RETURN NOT VERIFIED");
-                    line(b"UNPLUG AND RECONNECT");
                     return rows;
                 }
             } else {

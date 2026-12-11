@@ -127,7 +127,8 @@ afterwards. The meter requests 9 V or 12 V only after confirmation on the
 AFC page or as part of the user-started Full Scan, after successful 5 V
 entry. In the scan each voltage is verified separately, and the next
 request or PD restart requires measured default VBUS after AFC reset and
-line release. If that check times out, the scan retains the completed
+line release. Back cancels further tests but still waits for the same fresh
+VBUS check before a PD restart. If that check times out, the scan retains the completed
 results and asks the user to reconnect instead. AFC keeps D+ at 0.6 V and
 checks it at 0.5–0.7 V before transmitting.
 Without status reads or a decoded reply, measured VBUS confirms an output.

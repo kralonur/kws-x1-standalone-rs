@@ -228,9 +228,9 @@ impl Trigger {
             Some(QcTarget::FcpOutput { attempt, mv }) => {
                 Some((Protocol::Fcp, attempt, Some((mv, 0))))
             }
-            Some(QcTarget::Afc(attempt) | QcTarget::AfcScan(attempt)) => {
-                Some((Protocol::Afc, attempt, None))
-            }
+            Some(
+                QcTarget::Afc(attempt) | QcTarget::AfcScan(attempt) | QcTarget::AfcCancel(attempt),
+            ) => Some((Protocol::Afc, attempt, None)),
             Some(QcTarget::AfcOutput { attempt, mv }) => {
                 Some((Protocol::Afc, attempt, Some((mv, 0))))
             }
@@ -254,7 +254,7 @@ impl Trigger {
                 if *current == attempt && trigger.protocol() == protocol)
             {
                 let trigger = match target {
-                    Some(QcTarget::AfcScan(_)) => {
+                    Some(QcTarget::AfcScan(_) | QcTarget::AfcCancel(_)) => {
                         single_wire_drive::Trigger::start_afc_scan(now_ms, &mut self.drive)
                     }
                     _ => single_wire_drive::Trigger::start(protocol, now_ms, &mut self.drive),
@@ -262,6 +262,9 @@ impl Trigger {
                 self.state = State::Wire(attempt, trigger);
             }
             if let State::Wire(_, trigger) = &mut self.state {
+                if matches!(target, Some(QcTarget::AfcCancel(_))) {
+                    trigger.cancel_afc_scan();
+                }
                 return Status::wire(
                     protocol,
                     attempt,
@@ -448,6 +451,7 @@ impl Trigger {
                 | QcTarget::FcpOutput { .. }
                 | QcTarget::Afc(_)
                 | QcTarget::AfcScan(_)
+                | QcTarget::AfcCancel(_)
                 | QcTarget::AfcOutput { .. },
                 _,
             ) => return State::Off,

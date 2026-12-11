@@ -240,6 +240,12 @@ impl Trigger {
         }
     }
 
+    pub fn cancel_afc_scan(&mut self) {
+        if let Some(scan) = &mut self.afc_scan {
+            scan.cancel();
+        }
+    }
+
     pub fn protocol(&self) -> Protocol {
         self.run.protocol
     }

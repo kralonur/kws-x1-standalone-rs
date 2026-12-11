@@ -436,6 +436,10 @@ fn afc_check(bits: u32) -> Option<VoltageCheck> {
 }
 
 impl AfcFindings {
+    pub fn restore_failed(self) -> bool {
+        matches!(self, Self::Scanned(report) if report.restore_failed)
+    }
+
     /// The flash record keeping `findings`.
     pub fn record(findings: Option<Self>) -> u32 {
         let (kind, report) = match findings {
