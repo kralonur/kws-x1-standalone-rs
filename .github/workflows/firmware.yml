@@ -12,6 +12,9 @@ permissions:
 
 jobs:
   build:
+    strategy:
+      matrix:
+        task: [lint, test, logger, no-logger]
     runs-on: ubuntu-24.04
     # Bound compilation and offline packaging without the six-hour default.
     timeout-minutes: 20
@@ -31,59 +34,58 @@ jobs:
           rustup default stable
           rustup component add rustfmt clippy
           rustup target add thumbv7em-none-eabihf
-      - name: Validate firmware and packaging tools
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: github.ref_type != 'tag'
+        with:
+          key: firmware-${{ matrix.task }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check formatting and lint
+        if: matrix.task == 'lint'
         run: |
           cargo fmt --all -- --check
           cargo clippy -p firmware --all-features --target thumbv7em-none-eabihf --locked -- -D warnings
           cargo clippy --workspace --exclude firmware --all-targets --locked -- -D warnings
+      - name: Test packaging and firmware logic
+        if: matrix.task == 'test'
+        run: |
           cargo test -p firmware-pack --test cli --locked
           cargo test -p firmware-core --features logger --locked \
             --test charging_logger --test logger_controls --test settings_store \
             --test afc_controls --test charger_scan
-      - name: Build release firmware with Charging Logs and both unpackers
+      - name: Build firmware and both unpackers
+        if: matrix.task == 'logger' || matrix.task == 'no-logger'
         run: |
-          cargo build --release -p firmware --target thumbv7em-none-eabihf --features logger --locked
+          features=()
+          if [[ "${{ matrix.task }}" == logger ]]; then
+            features=(--features logger)
+          fi
+          # Keep the standalone unpacker before the USB build replaces it.
+          # Both builds can then reuse the same compiled dependencies.
+          cargo build --release -p firmware --target thumbv7em-none-eabihf --locked "${features[@]}"
+          cp target/thumbv7em-none-eabihf/release/unpacker target/standalone-unpacker
           cargo build --release -p firmware --bin unpacker --target thumbv7em-none-eabihf \
-            --target-dir target/usb --features logger,usb-install --locked
-      - name: Prepare and audit flashable firmware
+            --locked "${features[@]}" --features usb-install
+      - name: Package, audit and dry-run firmware
+        if: matrix.task == 'logger' || matrix.task == 'no-logger'
         run: |
           mkdir -p dist
           elf=target/thumbv7em-none-eabihf/release
-          usb=target/usb/thumbv7em-none-eabihf/release/unpacker
-          cargo run --release -p firmware-pack --locked -- pack \
-            --firmware "$elf/firmware" --unpacker "$elf/unpacker" --usb-unpacker "$usb" \
-            --out dist/firmware.X1C \
-            > dist/firmware-package.json
+          inputs=(--firmware "$elf/firmware" --unpacker target/standalone-unpacker --usb-unpacker "$elf/unpacker")
+          cargo run --release -p firmware-pack --locked -- pack "${inputs[@]}" \
+            --out dist/firmware.X1C > dist/firmware-package.json
           image_sha256=$(sha256sum dist/firmware.X1C | cut -d ' ' -f 1)
-          cargo run --release -p firmware-pack --locked -- audit \
-            --image dist/firmware.X1C --confirm-sha256 "$image_sha256" \
-            --firmware "$elf/firmware" --unpacker "$elf/unpacker" --usb-unpacker "$usb" \
-            > dist/firmware-audit.json
+          cargo run --release -p firmware-pack --locked -- audit "${inputs[@]}" \
+            --image dist/firmware.X1C --confirm-sha256 "$image_sha256" > dist/firmware-audit.json
           cargo run --release -p flasher --locked -- \
             --dry-run --image dist/firmware.X1C --confirm-sha256 "$image_sha256"
+      - name: Prepare release files
+        if: matrix.task == 'logger'
+        run: |
           cp LICENSE-MIT LICENSE-APACHE dist/
           cd dist
           sha256sum firmware.X1C LICENSE-MIT LICENSE-APACHE > SHA256SUMS
-      - name: Build and audit firmware without Charging Logs offline
-        run: |
-          arch=thumbv7em-none-eabihf
-          cargo build --release -p firmware --target "$arch" \
-            --target-dir target/no-logger --locked
-          cargo build --release -p firmware --bin unpacker --target "$arch" \
-            --target-dir target/no-logger-usb --features usb-install --locked
-          elf=target/no-logger/$arch/release
-          usb=target/no-logger-usb/$arch/release/unpacker
-          image=target/no-logger/firmware.X1C
-          cargo run --release -p firmware-pack --locked -- pack \
-            --firmware "$elf/firmware" --unpacker "$elf/unpacker" --usb-unpacker "$usb" \
-            --out "$image"
-          sha=$(sha256sum "$image" | cut -d ' ' -f 1)
-          cargo run --release -p firmware-pack --locked -- audit \
-            --image "$image" --confirm-sha256 "$sha" \
-            --firmware "$elf/firmware" --unpacker "$elf/unpacker" --usb-unpacker "$usb"
-          cargo run --release -p flasher --locked -- \
-            --dry-run --image "$image" --confirm-sha256 "$sha"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.task == 'logger'
         with:
           name: firmware
           if-no-files-found: error
