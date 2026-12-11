@@ -110,26 +110,24 @@ fn afc_preview_cancel_change_and_off_require_confirmation() {
         mv: 9_000,
     });
     assert_eq!(active.qc_request(), request);
-    // Opening and canceling the OFF preview keeps the voltage in force.
+    // A changed voltage stays in the same session, but only after OK.
     tap(&mut nav, OK);
     let preview = tap(&mut nav, RIGHT);
     assert_eq!(preview.page, Page::Open(Open::AfcSet(2)));
     assert_eq!(preview.qc_request(), request);
-    assert_eq!(tap(&mut nav, BACK).qc_request(), request);
-    // A changed voltage stays in the same session, but only after OK.
-    tap(&mut nav, OK);
-    tap(&mut nav, RIGHT);
-    assert_eq!(tap(&mut nav, RIGHT).qc_request(), request);
     let changed = tap(&mut nav, OK);
-    assert_eq!(
-        changed.qc_request(),
-        Some(QcTarget::AfcOutput {
-            attempt: active.afc_attempt,
-            mv: 5_000,
-        })
-    );
+    let request = Some(QcTarget::AfcOutput {
+        attempt: active.afc_attempt,
+        mv: 12_000,
+    });
+    assert_eq!(changed.qc_request(), request);
+    // Opening and canceling the OFF preview keeps the voltage in force.
     tap(&mut nav, OK);
-    tap(&mut nav, RIGHT);
+    let preview = tap(&mut nav, RIGHT);
+    assert_eq!(preview.page, Page::Open(Open::AfcSet(3)));
+    assert_eq!(preview.qc_request(), request);
+    assert_eq!(tap(&mut nav, BACK).qc_request(), request);
+    tap(&mut nav, OK);
     tap(&mut nav, RIGHT);
     assert_eq!(tap(&mut nav, OK).qc_request(), None);
 }

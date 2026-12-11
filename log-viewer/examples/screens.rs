@@ -588,10 +588,7 @@ fn fcp(canvas: &mut Canvas) -> Result<()> {
     Ok(())
 }
 
-/// AFC layout fixture, not a hardware capture or discovered voltage rating.
-const AFC_FIXTURE: single_wire_protocols::afc::Adapter = single_wire_protocols::afc::Adapter;
-
-/// AFC page: 9 V requested and applied.
+/// AFC layout fixture: 9 V requested and applied.
 fn afc(canvas: &mut Canvas) -> Result<()> {
     let mut strip = Vec::new();
     ui::draw_afc(
@@ -601,7 +598,7 @@ fn afc(canvas: &mut Canvas) -> Result<()> {
             mode: QcMode::Plain,
             probing: false,
             preview: None,
-            adapter: Some(AFC_FIXTURE),
+            levels: Some(ui::AFC_LEVELS_MV),
             request: Some(9_000),
             status: Some(single_wire_drive::Status::Output {
                 output: single_wire_drive::Output::Afc(single_wire_protocols::afc::Voltage::V9),
@@ -1312,6 +1309,43 @@ mod tests {
         }
     }
 
+    // Older snapshots used row 2 for OFF, not for 12 V.
+    #[cfg(feature = "logger")]
+    #[test]
+    fn snapshot_afc_keeps_the_old_off_row() {
+        use firmware_core::snapshot::{LEVEL_SHIFT, Values};
+
+        let mut snapshot = Box::new(Snapshot::EMPTY);
+        snapshot.start(NOT_DETAIL, (Level::Tabs as u8) << LEVEL_SHIFT, 0, 1, "test");
+        let mut values = Values::new(ui::values::AFC);
+        values
+            .u8(QcMode::Plain as u8)
+            .u8(0) // not probing
+            .u8(3) // one-based preview of OFF
+            .u16(0) // no request
+            .u8(0)
+            .u8(0) // no status or failure
+            .u8(1); // adapter detected, no level count
+        snapshot.values(&values);
+        let raw: Vec<_> = snapshot.chunks(256).flatten().copied().collect();
+        let (redrawn, _, _) = redraw(&Saved::parse(&raw).unwrap()).unwrap();
+
+        let mut expected = Canvas::new();
+        ui::draw_afc(
+            &mut expected,
+            &tabs(Tab::Afc, Level::Tabs, false, &mut Vec::new()),
+            &ui::Afc {
+                mode: QcMode::Plain,
+                probing: false,
+                preview: Some(2),
+                levels: Some(&ui::AFC_LEVELS_MV[..2]),
+                request: None,
+                status: None,
+            },
+        );
+        assert!(redrawn.0 == expected.0);
+    }
+
     fn qc2_page(canvas: &mut Canvas, page: Qc2) -> Result<()> {
         let mut strip = Vec::new();
         ui::draw_qc2(
@@ -1526,7 +1560,7 @@ mod tests {
                 mode: QcMode::Plain,
                 probing: false,
                 preview: None,
-                adapter: None,
+                levels: None,
                 request: None,
                 status: Some(single_wire_drive::Status::Failed(
                     single_wire_drive::Failure::Silent,
@@ -1736,7 +1770,7 @@ mod tests {
         let text = String::from_utf8(rows.into_iter().flatten().collect()).unwrap();
         assert!(text.contains("AFC DETECTED"));
         assert!(text.contains("5V EXCHANGE CHECKED"));
-        assert!(text.contains("9V NOT TESTED"));
+        assert!(text.contains("9V/12V NOT TESTED"));
         assert!(!text.contains("VOUT:"));
     }
 

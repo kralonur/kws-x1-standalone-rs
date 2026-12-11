@@ -1598,7 +1598,7 @@ async fn meter_task(
                             mode: qc_mode(latest_observation()),
                             probing,
                             preview,
-                            adapter: input.afc_adapter,
+                            levels: input.afc_adapter.map(|_| ui::AFC_LEVELS_MV),
                             request: match input.trigger {
                                 Some(QcTarget::AfcOutput { mv, .. }) => Some(mv),
                                 _ => None,

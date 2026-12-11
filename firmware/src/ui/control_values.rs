@@ -254,7 +254,9 @@ pub fn record_afc(snapshot: &mut Snapshot, page: &Afc) {
         page.request,
         page.status,
     );
-    values.u8(page.adapter.is_some() as u8);
+    values
+        .u8(page.levels.is_some() as u8)
+        .u8(page.levels.map_or(0, |levels| levels.len() as u8));
     snapshot.values(&values);
 }
 

@@ -97,12 +97,13 @@ incomplete exchange leaves support unverified. Back stops the probe. The
 result also shows on the Charger page, and the full scan runs this probe
 after FCP.
 
-Once a charger is found, the page lists 5 V, 9 V and `OFF`. OK opens the
-choice and a second OK requests the previewed voltage: the meter re-enters
-and sends 5 V's `0x08` or 9 V's `0x46`. This AFC path reads no status
-registers and configures no watchdog. If an acknowledged request does not
-change VBUS to the target, it repeats up to five request groups in total,
-at least 300 ms apart, without restarting the original 2 s deadline.
+Once a charger is found, the page lists 5 V, 9 V, 12 V and `OFF`. OK opens the
+choice and a second OK requests the previewed voltage: `0x08` for 5 V, `0x46`
+for 9 V or `0x79` for 12 V. These choices are not detected voltage ratings.
+This AFC path reads no status registers and configures no watchdog. If an
+acknowledged request does not change VBUS to the target, it repeats up to five
+request groups in total, at least 300 ms apart, without restarting the original
+2 s deadline.
 The output counts as `ACTIVE` once VBUS is within 5% of the voltage and
 must stay there; an applied output gets no periodic AFC traffic. A missed voltage or failed exchange ends the request and
 sends a best-effort reset and releases the lines; the reason shows at the
@@ -111,16 +112,17 @@ releases the lines. Shutdown waits for 5 V for at most 4 s; that timeout
 releases ownership but does not authorize a Quick Charge entry while VBUS
 is still raised or unmeasured.
 
-Request bytes, 160 µs UI, UI-spaced response-ping sampling and count bounds,
-trailing sync, the 2 ms response-data skip, 200 µs final gap and reset pulse
-are based on the nominal values in the
+The 5 V and 9 V request bytes, 160 µs UI, UI-spaced response-ping sampling and
+count bounds, trailing sync, the 2 ms response-data skip, 200 µs final gap
+and reset pulse are based on the nominal values in the
 [public AFC driver](https://github.com/gta7lite/android_kernel_samsung_mt6765/blob/de3c7f5140460fd449a970613f94f7c16c7f579c/drivers/power/supply/afc_charger_intf.c)
 and [header](https://github.com/gta7lite/android_kernel_samsung_mt6765/blob/de3c7f5140460fd449a970613f94f7c16c7f579c/drivers/power/supply/afc_charger_intf.h).
 These are community-hosted implementation references, not a public normative
 AFC specification. The reference's delay macro is platform-tuned; this PHY
-uses nominal intervals rather than copying its delay compensation.
-AFC detection and 5 V/9 V switching have been tested on a charger; this is
-not broad charger compatibility or electrical qualification.
+uses nominal intervals rather than copying its delay compensation. The 12 V
+byte comes from a [submitted scope capture](https://github.com/kralonur/kws-x1-standalone-rs/issues/41#issuecomment-7619351638)
+using another tester. Manual AFC detection and 5 V, 9 V and 12 V requests
+have worked on hardware.
 
 ## Quick Charge
 

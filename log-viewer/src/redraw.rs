@@ -695,13 +695,18 @@ mod values {
                 ui::draw_fcp(target, &header, &page);
             }
             values::AFC => {
+                // Before 12 V, snapshots stored only the presence flag,
+                // and row 2 meant OFF. Keep those snapshots at two levels.
+                const LEGACY_LEVEL_COUNT: usize = 2;
                 let (mode, probing, preview, request) = wire_page(r)?;
                 let status = wire_status(r, None)?;
+                let detected = flag(r)?;
+                let count = r.u8().map_or(LEGACY_LEVEL_COUNT, usize::from);
                 let page = ui::Afc {
                     mode,
                     probing,
                     preview,
-                    adapter: flag(r)?.then_some(single_wire_protocols::afc::Adapter),
+                    levels: detected.then_some(ui::AFC_LEVELS_MV.get(..count)?),
                     request,
                     status,
                 };
