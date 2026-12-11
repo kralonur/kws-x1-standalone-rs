@@ -94,8 +94,12 @@ sequence, not just one ping. As in Samsung's driver, response data is skipped
 rather than interpreted as an acknowledgement or capability byte. Nothing
 answering the initial ping shows `NO AFC` with `NO DIGITAL RESPONSE`; an
 incomplete exchange leaves support unverified. Back stops the probe. The
-result also shows on the Charger page, and the full scan runs this probe
-after FCP.
+result also shows on the Charger page. In Full Scan, after FCP, a successful
+5 V exchange is followed by separate 9 V and 12 V requests, checked against
+measured VBUS using the manual trigger's tolerance and timeout. The scan
+resets AFC and checks for default VBUS after each voltage test. A 9 V miss does
+not skip the 12 V test if default VBUS returns. If default VBUS cannot be
+verified, the scan stops without restarting into PD.
 
 Once a charger is found, the page lists 5 V, 9 V, 12 V and `OFF`. OK opens the
 choice and a second OK requests the previewed voltage: `0x08` for 5 V, `0x46`
@@ -181,9 +185,9 @@ charger ignores Quick Charge under a PD contract, so the meter:
    runs the Quick Charge test on the QC 2.0 screen (it may restart once or
    twice more first; it carries on). Back abandons the scan.
 2. Keeps the QC result, reads the SCP type and rating registers and the FCP
-   voltage list and rated power, then checks AFC with a 5 V exchange. It
-   releases the data lines and verifies default VBUS after each probe. Source
-   restarts resume the stage they interrupt.
+   voltage list and rated power, then detects AFC at 5 V and tests 9 V and
+   12 V. It releases the data lines and verifies default VBUS after each
+   AFC voltage request. Source restarts resume the stage they interrupt.
 3. Saves the results, restarts the charger into PD, asks for the EPR offer by
    itself, and opens the Charger screen with the offer, the EPR offer, the
    QC, SCP, FCP and AFC sections and the charger's answers. With the plug in the charger
@@ -192,8 +196,9 @@ charger ignores Quick Charge under a PD contract, so the meter:
 Without PD, QC, SCP, FCP and AFC identification run directly and finish on Charger
 info, without a PD restart.
 
-**The Quick Charge test can put up to 20 V on the output.** The SCP and FCP
-stages only read reported capabilities, and the AFC stage does not test 9 V.
+**Disconnect the load before a Full Scan.** Quick Charge can put up to 20 V
+on the output and AFC can put up to 12 V. The SCP and FCP stages only read
+reported capabilities.
 See the [Charger section](meter-guide.md#15-charger) for how to read the results.
 Once the scan finishes, hold **OK + Right** on the Charger page to save its
 results as a [snapshot](meter-guide.md#page-snapshots). The

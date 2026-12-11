@@ -4,7 +4,6 @@ use firmware_core::buttons::{
     BACK, DEFAULT_THRESHOLD, Input, Navigation, OK, Open, Page, PdCommand, QcTarget, RIGHT, Tab,
 };
 use firmware_core::settings::{AfcFindings, NextBoot, Screen, Settings};
-use single_wire_protocols::afc::Adapter;
 
 fn tap(nav: &mut Navigation, mask: u8) -> Input {
     let mut input = Input::default();
@@ -25,7 +24,7 @@ fn detected() -> Navigation {
         probing.qc_request(),
         Some(QcTarget::Afc(probing.afc_attempt))
     );
-    nav.finish_afc(probing.afc_attempt, AfcFindings::Detected, Some(Adapter));
+    nav.finish_afc(probing.afc_attempt, AfcFindings::Detected);
     assert_eq!(nav.update(0).0.qc_request(), None);
     nav
 }
@@ -58,7 +57,7 @@ fn pd_restart_resumes_afc_detection_without_a_second_ok() {
     assert_eq!(command, None);
     assert_eq!(input.page, Page::Open(Open::Afc));
     assert_eq!(input.qc_request(), Some(QcTarget::Afc(input.afc_attempt)));
-    resumed.finish_afc(input.afc_attempt, AfcFindings::Detected, Some(Adapter));
+    resumed.finish_afc(input.afc_attempt, AfcFindings::Detected);
     let input = resumed.update(0).0;
     assert_eq!(input.page, Page::Tabs(Tab::Afc));
     assert_eq!(input.qc_request(), None);
@@ -87,10 +86,10 @@ fn cached_findings_and_stale_completions_cannot_enable_afc_output() {
     tap(&mut nav, BACK);
     let second = tap(&mut nav, OK);
     assert_ne!(first.afc_attempt, second.afc_attempt);
-    nav.finish_afc(first.afc_attempt, AfcFindings::Detected, Some(Adapter));
+    nav.finish_afc(first.afc_attempt, AfcFindings::Detected);
     assert_eq!(nav.update(0).0.afc_adapter, None);
     assert_eq!(nav.update(0).0.page, Page::Open(Open::Afc));
-    nav.finish_afc(second.afc_attempt, AfcFindings::Detected, Some(Adapter));
+    nav.finish_afc(second.afc_attempt, AfcFindings::Detected);
     assert_eq!(nav.update(0).0.qc_request(), None);
 }
 

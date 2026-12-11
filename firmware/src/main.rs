@@ -875,8 +875,11 @@ async fn button_task(
             }
             Some(qc_drive::Status::Afc(
                 attempt,
-                single_wire_drive::Status::Detected(single_wire_drive::Adapter::Afc(adapter)),
-            )) => navigation.finish_afc(attempt, AfcFindings::Detected, Some(adapter)),
+                single_wire_drive::Status::Detected(single_wire_drive::Adapter::Afc(_)),
+            )) => navigation.finish_afc(attempt, AfcFindings::Detected),
+            Some(qc_drive::Status::Afc(attempt, single_wire_drive::Status::AfcScanned(report))) => {
+                navigation.finish_afc(attempt, AfcFindings::Scanned(report))
+            }
             Some(qc_drive::Status::Afc(attempt, single_wire_drive::Status::Failed(failure))) => {
                 navigation.fail_afc_output(attempt);
                 navigation.finish_afc(
@@ -886,7 +889,6 @@ async fn button_task(
                     } else {
                         AfcFindings::Unverified
                     },
-                    None,
                 )
             }
             Some(qc_drive::Status::Scp(attempt, single_wire_drive::Status::Failed(failure))) => {
@@ -1591,6 +1593,9 @@ async fn meter_task(
                     );
                 }
                 View::Afc { probing, preview } => {
+                    let status = afc_status
+                        .filter(|(attempt, _)| *attempt == input.afc_attempt)
+                        .map(|(_, status)| status);
                     ui::draw_afc(
                         canvas,
                         &header,
@@ -1599,13 +1604,16 @@ async fn meter_task(
                             probing,
                             preview,
                             levels: input.afc_adapter.map(|_| ui::AFC_LEVELS_MV),
-                            request: match input.trigger {
-                                Some(QcTarget::AfcOutput { mv, .. }) => Some(mv),
+                            request: match (input.trigger, status) {
+                                (Some(QcTarget::AfcOutput { mv, .. }), _) => Some(mv),
+                                (_, Some(single_wire_drive::Status::Output { output, .. }))
+                                    if probing =>
+                                {
+                                    Some(output.millivolts())
+                                }
                                 _ => None,
                             },
-                            status: afc_status
-                                .filter(|(attempt, _)| *attempt == input.afc_attempt)
-                                .map(|(_, status)| status),
+                            status,
                         },
                     );
                 }

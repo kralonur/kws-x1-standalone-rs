@@ -2062,8 +2062,7 @@ pub fn fcp_charger_lines(
     rows
 }
 
-/// The charger page's AFC section, after FCP's and laid out the same.
-/// Detection checks a 5 V exchange, not the charger's output ratings.
+/// The charger page's AFC detection and any measured voltage checks.
 pub fn afc_charger_lines(
     findings: Option<AfcFindings>,
     status: Option<crate::single_wire_drive::Status>,
@@ -2084,10 +2083,27 @@ pub fn afc_charger_lines(
         _ => None,
     };
     match findings {
-        Some(AfcFindings::Detected) => {
+        Some(AfcFindings::Detected | AfcFindings::Scanned(_)) => {
             line(b"AFC DETECTED");
             line(b"5V EXCHANGE CHECKED");
-            line(b"9V/12V NOT TESTED");
+            if let Some(AfcFindings::Scanned(report)) = findings {
+                use firmware_core::afc::VoltageCheck;
+                for (prefix, check) in [(b"9V: ".as_slice(), report.v9), (b"12V: ", report.v12)] {
+                    let result = match check {
+                        VoltageCheck::NotTested => b"NOT TESTED".as_slice(),
+                        VoltageCheck::NotVerified => b"NOT VERIFIED",
+                        VoltageCheck::Verified => b"VERIFIED",
+                    };
+                    line(Label::new().push(prefix).push(result).as_str().as_bytes());
+                }
+                if report.restore_failed {
+                    line(b"5V RETURN NOT VERIFIED");
+                    line(b"UNPLUG AND RECONNECT");
+                    return rows;
+                }
+            } else {
+                line(b"9V/12V NOT TESTED");
+            }
         }
         Some(AfcFindings::Unverified) => {
             line(b"AFC NOT VERIFIED");
@@ -2302,6 +2318,7 @@ pub fn draw_fcp<D: Target>(target: &mut D, header: &Header<'_>, page: &Fcp) {
             text: &FCP_TEXT,
             mode: page.mode,
             probing: page.probing,
+            probe_detail: "adapter identification",
             preview: page.preview,
             levels: page
                 .adapter
@@ -2346,6 +2363,16 @@ pub fn draw_afc<D: Target>(target: &mut D, header: &Header<'_>, page: &Afc) {
             text: &AFC_TEXT,
             mode: page.mode,
             probing: page.probing,
+            probe_detail: match (
+                page.status,
+                page.request
+                    .and_then(single_wire_protocols::afc::Voltage::from_millivolts),
+            ) {
+                (Some(crate::single_wire_drive::Status::Stopping), _) => "returning to 5V",
+                (_, Some(single_wire_protocols::afc::Voltage::V9)) => "checking 9V on VBUS",
+                (_, Some(single_wire_protocols::afc::Voltage::V12)) => "checking 12V on VBUS",
+                _ => "adapter identification",
+            },
             preview: page.preview,
             levels: page.levels,
             note: None,
@@ -2395,6 +2422,7 @@ struct Levels<'a> {
     text: &'a WireText,
     mode: QcMode,
     probing: bool,
+    probe_detail: &'static str,
     /// The row being chosen, while the choice is open.
     preview: Option<usize>,
     /// The adapter's voltages in mV, once the probe found it.
@@ -2437,7 +2465,7 @@ fn draw_levels<D: Target>(target: &mut D, header: &Header<'_>, page: &Levels) {
         return;
     }
     if page.probing {
-        notice(target, text.testing, "adapter identification", ORANGE);
+        notice(target, text.testing, page.probe_detail, ORANGE);
         hint(target, header, "BACK stop");
         return;
     }

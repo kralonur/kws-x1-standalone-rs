@@ -1,5 +1,4 @@
-//! Hardware adapter for SCP, FCP and AFC detection and explicit output
-//! control.
+//! Hardware adapter for SCP, FCP and AFC detection and output control.
 //! Table numbers refer to Appendix B of the SCP draft standard cited in
 //! `single-wire-protocols`.
 
@@ -17,6 +16,7 @@ use crate::{
     line_adc::{DmInput, LineAdc, LineVoltages},
     qc_drive::{DataDrive, WireDp},
 };
+mod afc_scan;
 mod status;
 pub use status::{Adapter, DEFAULT_VBUS_MV, Failure, Output, Protocol, Status};
 
@@ -188,9 +188,15 @@ fn allowed((mv, ma): Request) -> bool {
 /// SCP, FCP or AFC over the shared entry, PHY and checks: one copy of
 /// this logic, the protocol chosen at run time.
 pub struct Trigger {
+    run: Run,
+    afc_scan: Option<afc_scan::Scan>,
+}
+
+struct Run {
     protocol: Protocol,
     state: State,
 }
+
 enum State {
     Releasing(u64),
     Entering(Handshake),
@@ -219,16 +225,73 @@ impl Trigger {
     pub fn start(protocol: Protocol, now_ms: u64, drive: &mut DataDrive) -> Self {
         drive.set(None, None);
         Self {
-            protocol,
-            state: State::Releasing(now_ms),
+            run: Run {
+                protocol,
+                state: State::Releasing(now_ms),
+            },
+            afc_scan: None,
+        }
+    }
+
+    pub fn start_afc_scan(now_ms: u64, drive: &mut DataDrive) -> Self {
+        Self {
+            afc_scan: Some(afc_scan::Scan::new()),
+            ..Self::start(Protocol::Afc, now_ms, drive)
         }
     }
 
     pub fn protocol(&self) -> Protocol {
-        self.protocol
+        self.run.protocol
     }
 
     pub fn update(
+        &mut self,
+        drive: &mut DataDrive,
+        adc: &mut LineAdc,
+        now_ms: u64,
+        lines: Option<LineVoltages>,
+        vbus_mv: Option<u16>,
+        request: Option<Request>,
+    ) -> Status {
+        match &mut self.afc_scan {
+            Some(scan) => scan.update(&mut self.run, drive, adc, now_ms, lines, vbus_mv),
+            None => self.run.update(drive, adc, now_ms, lines, vbus_mv, request),
+        }
+    }
+
+    /// An external stop must finish before a new run can start. An AFC
+    /// scan's own return to default is stepped by the scan instead.
+    pub fn stopping(&self) -> bool {
+        self.afc_scan.is_none() && matches!(self.run.state, State::Closing(_) | State::Stopping(..))
+    }
+
+    /// Work a faster step rate finishes sooner: entry, detection, a
+    /// setpoint being written or not yet followed, a refresh, or a stop.
+    pub fn busy(&self) -> bool {
+        match &self.run.state {
+            State::Detected(_) | State::Failed(_) => false,
+            State::Output {
+                session, applied, ..
+            } => session.busy() || !applied,
+            _ => true,
+        }
+    }
+
+    /// Discard the scan, if any, and finish shutting down the active run.
+    pub fn stop(
+        &mut self,
+        now_ms: u64,
+        drive: &mut DataDrive,
+        adc: &mut LineAdc,
+        vbus_mv: Option<u16>,
+    ) -> Status {
+        self.afc_scan = None;
+        self.run.stop(now_ms, drive, adc, vbus_mv)
+    }
+}
+
+impl Run {
+    fn update(
         &mut self,
         drive: &mut DataDrive,
         adc: &mut LineAdc,
@@ -288,8 +351,8 @@ impl Trigger {
                 match result {
                     Ok(None) => State::Detecting(detection),
                     Ok(Some(adapter)) => {
-                        // Automatic detection remains read-only. An explicit
-                        // output request keeps D+ asserted into the session.
+                        // Identification alone releases the lines. An output
+                        // request keeps D+ asserted into the session.
                         if request.is_none() {
                             drive.set(None, None);
                         }
@@ -428,30 +491,13 @@ impl Trigger {
         }
     }
 
-    /// A stop in progress, which must finish before this run can restart.
-    pub fn stopping(&self) -> bool {
-        matches!(self.state, State::Closing(_) | State::Stopping(..))
-    }
-
-    /// Work a faster step rate finishes sooner: entry, detection, a
-    /// setpoint being written or not yet followed, a refresh, or a stop.
-    pub fn busy(&self) -> bool {
-        match &self.state {
-            State::Detected(_) | State::Failed(_) => false,
-            State::Output {
-                session, applied, ..
-            } => session.busy() || !applied,
-            _ => true,
-        }
-    }
-
     /// On an orderly stop, run the protocol's stop (SCP leaves protocol
     /// output mode, FCP sets its lowest voltage, AFC sends its reset pulse),
     /// then release D+. SCP errors use D+ protection and its watchdog;
     /// AFC output errors get a best-effort reset, not another setpoint.
     /// Do not hand the lines to QC until measured VBUS is back at default,
     /// or `STOP_TIMEOUT_MS` has passed.
-    pub fn stop(
+    fn stop(
         &mut self,
         now_ms: u64,
         drive: &mut DataDrive,

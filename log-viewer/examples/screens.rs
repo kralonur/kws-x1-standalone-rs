@@ -1772,6 +1772,21 @@ mod tests {
         assert!(text.contains("5V EXCHANGE CHECKED"));
         assert!(text.contains("9V/12V NOT TESTED"));
         assert!(!text.contains("VOUT:"));
+
+        use firmware_core::afc::{ScanReport, VoltageCheck};
+        use firmware_core::settings::AfcFindings;
+        let rows = ui::afc_charger_lines(
+            Some(AfcFindings::Scanned(ScanReport {
+                v9: VoltageCheck::NotVerified,
+                v12: VoltageCheck::Verified,
+                restore_failed: true,
+            })),
+            None,
+        );
+        let text = String::from_utf8(rows.into_iter().flatten().collect()).unwrap();
+        assert!(text.contains("9V: NOT VERIFIED"));
+        assert!(text.contains("12V: VERIFIED"));
+        assert!(text.contains("5V RETURN NOT VERIFIED"));
     }
 
     #[test]

@@ -660,8 +660,10 @@ pub enum QcTarget {
         attempt: u8,
         mv: u16,
     },
-    /// Read-only AFC identification, as for SCP.
+    /// AFC identification at default voltage.
     Afc(u8),
+    /// Charger scan: detect AFC, then verify 9 V and 12 V separately.
+    AfcScan(u8),
     /// An AFC voltage in mV; explicit, as for SCP.
     AfcOutput {
         attempt: u8,
@@ -1012,6 +1014,9 @@ impl Input {
             Page::Open(Open::Probe(_)) => Some(QcTarget::Detect),
             Page::Open(Open::Scp) => Some(QcTarget::Scp(self.scp_attempt)),
             Page::Open(Open::Fcp) => Some(QcTarget::Fcp(self.fcp_attempt)),
+            Page::Open(Open::Afc) if self.local_wire_scan || self.afc_scanning() => {
+                Some(QcTarget::AfcScan(self.afc_attempt))
+            }
             Page::Open(Open::Afc) => Some(QcTarget::Afc(self.afc_attempt)),
             _ => self.trigger,
         }
@@ -1325,21 +1330,28 @@ impl Navigation {
 
     /// Keep the current AFC probe's result, as for FCP. In the scan this is
     /// the last no-PD stage, which then ends.
-    pub fn finish_afc(
-        &mut self,
-        attempt: u8,
-        findings: AfcFindings,
-        adapter: Option<single_wire_protocols::afc::Adapter>,
-    ) -> Option<PdCommand> {
+    pub fn finish_afc(&mut self, attempt: u8, findings: AfcFindings) -> Option<PdCommand> {
         if attempt != self.input.afc_attempt || self.input.page != Page::Open(Open::Afc) {
             return None;
         }
+        let restore_failed =
+            matches!(findings, AfcFindings::Scanned(report) if report.restore_failed);
         self.input.settings.afc_findings = Some(findings);
-        self.input.afc_adapter = adapter;
+        self.input.afc_adapter = (!restore_failed
+            && matches!(findings, AfcFindings::Detected | AfcFindings::Scanned(_)))
+        .then_some(single_wire_protocols::afc::Adapter);
         self.input.trigger = None;
         if !self.afc_scanning() {
             self.clear_quick_charge_boot();
             self.input.page = Page::Tabs(Tab::Afc);
+            return None;
+        }
+        if restore_failed {
+            // The scan released the lines but could not confirm a safe return
+            // to default. Preserve the results without attempting a PD restart.
+            self.set_local_scan(None);
+            self.input.settings.set_next_boot(NextBoot::Normal, None);
+            self.input.page = Page::Tabs(Tab::detail(Detail::Charger));
             return None;
         }
         self.end_scan_without_pd()
