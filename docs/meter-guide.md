@@ -203,6 +203,10 @@ does not start a session.
    gives you all saved sessions and snapshots; you can also open an individual
    CSV. No files are uploaded.
 
+If you see `USB EXPORT BLOCKED!` in red, no drive has started. Unplug the meter, set
+the slider to **OFF/PASS**, and reconnect to a 5 V computer USB port while
+holding **Left + Right**. Moving the slider alone does not retry export.
+
 ### Exported files
 
 - `VIssss02.CSV`: `session,elapsed_ms,avg_voltage_mV,avg_current_mA,min_voltage_mV,peak_current_mA`.
