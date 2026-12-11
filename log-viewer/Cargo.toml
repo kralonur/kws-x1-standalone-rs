@@ -6,9 +6,6 @@ description = "Shared host and WebAssembly engine for reading meter charging log
 license = "MIT OR Apache-2.0"
 publish = false
 
-[features]
-logger = ["firmware-core/logger"]
-
 [dependencies]
 anyhow.workspace = true
 embedded-graphics.workspace = true

@@ -17,8 +17,8 @@
 | Left / Right | previous / next group, or tab once in a group's tabs; on a framed value, change it; while scrolling, scroll | held, repeats wherever it changes a value or scrolls; moving between groups and tabs stays one step per press |
 | OK | go into the group's tabs; on a tab, select, confirm, scroll or start (see each page) | 0.5 s: page action (cable query, full charger scan); on Overview, Energy and Graph, a fill sweeps left to right and resets the page once full (about 1 s); let go earlier to cancel |
 | Back | up one level: cancel the edit or scroll, leave the tabs; from a group, back to the overview; on the overview, open the settings | – |
-| Left + Right | – | 0.5 s: start or stop Charging Logs recording (logger builds); held while plugging into a PC in **OFF/PASS**: mount the read-only **CHARGE LOG** USB drive |
-| OK + Right | – | 0.5 s: save a [page snapshot](#page-snapshots) (logger builds) |
+| Left + Right | – | 0.5 s: start or stop Charging Logs recording; held while plugging into a PC in **OFF/PASS**: mount the read-only **CHARGE LOG** USB drive |
+| OK + Right | – | 0.5 s: save a [page snapshot](#page-snapshots) |
 
 The pages sit in three groups: **Monitor** (Overview, Lines, Energy, Graph, Ripple), **Trigger**
 (PD Profiles, PPS, AVS, QC 2.0, QC 3.0, SCP, FCP, AFC) and **Info** (PD Session, Charger, Cable,
@@ -169,8 +169,7 @@ validation before treating an energy-memory build as qualified.
 
 Published firmware starting with v0.13.0 includes Charging Logs. Firmware
 v0.14.0 added compressed PD logs and page snapshots. Recording is off on a
-fresh install. Source builds need the
-[`logger` feature](development.md#build-with-charging-logs).
+fresh install.
 
 From Overview, press **Back**, then open **Settings → Charging Logs** to start
 or stop recording. Holding **Left + Right** for 0.5 s is a shortcut. Overview
@@ -235,8 +234,7 @@ disconnect the output and boot normally in **OFF/PASS** at 5 V.
 With recording stopped, choose **Settings → Charging Logs → Clear Logs**,
 then hold **OK** alone for two seconds. Back cancels. Only recognized charging
 log sectors are erased; unknown data is kept and can still limit capacity.
-You can start a new recording without unplugging. Export before installing
-non-logger firmware, which can overwrite part of the log area.
+You can start a new recording without unplugging.
 
 ### Upgrading from older firmware
 
@@ -270,7 +268,7 @@ sectors they occupy as `SNAPSHT`. Open `STORAGE.BIN` in the
 command from the repository root:
 
 ```sh
-cargo run -p log-viewer --example screens --features logger --locked -- snapshots /path/to/STORAGE.BIN snapshots
+cargo run -p log-viewer --example screens --locked -- snapshots /path/to/STORAGE.BIN snapshots
 ```
 
 Each snapshot becomes `snapshot_NNN.webp` and `snapshot_NNN.txt`. For pages
@@ -313,13 +311,12 @@ Every hint row lists its buttons in the same order: Left/Right first, then
 OK, then a hold or Back, then any note, so on a tab it always starts with
 `< > tabs`.
 
-The firmware's own renderer draws these screenshots with the release's
-`logger` feature enabled. Values come from meter photos where available;
+The firmware's own renderer draws these screenshots. Values come from meter photos where available;
 some values and states are illustrative. These are layout examples, not
 hardware validation. To regenerate the gallery from the repository root:
 
 ```sh
-cargo run -p log-viewer --example screens --features logger --locked -- pictures
+cargo run -p log-viewer --example screens --locked -- pictures
 ```
 
 ### Charging Log screens
@@ -1234,7 +1231,7 @@ health. Press OK to scroll through its sections.
 - **One row per storage sector**: its address, first word, and `FREE` with
   how many words are erased (`FREE 0800` means an entirely blank sector).
 
-**`CHARGING LOGS`** (logger builds)
+**`CHARGING LOGS`**
 
 - **`RECORDING`** / **`NOT RECORDING`**: whether a session is currently active.
 - **`SESSIONS: nn/32`**: latest recorded session number out of the 32-session
@@ -1248,7 +1245,7 @@ health. Press OK to scroll through its sections.
 <img src="../pictures/settings_screen.webp" width="480" alt="Settings screen">
 
 This is the **Settings** screen (Back on the overview): display preferences,
-energy persistence, timer mode, calibration and, on builds with the logger,
+energy persistence, timer mode, calibration and
 [Charging Logs](#charging-logs).
 
 - **`BRIGHTNESS`**: five bars, 20%, 40%, 60%, 80% and 95%. Saved; the backlight
@@ -1265,8 +1262,7 @@ energy persistence, timer mode, calibration and, on builds with the logger,
 - **`CALIBRATION`**: `FACTORY` or `CUSTOM`. OK starts the calibration steps
   below; holding OK sweeps the row and, once full, restores the factory
   values. Saved.
-- **`CHARGING LOGS`**: OK opens recording controls and log clearing when the
-  firmware includes the logger.
+- **`CHARGING LOGS`**: OK opens recording controls and log clearing.
 - A failed settings save shows a storage-full or write-failure warning.
 - **Hint row**: `< > choose  OK change  BACK exit`, then
   `< > dimmer/brighter  OK done`, `< > auto/normal/flipped  OK done`,

@@ -167,7 +167,6 @@ impl Store {
     }
 
     /// Save the recording switch without committing settings still being edited.
-    #[cfg(feature = "logger")]
     pub fn save_log_enabled(&mut self, enabled: bool) {
         self.save(Settings {
             log_enabled: enabled,

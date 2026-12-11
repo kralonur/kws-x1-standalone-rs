@@ -6,7 +6,7 @@
   "packageManager": "pnpm@12.28.0",
   "scripts": {
     "build:wasm": "cargo build --release -p web-wasm --target wasm32-unknown-unknown --locked && wasm-bindgen --target web --out-dir src/lib/wasm ../target/wasm32-unknown-unknown/release/web_wasm.wasm",
-    "build:example": "cargo run --release -p log-viewer --example screens --features logger --locked -- example-storage src/lib/wasm/example-storage.bin",
+    "build:example": "cargo run --release -p log-viewer --example screens --locked -- example-storage src/lib/wasm/example-storage.bin",
     "dev": "vite",
     "build": "pnpm run build:wasm && pnpm run build:example && vite build",
     "preview": "vite preview",

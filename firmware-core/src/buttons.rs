@@ -87,17 +87,13 @@ const RESET_SWEEP_SAMPLES: u32 = 1000 / POLL_MS;
 /// The sweep's progress steps; each redraws the page, so they stay coarse.
 pub const RESET_STEPS: u8 = 12;
 
-#[cfg(feature = "logger")]
 pub const LOG_CHORD: u8 = LEFT | RIGHT;
 /// Saves a page snapshot. OK and Right both act when released, so the hold
 /// consumes them before either acts.
-#[cfg(feature = "logger")]
 pub const SNAPSHOT_CHORD: u8 = OK | RIGHT;
 /// Logger and snapshot shortcut hold, 500 ms in button polls.
-#[cfg(feature = "logger")]
 const LOG_SHORTCUT_SAMPLES: u8 = (500 / POLL_MS) as u8;
 /// Logger erase requires a fresh two-second hold, in button polls.
-#[cfg(feature = "logger")]
 const LOG_CLEAR_SAMPLES: u32 = 2000 / POLL_MS;
 /// A held Left or Right repeats after this delay, at this period.
 const REPEAT_DELAY_SAMPLES: u32 = 500 / POLL_MS;
@@ -707,11 +703,9 @@ pub enum SettingsFocus {
     TimerMode,
     /// The calibration steps run; Back cancels them.
     Calibrate(Wizard),
-    #[cfg(feature = "logger")]
     Logs(LogFocus),
 }
 
-#[cfg(feature = "logger")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LogFocus {
     Recording,
@@ -735,7 +729,6 @@ impl SettingsFocus {
             Self::EnergyMemory => Item::EnergyMemory,
             Self::TimerMode => Item::TimerMode,
             Self::Calibrate(_) => Item::Calibration,
-            #[cfg(feature = "logger")]
             Self::Logs(_) => Item::ChargingLogs,
         }
     }
@@ -962,11 +955,9 @@ pub struct Input {
     /// How far the reset hold has swept, out of [`RESET_STEPS`]; 0 when none
     /// shows.
     pub reset_hold: u8,
-    #[cfg(feature = "logger")]
     pub logs_clear: u8,
     /// Snapshot request counter: the meter task saves the shown page when
     /// it changes.
-    #[cfg(feature = "logger")]
     pub snapshot: u8,
     pub qc: QcOffer,
     /// What the Quick Charge trigger asks of the charger, kept while other
@@ -1078,9 +1069,7 @@ pub struct Navigation {
     /// Samples OK has been held, and whether that hold already acted.
     ok_held: u32,
     ok_long: bool,
-    #[cfg(feature = "logger")]
     log_shortcut: u8,
-    #[cfg(feature = "logger")]
     snapshot_shortcut: u8,
     /// A sink session runs, so the PD and PPS pages can select.
     selectable: bool,
@@ -1456,7 +1445,6 @@ impl Navigation {
         self.mean = mean;
     }
 
-    #[cfg(feature = "logger")]
     fn log_shortcut(&mut self, raw: u8) -> u8 {
         let (raw, fired) = self.chord(raw, LOG_CHORD, |nav| &mut nav.log_shortcut);
         if fired {
@@ -1473,7 +1461,6 @@ impl Navigation {
     /// chord's buttons while they are consumed, and whether the hold just
     /// completed. The buttons are consumed from the first sample, so neither
     /// acts alone, until all of them are released.
-    #[cfg(feature = "logger")]
     fn chord(&mut self, raw: u8, chord: u8, state: fn(&mut Self) -> &mut u8) -> (u8, bool) {
         let count = state(self);
         let mut fired = false;
@@ -1514,12 +1501,10 @@ impl Navigation {
             return (self.input, None);
         }
         let page_before = self.input.page;
-        #[cfg(feature = "logger")]
         if page_before == Page::Settings(SettingsFocus::Logs(LogFocus::Confirm)) {
             self.confirm_log_clear(raw_pressed);
             return (self.input, None);
         }
-        #[cfg(feature = "logger")]
         let raw_pressed = self.log_shortcut(raw_pressed);
         let before = self.debounce.stable();
         let after = self.debounce.update(raw_pressed, DEFAULT_THRESHOLD);
@@ -1637,7 +1622,6 @@ impl Navigation {
         (self.input, command)
     }
 
-    #[cfg(feature = "logger")]
     fn confirm_log_clear(&mut self, raw: u8) {
         let stable = self.debounce.update(raw, DEFAULT_THRESHOLD);
         self.input.pressed = stable;
@@ -1835,7 +1819,6 @@ impl Navigation {
             }
             Page::Settings(SettingsFocus::TimerMode) => input.settings.toggle_timer_mode(),
             Page::Settings(SettingsFocus::Calibrate(wizard)) => wizard.step(forward, repeat),
-            #[cfg(feature = "logger")]
             Page::Settings(SettingsFocus::Logs(focus)) => {
                 *focus = if *focus == LogFocus::Recording {
                     LogFocus::Clear
@@ -2104,17 +2087,14 @@ impl Navigation {
                     Item::Calibration => {
                         SettingsFocus::Calibrate(Wizard::new(input.settings.calibration))
                     }
-                    #[cfg(feature = "logger")]
                     Item::ChargingLogs => SettingsFocus::Logs(LogFocus::Recording),
                 }),
                 None,
             ),
-            #[cfg(feature = "logger")]
             page @ Page::Settings(SettingsFocus::Logs(LogFocus::Recording)) => {
                 input.settings.log_enabled = !input.settings.log_enabled;
                 (page, None)
             }
-            #[cfg(feature = "logger")]
             Page::Settings(SettingsFocus::Logs(LogFocus::Clear)) => {
                 (Page::Settings(SettingsFocus::Logs(LogFocus::Confirm)), None)
             }

@@ -31,8 +31,7 @@ cable-log = []
 # upper sectors); never writes or erases.
 flash-probe = []
 # Unpacker only: take the upper region from the flasher over USB.
-usb-install = ["dep:usb-device"]
-logger = ["dep:git-version", "dep:usb-device", "firmware-core/logger"]
+usb-install = []
 
 [dependencies]
 cortex-m = { workspace = true, features = ["critical-section-single-core"] }
@@ -47,11 +46,11 @@ embedded-hal-async.workspace = true
 firmware-core.workspace = true
 firmware-image.workspace = true
 fusb302-pd.workspace = true
-git-version = { workspace = true, optional = true }
+git-version.workspace = true
 hc32f460-pac = { workspace = true, features = ["rt"] }
 panic-halt.workspace = true
 qc-protocol.workspace = true
 single-wire-protocols.workspace = true
 u8g2-fonts.workspace = true
-usb-device = { workspace = true, optional = true }
+usb-device.workspace = true
 usbpd.workspace = true

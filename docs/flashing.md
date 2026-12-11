@@ -11,7 +11,7 @@ releases**, introduced in v0.13.0. One command handles both stages without a
 manual reconnect or a manufacturer flag. Keep USB connected until **Overview**
 appears.
 
-**Before updating from a logger build, [copy the CHARGE LOG drive](meter-guide.md#export-to-a-computer).**
+**Before updating, [copy the CHARGE LOG drive](meter-guide.md#export-to-a-computer).**
 Firmware v0.14.0 changes the PD log format and can overwrite part of the old
 log area. The [Web Viewer](web-viewer.md) opens `STORAGE.BIN` and CSV exports;
 it does not install firmware. The flasher opens `firmware.X1C`, not `STORAGE.BIN`.

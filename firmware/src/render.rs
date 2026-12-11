@@ -32,12 +32,7 @@ pub fn clear(frame: &mut Frame) {
 /// The frame as an `embedded-graphics` draw target, recording the page in
 /// the snapshot, if any. Colours are stored in [`color`]'s byte order; pixels
 /// outside the panel are dropped.
-pub struct Canvas<'a>(
-    pub &'a mut Frame,
-    /// Only logger builds record snapshots.
-    #[cfg_attr(not(feature = "logger"), allow(dead_code))]
-    pub Option<&'a mut Snapshot>,
-);
+pub struct Canvas<'a>(pub &'a mut Frame, pub Option<&'a mut Snapshot>);
 
 impl crate::ui::Target for Canvas<'_> {
     fn snapshot(&mut self) -> Option<&mut Snapshot> {

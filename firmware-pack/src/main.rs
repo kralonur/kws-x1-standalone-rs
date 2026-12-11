@@ -383,7 +383,7 @@ fn release(
     }
     ensure!(
         !logger || guarded,
-        "Logger firmware requires an unpacker built with --features logger"
+        "Logger firmware requires an unpacker from the same firmware version"
     );
     let upper_limit = if guarded {
         image::LOGGER_UPPER_END
