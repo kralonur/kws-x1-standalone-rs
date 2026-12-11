@@ -87,8 +87,13 @@ pub enum Status {
     Entering,
     Reading,
     Detected(Adapter),
-    Output { output: Output, applied: bool },
+    Output {
+        output: Output,
+        applied: bool,
+    },
     Stopping,
     Stopped,
     Failed(Failure),
+    /// AFC's voltage checks ended and the data lines were released.
+    AfcScanned(firmware_core::afc::ScanReport),
 }

@@ -101,7 +101,7 @@ transition-to-default follows. A start refused only because VBUS is still
 outside its window is retried each read period; nothing was written then.
 If the source does not answer, the meter stays at 5 V and a replug brings PD
 back. The full scan retains QC, then runs read-only SCP and FCP identification
-and checks AFC at 5 V. It saves the current stage and completed results
+and checks AFC at 5 V, 9 V and 12 V. It saves the current stage and completed results
 (including available SCP ratings) for source restarts and the PD/cable boot.
 Without PD, the scan completes on Charger info in the same boot without saving
 a restart request. The final PD/cable part asks for the EPR offer and shows
@@ -124,14 +124,19 @@ encoding is not assumed correct: the ADC gate must validate it each attempt.
 This AFC path performs no register reads: detection sends the 5 V request, which a
 charger already at its default output keeps, and VBUS must still be at 5 V
 afterwards. The meter requests 9 V or 12 V only after confirmation on the
-AFC page. AFC keeps D+ at 0.6 V and checks it at 0.5–0.7 V before transmitting.
+AFC page or as part of the user-started Full Scan, after successful 5 V
+entry. In the scan each voltage is verified separately, and the next
+request or PD restart requires measured default VBUS after AFC reset and
+line release. If that check times out, the scan retains the completed
+results and asks the user to reconnect instead. AFC keeps D+ at 0.6 V and
+checks it at 0.5–0.7 V before transmitting.
 Without status reads or a decoded reply, measured VBUS confirms an output.
 The exchange checks all response pings using AFC's timing, not SCP's narrow
 ping window or reply-byte parser; response data is skipped as in Samsung's
 published driver. Detection does not establish support for higher voltages
 or a current rating. An acknowledged but unmatched output can retry up to
-five request groups total, spaced at least 300 ms apart; retries neither
-extend the original 2 s deadline nor relax the 5% voltage check. Missing measurements
+five request groups total, spaced at least 300 ms apart; retries neither extend the
+original 2 s deadline nor relax the 5% voltage check. Missing measurements
 and loss of an applied voltage still fail rather than triggering retries.
 A missed or lost voltage ends the request with a best-effort 100-UI
 (16 ms) D− reset pulse, then releases D+; orderly shutdown uses that reset

@@ -94,7 +94,7 @@ point the way it flows (they follow the screen rotation).
 | **FCP** | identification, then the voltages the charger lists and `OFF`, the status on the requested row (`WAIT`, `SETTING`, `ACTIVE`, `STOPPING`); under a PD contract only `PD MODE` | OK tests the charger, then opens the choice at the voltage in force, else the first; Left/Right choose, OK requests and closes the choice, Back closes it; the request stays in force on other screens until `OFF`; hold OK: stop the output, or rescan when none runs; PD must stop first |
 | **AFC** | identification, then 5 V, 9 V, 12 V and `OFF`, the status on the requested row; under a PD contract only `PD MODE` | as FCP |
 | **PD Session** | sink: session state, CC levels, the source's offer and the port check (a dual-role device's sink PDOs and identity). Passthrough: CC pin, Rp level and the latest PD messages | OK to scroll; hold OK: port check (drops to fixed 5 V first, PD 3.0 only) |
-| **Charger** | the offer (`*` = needs a 5 A cable), the charger's identity, maker and peak ratings, power status and source info, the battery of a power bank or a phone powering the meter, QC, SCP, FCP and AFC results | OK to scroll; hold OK: full scan (Quick Charge, SCP, FCP and AFC identification, PD, EPR, and the 5 A cable test with the plug in the charger) |
+| **Charger** | the offer (`*` = needs a 5 A cable), the charger's identity, maker and peak ratings, power status and source info, the battery of a power bank or a phone powering the meter, QC, SCP, FCP and AFC results | OK to scroll; hold OK: full scan (Quick Charge, SCP/FCP identification, AFC voltage tests, PD, EPR, and the 5 A cable test with the plug in the charger) |
 | **Cable** | the cable's e-marker: a readable summary (type, speed, rating, length, alt modes, maker), identity, ratings, status and modes | OK to scroll; hold OK to read the e-marker (drops to fixed 5 V first) |
 | **System** | serial number, firmware version, estimated meter temperature, I2C bus state and counters, frame and button timing, stack use, `LAST RESET:` cause | OK to scroll |
 | **Settings** | `BRIGHTNESS` (5 levels, 60% at first), `ROTATION` (`AUTO` follows the tilt sensor, `NORMAL`, `FLIPPED`), `ENERGY MEMORY`, `TIMER`, `CALIBRATION` and `CHARGING LOGS` when available | Left/Right row, OK change it, Left/Right value, OK or Back done |
@@ -985,8 +985,8 @@ A failed handshake shows one `QUICK CHARGE` section with `NOT A CHARGING
 PORT` or `NO QUICK CHARGE`. Before any result it shows `NOT SCANNED YET`
 with `HOLD OK: FULL RESCAN` and `(QC/SCP/FCP/AFC AND PD)`, or without a PD
 contract `NOT TESTED YET` with `HOLD OK: FULL SCAN` and `(QC/SCP/FCP/AFC)`,
-which runs QC then read-only SCP, FCP and AFC identification and
-returns to Charger info on success or failure, without opening QC controls.
+which runs QC, read-only SCP and FCP identification, then AFC voltage tests
+and returns to Charger info without opening the trigger controls.
 
 **`SUPERCHARGE (SCP)`**
 
@@ -1021,11 +1021,14 @@ and carried through the scan like SCP's.
 
 Always present, after FCP. `AFC DETECTED` and `5V EXCHANGE CHECKED` mean
 that the complete ping sequence for the test's 5 V request succeeded.
-`9V/12V NOT TESTED` means the scan did not request either higher voltage.
-Use the AFC trigger page to request 9 V or 12 V and verify it by measuring VBUS.
-The reference driver skips the response data, so no reply byte or current
-rating is inferred. `NO AFC`, `AFC NOT VERIFIED` and `NOT TESTED YET` mean
-what they do for SCP. The result is kept in its own flash record, as FCP's is.
+Full Scan reports separate 9 V and 12 V results: `VERIFIED` means VBUS
+reached the requested voltage; `NOT VERIFIED` means the test didn't confirm
+it, not necessarily that the charger lacks it. `NOT TESTED` means no voltage
+request ran. Manual detection alone shows `9V/12V NOT TESTED`.
+If VBUS did not return to default after a test, `5V RETURN NOT VERIFIED`
+asks you to unplug and reconnect. No reply byte or current rating is
+inferred. `NO AFC`, `AFC NOT VERIFIED` and `NOT TESTED YET` mean what they do
+for SCP. The results survive the scan's PD restart.
 
 **`IDENTITY`**
 
@@ -1383,8 +1386,8 @@ outside the firmware. It is not yet known.
 - FCP: the voltages the charger lists (such as 5.2, 9 and 12 V) and its rated
   power, retained Charger-info results, and an explicit FCP page that
   requests one of them.
-- Samsung AFC: identification by a 5 V request, retained Charger-info
-  results, and a manual trigger for 5, 9 or 12 V.
+- Samsung AFC: identification by a 5 V request, measured 9 V and 12 V
+  results in Full Scan, and a manual trigger for 5, 9 or 12 V.
 - A full charger scan (hold OK on the charger page): Quick Charge, SCP, FCP, AFC, the PD
   offer, the EPR offer and, with the plug in the charger, the 5 A offer, on
   one page.

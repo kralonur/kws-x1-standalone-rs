@@ -1,6 +1,24 @@
-//! Application retry policy for acknowledged AFC requests whose voltage did not follow.
+//! Application-level AFC voltage checks and retry policy.
 
 use single_wire_protocols::afc::Voltage;
+
+/// An AFC scan measures VBUS; a missing confirmation is not a capability claim.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VoltageCheck {
+    #[default]
+    NotTested,
+    NotVerified,
+    Verified,
+}
+
+/// Results of the two higher-voltage requests after AFC detection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScanReport {
+    pub v9: VoltageCheck,
+    pub v12: VoltageCheck,
+    /// Default VBUS was not measured before the shutdown deadline.
+    pub restore_failed: bool,
+}
 
 /// Maximum acknowledged request groups per setpoint, including the first.
 /// Based on `retry_cnt_max = 5` in the pinned reference's `afc_set_ta_vchr`;

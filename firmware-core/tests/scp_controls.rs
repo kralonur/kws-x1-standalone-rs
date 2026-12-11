@@ -108,7 +108,6 @@ fn a_source_restart_resumes_scp_without_discarding_qc_evidence() {
     nav.finish_afc(
         afc.afc_attempt,
         firmware_core::settings::AfcFindings::Absent,
-        None,
     );
     let completed = nav.update(0).0;
     assert_eq!(completed.settings.next_boot, NextBoot::ScanPd);
@@ -222,8 +221,11 @@ fn full_scan_scp_completion_cannot_enable_output() {
     assert_eq!(input.qc_request(), Some(QcTarget::Fcp(input.fcp_attempt)));
     nav.finish_fcp(input.fcp_attempt, FcpFindings::Absent, None);
     let input = nav.update(0).0;
-    assert_eq!(input.qc_request(), Some(QcTarget::Afc(input.afc_attempt)));
-    nav.finish_afc(input.afc_attempt, AfcFindings::Absent, None);
+    assert_eq!(
+        input.qc_request(),
+        Some(QcTarget::AfcScan(input.afc_attempt))
+    );
+    nav.finish_afc(input.afc_attempt, AfcFindings::Absent);
     assert_eq!(nav.update(0).0.qc_request(), None);
 }
 

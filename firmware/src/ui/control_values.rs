@@ -95,7 +95,7 @@ fn wire_status(values: &mut Values, status: Option<crate::single_wire_drive::Sta
         Some(Status::Detected(_)) => (3, 0),
         Some(Status::Output { applied, .. }) => (4 + applied as u8, 0),
         Some(Status::Stopping) => (6, 0),
-        Some(Status::Stopped) => (7, 0),
+        Some(Status::Stopped | Status::AfcScanned(_)) => (7, 0),
         Some(Status::Failed(failure)) => (8, wire_failure(failure)),
     };
     values.u8(tag).u8(failure);

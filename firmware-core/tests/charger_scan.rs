@@ -1,5 +1,6 @@
 //! Regression: a Charger-page test on a non-PD source must return to Charger
 //! info on success or failure, not open the QC trigger's voltage selector.
+use firmware_core::afc::{ScanReport, VoltageCheck};
 use firmware_core::buttons::{
     BACK, DEFAULT_THRESHOLD, Detail, Input, Navigation, OK, Open, POLL_MS, Page, PdCommand, QcPage,
     QcTarget, Tab,
@@ -65,11 +66,11 @@ fn non_pd_success_returns_to_charger_without_a_restart_or_voltage_selection() {
     // AFC is the last stage.
     let input = nav.update(0).0;
     assert_eq!(input.page, Page::Open(Open::Afc));
-    assert_eq!(input.qc_request(), Some(QcTarget::Afc(input.afc_attempt)));
     assert_eq!(
-        nav.finish_afc(input.afc_attempt, AfcFindings::Absent, None),
-        None
+        input.qc_request(),
+        Some(QcTarget::AfcScan(input.afc_attempt))
     );
+    assert_eq!(nav.finish_afc(input.afc_attempt, AfcFindings::Absent), None);
     let (input, command) = nav.update(0);
     assert_eq!(command, None);
     assert_eq!(input.page, CHARGER);
@@ -100,7 +101,7 @@ fn non_pd_failure_also_returns_to_charger_and_releases_the_probe() {
         );
         let input = nav.update(0).0;
         assert_eq!(
-            nav.finish_afc(input.afc_attempt, AfcFindings::Unverified, None),
+            nav.finish_afc(input.afc_attempt, AfcFindings::Unverified),
             None
         );
         let (input, command) = nav.update(0);
@@ -134,11 +135,7 @@ fn cancelled_rescan_discards_the_previous_afc_adapter() {
     let input = nav.update(0).0;
     nav.finish_fcp(input.fcp_attempt, FcpFindings::Absent, None);
     let input = nav.update(0).0;
-    nav.finish_afc(
-        input.afc_attempt,
-        AfcFindings::Detected,
-        Some(single_wire_protocols::afc::Adapter),
-    );
+    nav.finish_afc(input.afc_attempt, AfcFindings::Detected);
     assert!(nav.update(0).0.afc_adapter.is_some());
 
     hold_ok(&mut nav);
@@ -189,20 +186,51 @@ fn pd_full_scan_still_restarts_into_its_pd_stage() {
     assert_eq!(input.page, Page::Open(Open::Afc));
     // A source restart during the AFC stage resumes it.
     assert_eq!(input.settings.resume, Some(Screen::Afc));
-    let afc = AfcFindings::Detected;
     assert_eq!(
-        resumed.finish_afc(input.afc_attempt, afc, None),
-        Some(PdCommand::Restart)
+        input.qc_request(),
+        Some(QcTarget::AfcScan(input.afc_attempt))
     );
-    let (input, _) = resumed.update(0);
-    assert_eq!(input.settings.fcp_findings, Some(found));
-    assert_eq!(input.settings.afc_findings, Some(afc));
-    assert_eq!(input.settings.next_boot, NextBoot::ScanPd);
-    assert_eq!(input.settings.resume, Some(Screen::Charger));
-    assert_eq!(
-        input.settings.qc_findings,
-        Some(QcFindings::Detected(REPORT))
-    );
+
+    // Keep partial evidence, but never start the PD phase if AFC shutdown
+    // could not confirm that the rail returned to 5 V.
+    for (report, command, next_boot, resume) in [
+        (
+            ScanReport {
+                v9: VoltageCheck::NotVerified,
+                v12: VoltageCheck::Verified,
+                restore_failed: false,
+            },
+            Some(PdCommand::Restart),
+            NextBoot::ScanPd,
+            Some(Screen::Charger),
+        ),
+        (
+            ScanReport {
+                v9: VoltageCheck::Verified,
+                v12: VoltageCheck::NotTested,
+                restore_failed: true,
+            },
+            None,
+            NextBoot::Normal,
+            None,
+        ),
+    ] {
+        let mut resumed = resumed;
+        let afc = AfcFindings::Scanned(report);
+        assert_eq!(resumed.finish_afc(input.afc_attempt, afc), command);
+        let (input, _) = resumed.update(0);
+        assert_eq!(input.page, CHARGER);
+        assert_eq!(input.qc_request(), None);
+        assert_eq!(input.settings.fcp_findings, Some(found));
+        assert_eq!(input.settings.afc_findings, Some(afc));
+        assert_eq!(input.afc_adapter.is_some(), !report.restore_failed);
+        assert_eq!(input.settings.next_boot, next_boot);
+        assert_eq!(input.settings.resume, resume);
+        assert_eq!(
+            input.settings.qc_findings,
+            Some(QcFindings::Detected(REPORT))
+        );
+    }
 }
 
 #[test]

@@ -2,6 +2,7 @@
 //! starts in, and their flash record encoding. The firmware stores the
 //! record; this module only packs it.
 
+use crate::afc::{ScanReport, VoltageCheck};
 use crate::calibration::Calibration;
 use qc_protocol::detect::Report;
 use qc_protocol::qc2::Failure;
@@ -402,26 +403,54 @@ pub enum AfcFindings {
     Unverified,
     /// The charger showed it has no AFC.
     Absent,
-    /// A complete 5 V AFC ping exchange, not a discovered voltage rating.
+    /// A complete 5 V AFC ping exchange, with no higher voltage tested.
     Detected,
+    Scanned(ScanReport),
 }
 
 /// AFC findings record: tag in the top byte and kind in bits 17..16 (0 for
-/// none). Earlier experimental records kept an undecoded reply in bits 7..0;
-/// it is ignored when reading them.
+/// none). For detected adapters, 9 V and 12 V checks use two bits each, and
+/// one bit flags a failed return to default. Older records leave these
+/// bits clear; experimental reply bytes in bits 7..0 are always ignored.
 const AFC_RECORD_TAG: u32 = 0xaf;
 const AFC_KIND_SHIFT: u32 = 16;
+const AFC_9V_SHIFT: u32 = 8;
+const AFC_12V_SHIFT: u32 = 10;
+const AFC_RESTORE_FAILED: u32 = 1 << 12;
+
+fn afc_check_bits(check: VoltageCheck) -> u32 {
+    match check {
+        VoltageCheck::NotTested => 0,
+        VoltageCheck::NotVerified => 1,
+        VoltageCheck::Verified => 2,
+    }
+}
+
+fn afc_check(bits: u32) -> Option<VoltageCheck> {
+    match bits & 0b11 {
+        0 => Some(VoltageCheck::NotTested),
+        1 => Some(VoltageCheck::NotVerified),
+        2 => Some(VoltageCheck::Verified),
+        _ => None,
+    }
+}
 
 impl AfcFindings {
     /// The flash record keeping `findings`.
     pub fn record(findings: Option<Self>) -> u32 {
-        let kind = match findings {
-            None => 0,
-            Some(Self::Unverified) => 1,
-            Some(Self::Absent) => 2,
-            Some(Self::Detected) => 3,
+        let (kind, report) = match findings {
+            None => (0, 0),
+            Some(Self::Unverified) => (1, 0),
+            Some(Self::Absent) => (2, 0),
+            Some(Self::Detected) => (3, 0),
+            Some(Self::Scanned(report)) => (
+                3,
+                (afc_check_bits(report.v9) << AFC_9V_SHIFT)
+                    | (afc_check_bits(report.v12) << AFC_12V_SHIFT)
+                    | (u32::from(report.restore_failed) * AFC_RESTORE_FAILED),
+            ),
         };
-        AFC_RECORD_TAG << 24 | kind << AFC_KIND_SHIFT
+        AFC_RECORD_TAG << 24 | kind << AFC_KIND_SHIFT | report
     }
 
     /// Unpack [`Self::record`]: `None` unless `word` is one.
@@ -433,7 +462,18 @@ impl AfcFindings {
             0 => None,
             1 => Some(Self::Unverified),
             2 => Some(Self::Absent),
-            _ => Some(Self::Detected),
+            _ => {
+                let report = ScanReport {
+                    v9: afc_check(word >> AFC_9V_SHIFT)?,
+                    v12: afc_check(word >> AFC_12V_SHIFT)?,
+                    restore_failed: word & AFC_RESTORE_FAILED != 0,
+                };
+                Some(if report == ScanReport::default() {
+                    Self::Detected
+                } else {
+                    Self::Scanned(report)
+                })
+            }
         })
     }
 }
@@ -738,6 +778,16 @@ mod tests {
             Some(AfcFindings::Unverified),
             Some(AfcFindings::Absent),
             Some(AfcFindings::Detected),
+            Some(AfcFindings::Scanned(ScanReport {
+                v9: VoltageCheck::NotVerified,
+                v12: VoltageCheck::Verified,
+                restore_failed: false,
+            })),
+            Some(AfcFindings::Scanned(ScanReport {
+                v9: VoltageCheck::Verified,
+                v12: VoltageCheck::NotTested,
+                restore_failed: true,
+            })),
         ] {
             assert_eq!(
                 AfcFindings::read(AfcFindings::record(findings)),
@@ -752,7 +802,14 @@ mod tests {
             Some(Some(AfcFindings::Detected))
         );
         let fcp = FcpFindings::record(Some(FcpFindings::Absent));
-        for word in [Settings::default().encode(), fcp, 0, u32::MAX, 0xaf04_0000] {
+        for word in [
+            Settings::default().encode(),
+            fcp,
+            0,
+            u32::MAX,
+            0xaf04_0000,
+            0xaf03_0300,
+        ] {
             assert_eq!(AfcFindings::read(word), None);
         }
     }
