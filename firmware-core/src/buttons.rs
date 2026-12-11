@@ -254,7 +254,7 @@ pub enum Tab {
     Scp,
     /// FCP adapter identification and its fixed output voltages.
     Fcp,
-    /// Samsung AFC identification and its 5 V / 9 V requests.
+    /// Samsung AFC identification and its 5 V, 9 V and 12 V requests.
     Afc,
     /// A detail list shown from row `top`.
     Detail { page: Detail, top: u16 },

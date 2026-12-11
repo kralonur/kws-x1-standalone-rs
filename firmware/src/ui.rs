@@ -2087,7 +2087,7 @@ pub fn afc_charger_lines(
         Some(AfcFindings::Detected) => {
             line(b"AFC DETECTED");
             line(b"5V EXCHANGE CHECKED");
-            line(b"9V NOT TESTED");
+            line(b"9V/12V NOT TESTED");
         }
         Some(AfcFindings::Unverified) => {
             line(b"AFC NOT VERIFIED");
@@ -2320,16 +2320,16 @@ pub struct Afc {
     pub mode: QcMode,
     pub probing: bool,
     pub preview: Option<usize>,
-    pub adapter: Option<single_wire_protocols::afc::Adapter>,
+    pub levels: Option<&'static [u16]>,
     pub request: Option<u16>,
     pub status: Option<crate::single_wire_drive::Status>,
 }
 
-/// AFC's voltages in mV, as the AFC tab's rows.
-const AFC_LEVELS_MV: [u16; 2] = [
-    single_wire_protocols::afc::Voltage::V5.millivolts(),
-    single_wire_protocols::afc::Voltage::V9.millivolts(),
-];
+/// AFC's request choices in mV, in the same order as the voltage selector.
+pub const AFC_LEVELS_MV: &[u16] = {
+    let [first, second, third] = single_wire_protocols::afc::Voltage::ALL;
+    &[first.millivolts(), second.millivolts(), third.millivolts()]
+};
 
 /// The AFC tab, laid out as FCP's. These are request choices, not ratings
 /// discovered by detection; only VBUS confirms an applied output.
@@ -2347,7 +2347,7 @@ pub fn draw_afc<D: Target>(target: &mut D, header: &Header<'_>, page: &Afc) {
             mode: page.mode,
             probing: page.probing,
             preview: page.preview,
-            levels: page.adapter.map(|_| &AFC_LEVELS_MV[..]),
+            levels: page.levels,
             note: None,
             request: page.request,
             pill,
