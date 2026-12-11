@@ -2173,16 +2173,15 @@ async fn main(spawner: Spawner) {
             // Wait for the first INA226 average (~141 ms), as in the tested export.
             const SETTLE_MS: u64 = 160;
             Timer::after_millis(SETTLE_MS).await;
-            let allowed = logger::at_pc_voltage().await;
+            let export = logger::check_export().await;
             if panel::init(backlight.1).await {
-                let detail = if allowed {
-                    "Read-only - copy logs to PC"
-                } else {
-                    "Use OFF/PASS at PC 5 V"
+                let (title, detail) = match export {
+                    Ok(()) => ("USB LOG EXPORT", "Read-only - copy logs to PC"),
+                    Err(reason) => ("USB EXPORT BLOCKED", reason),
                 };
-                logger::boot_notice("USB LOG EXPORT", detail).await;
+                logger::boot_notice(title, detail).await;
             }
-            if allowed {
+            if export.is_ok() {
                 usb_export::run(clocks.hclk, logger::export_disk());
             }
             return;
