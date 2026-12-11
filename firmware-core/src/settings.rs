@@ -509,7 +509,6 @@ pub struct Settings {
     /// (see [`Self::finish_boot`]).
     pub resume: Option<Screen>,
     /// Record on normal boots until the user presses Stop.
-    #[cfg(feature = "logger")]
     pub log_enabled: bool,
     /// Kept in records of its own beside the settings word
     /// ([`Calibration::records`]); [`Self::encode`] leaves it out.
@@ -530,7 +529,6 @@ impl Default for Settings {
             fcp_findings: None,
             afc_findings: None,
             resume: None,
-            #[cfg(feature = "logger")]
             log_enabled: false,
             calibration: Calibration::default(),
         }
@@ -629,7 +627,6 @@ impl Settings {
             .position(|boot| *boot == self.next_boot)
             .unwrap_or(0) as u32;
         let tag = RECORD_TAG;
-        #[cfg(feature = "logger")]
         let tag = if self.log_enabled {
             LOG_ENABLED_TAG
         } else {
@@ -675,7 +672,6 @@ impl Settings {
             fcp_findings: None,
             afc_findings: None,
             resume,
-            #[cfg(feature = "logger")]
             log_enabled: word >> 24 == LOG_ENABLED_TAG,
             calibration: Calibration::default(),
         })
@@ -691,18 +687,16 @@ pub enum Item {
     EnergyMemory,
     TimerMode,
     Calibration,
-    #[cfg(feature = "logger")]
     ChargingLogs,
 }
 
 impl Item {
-    pub const ALL: [Self; 5 + cfg!(feature = "logger") as usize] = [
+    pub const ALL: [Self; 6] = [
         Self::Brightness,
         Self::Rotation,
         Self::EnergyMemory,
         Self::TimerMode,
         Self::Calibration,
-        #[cfg(feature = "logger")]
         Self::ChargingLogs,
     ];
 }

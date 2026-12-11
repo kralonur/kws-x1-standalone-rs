@@ -2,7 +2,7 @@
 //! `log-viewer`. Values come from meter photos where available; some screens
 //! use illustrative values or states.
 //!
-//! `cargo run -p log-viewer --example screens --features logger --locked -- <directory>`
+//! `cargo run -p log-viewer --example screens --locked -- <directory>`
 //! writes lossless WebPs with the release firmware's Charging Logs UI.
 //!
 //! `... -- snapshots <STORAGE.BIN> <directory>` redraws the page snapshots
@@ -11,7 +11,6 @@
 //!
 //! `... -- example-storage <file>` generates the viewer's synthetic demo.
 
-#[cfg(feature = "logger")]
 #[path = "screens/example_storage.rs"]
 mod example_storage;
 
@@ -985,7 +984,6 @@ fn settings(canvas: &mut Canvas) -> Result<()> {
 }
 
 /// Charging Logs menu with recording enabled.
-#[cfg(feature = "logger")]
 fn charging_logs(canvas: &mut Canvas) -> Result<()> {
     use firmware_core::buttons::LogFocus;
 
@@ -1002,7 +1000,6 @@ fn charging_logs(canvas: &mut Canvas) -> Result<()> {
 }
 
 /// Passthrough Overview with an active recording, as drawn after the meter page.
-#[cfg(feature = "logger")]
 fn recording_overview(canvas: &mut Canvas) -> Result<()> {
     passthrough_overview(canvas)?;
     ui::logger::draw_recording_badge(canvas, "REC");
@@ -1095,15 +1092,10 @@ fn main() -> Result<()> {
         "usage: screens <directory> | snapshots <STORAGE.BIN> <directory> | example-storage <file>",
     )?;
     if first == "example-storage" {
-        #[cfg(not(feature = "logger"))]
-        anyhow::bail!("example-storage requires --features logger");
-        #[cfg(feature = "logger")]
-        {
-            let (Some(output), None) = (args.next(), args.next()) else {
-                anyhow::bail!("usage: screens example-storage <file>");
-            };
-            return example_storage::write(Path::new(&output));
-        }
+        let (Some(output), None) = (args.next(), args.next()) else {
+            anyhow::bail!("usage: screens example-storage <file>");
+        };
+        return example_storage::write(Path::new(&output));
     }
     if first == "snapshots" {
         let (Some(storage), Some(directory)) = (args.next(), args.next()) else {
@@ -1144,11 +1136,9 @@ fn main() -> Result<()> {
         ("cable_details_screen", cable_details),
         ("system_screen", system),
         ("settings_screen", settings),
-        #[cfg(feature = "logger")]
         ("charging_logs_screen", charging_logs),
         ("calibration_screen", calibration),
         ("passthrough_overview_screen", passthrough_overview),
-        #[cfg(feature = "logger")]
         ("recording_overview_screen", recording_overview),
         ("pd_sniff_screen", pd_sniff),
     ];
@@ -1310,7 +1300,6 @@ mod tests {
     }
 
     // Older snapshots used row 2 for OFF, not for 12 V.
-    #[cfg(feature = "logger")]
     #[test]
     fn snapshot_afc_keeps_the_old_off_row() {
         use firmware_core::snapshot::{LEVEL_SHIFT, Values};

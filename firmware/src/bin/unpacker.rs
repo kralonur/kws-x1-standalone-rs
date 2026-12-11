@@ -18,7 +18,7 @@ use core::ops::Range;
 use cortex_m_rt::entry;
 use embassy_hc32::gpio::{Level, OutputPin, Port};
 use firmware_image::{
-    APP_BASE, APP_LIMIT, ERASE_CEILING, REGION_HASH_START, UPPER_BASE, UPPER_END,
+    APP_BASE, APP_LIMIT, ERASE_CEILING, LOGGER_UPPER_END, REGION_HASH_START, UPPER_BASE,
     packed::{
         PACKED_MAGIC, PACKED_UNSET, Packed, Stream, WINDOW_BYTES, inflate_sectors,
         main_erase_margin,
@@ -144,18 +144,11 @@ fn record() -> Option<Packed> {
         && packed.data >= APP_BASE
         && streams_end <= APP_BASE as usize + APP_LIMIT
         && packed.upper.len.is_multiple_of(4)
-        && packed.upper.len <= INSTALL_UPPER_END - UPPER_BASE
+        && packed.upper.len <= LOGGER_UPPER_END - UPPER_BASE
         && packed.main.len.is_multiple_of(4)
         && packed.main.len as usize <= APP_LIMIT;
     fits.then_some(packed)
 }
-
-/// Last permitted upper-sector boundary for this unpacker build.
-const INSTALL_UPPER_END: u32 = if cfg!(feature = "logger") {
-    firmware_image::LOGGER_UPPER_END
-} else {
-    UPPER_END
-};
 
 enum Part {
     Upper,
@@ -189,7 +182,7 @@ fn install_upper(packed: &Packed, window: &mut [u8; WINDOW_BYTES]) -> bool {
         write_sector(
             UPPER_BASE as usize + chunk.offset,
             chunk.bytes,
-            UPPER_BASE..INSTALL_UPPER_END,
+            UPPER_BASE..LOGGER_UPPER_END,
         )
     })
     .is_ok()
@@ -307,7 +300,7 @@ mod usb {
                     write_sector(
                         UPPER_BASE as usize + offset,
                         bytes,
-                        UPPER_BASE..INSTALL_UPPER_END,
+                        UPPER_BASE..LOGGER_UPPER_END,
                     )
                 },
                 || installed(packed),

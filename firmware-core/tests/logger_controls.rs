@@ -1,5 +1,3 @@
-#![cfg(feature = "logger")]
-
 use firmware_core::buttons::{
     BACK, DEFAULT_THRESHOLD, LEFT, LOG_CHORD, LogFocus, Navigation, OK, POLL_MS, Page, RIGHT,
     SettingsFocus,

@@ -14,7 +14,7 @@ jobs:
   build:
     strategy:
       matrix:
-        task: [lint, test, logger, no-logger]
+        task: [lint, test, firmware]
     runs-on: ubuntu-24.04
     # Bound compilation and offline packaging without the six-hour default.
     timeout-minutes: 20
@@ -49,24 +49,20 @@ jobs:
         if: matrix.task == 'test'
         run: |
           cargo test -p firmware-pack --test cli --locked
-          cargo test -p firmware-core --features logger --locked \
+          cargo test -p firmware-core --locked \
             --test charging_logger --test logger_controls --test settings_store \
             --test afc_controls --test charger_scan
       - name: Build firmware and both unpackers
-        if: matrix.task == 'logger' || matrix.task == 'no-logger'
+        if: matrix.task == 'firmware'
         run: |
-          features=()
-          if [[ "${{ matrix.task }}" == logger ]]; then
-            features=(--features logger)
-          fi
           # Keep the standalone unpacker before the USB build replaces it.
           # Both builds can then reuse the same compiled dependencies.
-          cargo build --release -p firmware --target thumbv7em-none-eabihf --locked "${features[@]}"
+          cargo build --release -p firmware --target thumbv7em-none-eabihf --locked
           cp target/thumbv7em-none-eabihf/release/unpacker target/standalone-unpacker
           cargo build --release -p firmware --bin unpacker --target thumbv7em-none-eabihf \
-            --locked "${features[@]}" --features usb-install
+            --locked --features usb-install
       - name: Package, audit and dry-run firmware
-        if: matrix.task == 'logger' || matrix.task == 'no-logger'
+        if: matrix.task == 'firmware'
         run: |
           mkdir -p dist
           elf=target/thumbv7em-none-eabihf/release
@@ -79,13 +75,13 @@ jobs:
           cargo run --release -p flasher --locked -- \
             --dry-run --image dist/firmware.X1C --confirm-sha256 "$image_sha256"
       - name: Prepare release files
-        if: matrix.task == 'logger'
+        if: matrix.task == 'firmware'
         run: |
           cp LICENSE-MIT LICENSE-APACHE dist/
           cd dist
           sha256sum firmware.X1C LICENSE-MIT LICENSE-APACHE > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.task == 'logger'
+        if: matrix.task == 'firmware'
         with:
           name: firmware
           if-no-files-found: error

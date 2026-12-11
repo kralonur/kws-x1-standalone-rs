@@ -114,7 +114,7 @@
   >
     <p class="font-medium">No snapshots found in this storage file.</p>
     <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">
-      Hold <strong>OK + Right</strong> on the meter (logger builds) to save a snapshot into
+      Hold <strong>OK + Right</strong> on the meter to save a snapshot into
       <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs dark:bg-slate-800">
         STORAGE.BIN
       </code>.

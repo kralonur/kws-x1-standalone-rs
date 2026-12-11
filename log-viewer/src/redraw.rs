@@ -163,7 +163,6 @@ pub fn tabs(shown: Tab, level: Level, passthrough: bool, tabs: &mut Vec<Tab>) ->
     }
 }
 
-#[cfg(feature = "logger")]
 /// Page snapshot values read back in the order `ui::values` wrote them,
 /// and the page drawn from them with the meter's own renderer.
 mod values {
@@ -787,7 +786,6 @@ pub fn page_name(saved: &Saved<'_>) -> &'static str {
             Detail::System => "System Info",
         };
     }
-    #[cfg(feature = "logger")]
     for entry in saved.entries() {
         if let snapshot::Entry::Values(kind, _) = entry {
             return values::kind_name(kind);
@@ -818,7 +816,6 @@ pub fn redraw(saved: &Saved<'_>) -> Result<(Canvas, Option<Canvas>, String)> {
 
 /// A page saved as values, drawn by the meter's own renderer, and its
 /// strings laid out as text; `None` when the snapshot has no values.
-#[cfg(feature = "logger")]
 fn redraw_values(saved: &Saved<'_>) -> Result<Option<(Canvas, String)>> {
     use firmware_core::snapshot::{Entry, LEVEL_SHIFT, NOT_DETAIL, PASSTHROUGH};
     let level = [Level::Groups, Level::Tabs, Level::Page]
@@ -851,11 +848,6 @@ fn redraw_values(saved: &Saved<'_>) -> Result<Option<(Canvas, String)>> {
     let raw: Vec<u8> = strings.chunks(usize::MAX).flatten().copied().collect();
     let (_, text) = redraw_text(&Saved::parse(&raw).context("bad strings")?)?;
     Ok(Some((canvas, text)))
-}
-
-#[cfg(not(feature = "logger"))]
-fn redraw_values(_: &Saved<'_>) -> Result<Option<(Canvas, String)>> {
-    Ok(None)
 }
 
 /// Every string the page drew, in the meter's fonts on a blank screen, and

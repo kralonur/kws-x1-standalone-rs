@@ -30,8 +30,8 @@ KWS_INSTALLER_MANUFACTURER=ci-only.invalid \
 cargo test --locked -p fusb302-pd --lib
 cargo test --locked -p firmware-core --lib
 cargo test --locked -p firmware-core --test settings_store --test temperature
-cargo test --locked -p firmware-core --features logger --test charging_logger --test logger_controls --test settings_store
-cargo test --locked -p log-viewer --features logger --lib --example screens
+cargo test --locked -p firmware-core --test charging_logger --test logger_controls --test afc_controls --test charger_scan
+cargo test --locked -p log-viewer --lib --example screens
 cargo test --locked -p firmware-pack --test cli
 ```
 
@@ -132,27 +132,6 @@ follow the [flashing error guidance](flashing.md#recover-from-an-interrupted-upd
 An offline audit is not runtime or safety qualification; neither an audit nor
 a matching hash authorizes flashing.
 
-### Build with Charging Logs
-
-The `logger` feature is off by default for source builds. Use unstripped ELFs,
-enable the feature for the firmware and both unpackers, and export
-`KWS_INSTALLER_MANUFACTURER` as described [above](#package-and-audit-offline).
-
-```sh
-cargo build --release -p firmware --target thumbv7em-none-eabihf --features logger --locked
-cargo build --release -p firmware --bin unpacker --target thumbv7em-none-eabihf \
-  --target-dir target/usb --features logger,usb-install --locked
-mkdir -p build/logger
-elf=target/thumbv7em-none-eabihf/release
-usb=target/usb/thumbv7em-none-eabihf/release/unpacker
-cargo run --release -p firmware-pack --locked -- pack \
-  --firmware "$elf/firmware" --unpacker "$elf/unpacker" --usb-unpacker "$usb" \
-  --out build/logger/firmware.X1C
-```
-
-Audit and dry-run the result as above with `--image build/logger/firmware.X1C`
-and the matching ELFs.
-
 ### Build the flasher from source
 
 If you prefer a local build, install current stable Rust and run:
@@ -236,9 +215,8 @@ never fetches or runs renderer code named by a snapshot.
 `.github/workflows/firmware.yml` runs on pull requests, pushes to `main`, manual
 runs and **`firmware-v*` tags**, independently of flasher releases. It checks
 formatting, firmware Clippy (including diagnostics), and the offline packaging
-regressions, then builds release firmware with Charging Logs and **without
-diagnostic features** for `thumbv7em-none-eabihf`. It also builds and audits
-firmware without Charging Logs separately.
+regressions, then builds release firmware **without diagnostic features**
+for `thumbv7em-none-eabihf`.
 
 Every run packs the release `.X1C` from those builds, runs the offline image audit,
 and validates it with the Rust flasher's `--dry-run`. CI never opens USB hardware
@@ -343,7 +321,7 @@ Sink (slider at sink, then power up from a PD charger through a cable):
    Right: Energy counts up under load. Right: Graph plots the last minutes;
    OK and Left/Right switch the trace and window.
 4. Settings (Back on Overview): brightness, rotation, energy memory, timer
-   and calibration are available. Logger builds also show Charging Logs.
+   calibration and Charging Logs are available.
    `TIMER: ELAPSED` counts even without a load; `ACTIVE` pauses without a
    load and advances with a steady load above 0.2 W. Switching modes keeps
    the accumulated time. Change brightness, rotation and timer mode, then
@@ -388,7 +366,7 @@ Sink (slider at sink, then power up from a PD charger through a cable):
 15. If a test boot ever shows `5A TEST DID NOT START`, record its heading. Then
     holding OK must try once more and not loop.
 
-Charging Logs (logger builds, with the output disconnected):
+Charging Logs (with the output disconnected):
 
 - Boot normally and verify **Overview** appears. Start a short recording in
   **Settings → Charging Logs** and check `REC`. Reboot normally and check

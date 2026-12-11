@@ -19,14 +19,10 @@ mod flash_probe;
 mod ina226;
 mod line_adc;
 mod lis3dh;
-#[cfg(feature = "logger")]
 mod logger;
-#[cfg(feature = "logger")]
 mod usb_bus;
-#[cfg(feature = "logger")]
 mod usb_export;
 // The application presents MSC; the unpacker uses the same controller for HID.
-#[cfg(feature = "logger")]
 const USB_EP1_BULK: bool = true;
 #[path = "panel.rs"]
 mod panel;
@@ -811,7 +807,6 @@ async fn button_task(
     let mut rotation = saved.rotation;
     // A PD restart must not race an SCP control transaction or shutdown.
     let mut restart_pending = false;
-    #[cfg(feature = "logger")]
     let mut log_enabled = saved.log_enabled;
     let mut previous = Instant::now();
     let mut gap = WindowPeak::new(&BUTTON_GAP_MS);
@@ -907,14 +902,8 @@ async fn button_task(
         let (input, command) = navigation.update(if restart_pending { 0 } else { raw });
         let command = scan_end.or(command);
         rotation = input.settings.rotation;
-        #[cfg(feature = "logger")]
         let log_changed = log_enabled != input.settings.log_enabled;
-        #[cfg(feature = "logger")]
-        {
-            log_enabled = input.settings.log_enabled;
-        }
-        #[cfg(not(feature = "logger"))]
-        let log_changed = false;
+        log_enabled = input.settings.log_enabled;
         // Save once editing finishes, or before a restart. The recording
         // shortcut saves its own switch even while another value is being edited.
         let save_settings =
@@ -923,7 +912,6 @@ async fn button_task(
             if save_settings {
                 store.save(input.settings);
             } else {
-                #[cfg(feature = "logger")]
                 store.save_log_enabled(log_enabled);
             }
             SETTINGS_SAVE.sender().send_if_modified(|current| {
@@ -1156,9 +1144,7 @@ async fn meter_task(
     let mut last_pulse = None;
     let detail_sender = DETAIL_VIEW.sender();
     let mut frame_time = WindowPeak::new(&FRAME_MS);
-    #[cfg(feature = "logger")]
     let mut journal = logger::Writer::new();
-    #[cfg(feature = "logger")]
     let mut snapshots = logger::Snapshots::new();
 
     // Without this build's upper region the pages would call the PD stack's
@@ -1175,7 +1161,6 @@ async fn meter_task(
         }
     }
 
-    #[cfg(feature = "logger")]
     if saved.log_enabled {
         // Auto-resumed sessions use boot-relative time, including PD packets
         // buffered before the display was ready.
@@ -1192,24 +1177,21 @@ async fn meter_task(
 
         // The input task owns debounce/navigation, independently of this frame.
         if let Some(update) = input_updates.try_changed() {
-            #[cfg(feature = "logger")]
-            {
-                let enabled = update.settings.log_enabled;
-                if input.settings.log_enabled != enabled {
-                    if enabled {
-                        journal.start(now.as_millis());
-                    } else {
-                        journal.flush(now.as_millis(), false).await;
-                    }
+            let enabled = update.settings.log_enabled;
+            if input.settings.log_enabled != enabled {
+                if enabled {
+                    journal.start(now.as_millis());
+                } else {
+                    journal.flush(now.as_millis(), false).await;
                 }
-                if input.snapshot != update.snapshot {
-                    snapshots.request();
-                }
-                if input.logs_clear != update.logs_clear {
-                    journal
-                        .clear(enabled, latest_observation().pc13_high == Some(true))
-                        .await;
-                }
+            }
+            if input.snapshot != update.snapshot {
+                snapshots.request();
+            }
+            if input.logs_clear != update.logs_clear {
+                journal
+                    .clear(enabled, latest_observation().pc13_high == Some(true))
+                    .await;
             }
             input = update;
             // A fresh QC result supersedes the previous boot's full scan.
@@ -1222,7 +1204,6 @@ async fn meter_task(
             }
             dirty = true;
         }
-        #[cfg(feature = "logger")]
         if logger::FLUSH_FOR_RESTART.try_take().is_some() {
             journal.flush(now.as_millis(), true).await;
             logger::RESTART_READY.signal(());
@@ -1315,12 +1296,9 @@ async fn meter_task(
             }
             METER_MEAN.sender().send(average.mean());
             let read_ms = Instant::now().as_millis();
-            #[cfg(feature = "logger")]
-            {
-                let old = journal.message();
-                journal.sample(read_ms, sample.map(|r| (r.mv, r.ma))).await;
-                dirty |= old != journal.message();
-            }
+            let old = journal.message();
+            journal.sample(read_ms, sample.map(|r| (r.mv, r.ma))).await;
+            dirty |= old != journal.message();
             energy.sample(
                 read_ms,
                 sample.map(|reading| (reading.mv, reading.ma)),
@@ -1465,10 +1443,7 @@ async fn meter_task(
             let mut tabs = [Tab::default(); MAX_TABS];
             let header = header(page, input.passthrough, &mut tabs);
             render::clear(frame);
-            #[cfg(feature = "logger")]
             let snapshot = snapshots.begin(page, input.passthrough, secs);
-            #[cfg(not(feature = "logger"))]
-            let snapshot = None::<&mut firmware_core::snapshot::Snapshot>;
             let canvas = &mut Canvas(frame, snapshot);
             match view {
                 View::Overview => {
@@ -1496,7 +1471,6 @@ async fn meter_task(
                             reset_hold: input.reset_hold,
                         },
                     );
-                    #[cfg(feature = "logger")]
                     if let Some(badge) = journal.badge(input.settings.log_enabled) {
                         ui::logger::draw_recording_badge(canvas, badge);
                     }
@@ -1679,7 +1653,6 @@ async fn meter_task(
                         reading(last_raw_v, last_raw_i, wizard.pending),
                     );
                 }
-                #[cfg(feature = "logger")]
                 View::Settings(button_logic::SettingsFocus::Logs(focus)) => {
                     ui::logger::draw_menu(
                         canvas,
@@ -1847,7 +1820,6 @@ async fn meter_task(
                             )
                             .into_iter()
                             .chain([storage_diag::lines()]);
-                            #[cfg(feature = "logger")]
                             let sections =
                                 sections.chain(core::iter::once_with(|| journal.system_lines()));
                             #[cfg(feature = "flash-probe")]
@@ -1863,7 +1835,6 @@ async fn meter_task(
                     });
                 }
             }
-            #[cfg(feature = "logger")]
             snapshots.finish(frame, secs);
             let frame_start = Instant::now();
             unsafe {
@@ -1931,11 +1902,6 @@ async fn main(spawner: Spawner) {
     unsafe {
         core::ptr::write_bytes(framebuffer(), 0, firmware_core::panel::PIXELS);
     }
-    #[cfg(all(
-        not(feature = "logger"),
-        any(feature = "pd-boot-diagnostic", feature = "cable-log")
-    ))]
-    flash_log::start();
     // A clock error leaves startup fail-stopped; dependent drivers stay inactive.
     // SAFETY: SRAM timing is configured; startup owns clocks with IRQs/drivers inactive.
     let Ok(clocks) = (unsafe { clock_setup::init() }) else {
@@ -1949,7 +1915,6 @@ async fn main(spawner: Spawner) {
     unsafe {
         cortex_m::interrupt::enable();
     }
-    #[cfg(feature = "logger")]
     // SAFETY: startup owns these pins and releases JTAG before assigning them.
     let button_inputs = unsafe {
         gpio::release_jtag();
@@ -1960,24 +1925,17 @@ async fn main(spawner: Spawner) {
             InputPin::new_pull_up(Port::C, 14),
         ]
     };
-    #[cfg(feature = "logger")]
     let logger_boot = button_inputs
         .iter()
         .enumerate()
         .fold(0, |mask, (i, pin)| mask | (u8::from(pin.is_low()) << i))
         == button_logic::LOG_CHORD;
-    #[cfg(all(
-        feature = "logger",
-        any(feature = "pd-boot-diagnostic", feature = "cable-log")
-    ))]
+    #[cfg(any(feature = "pd-boot-diagnostic", feature = "cable-log"))]
     if !logger_boot {
         flash_log::start();
     }
     // Checked before any task: the PD stack's code lives in the upper region.
-    #[cfg(feature = "logger")]
     let upper_installed = !logger_boot && upper::installed();
-    #[cfg(not(feature = "logger"))]
-    let upper_installed = upper::installed();
     // Migrate only legacy logs in the energy pair before any bus, display DMA
     // or protocol task starts. No blanket cleanup of other occupied sectors.
     let (energy_store, energy_save_status) = if upper_installed {
@@ -2022,10 +1980,7 @@ async fn main(spawner: Spawner) {
         settings.afc_findings = None;
     }
     settings.finish_boot();
-    #[cfg(feature = "logger")]
     let cleared = !logger_boot && store.save(settings);
-    #[cfg(not(feature = "logger"))]
-    let cleared = store.save(settings);
     SETTINGS_SAVE.sender().send(store.status());
     // The cable test runs only on a boot after a power-up (the restart's power
     // cycle), with its request verifiably cleared first. A reset during that
@@ -2045,23 +2000,10 @@ async fn main(spawner: Spawner) {
     let line_adc;
     let mut ripple_adc;
     let qc_trigger;
-    #[cfg(not(feature = "logger"))]
-    let button_inputs;
     let tilt_input;
     let pd_input;
     let pc13_input;
     unsafe {
-        #[cfg(not(feature = "logger"))]
-        {
-            // Release JTAG only; retain SWD. Move each input owner into its task.
-            gpio::release_jtag();
-            button_inputs = [
-                InputPin::new_pull_up(Port::B, 2),
-                InputPin::new_pull_up(Port::B, 10),
-                InputPin::new_pull_up(Port::H, 0),
-                InputPin::new_pull_up(Port::C, 14),
-            ];
-        }
         tilt_input = InputPin::new_pull_up(Port::B, 13);
         // PC13 input + pull-up, no INTE, as the original firmware configures it.
         // Read-only slider sense (the original shows "Switch To Sink Mode" while
@@ -2168,7 +2110,6 @@ async fn main(spawner: Spawner) {
                 break;
             }
         }
-        #[cfg(feature = "logger")]
         if logger_boot {
             // Wait for the first INA226 average (~141 ms), as in the tested export.
             const SETTLE_MS: u64 = 160;
@@ -2199,7 +2140,6 @@ async fn main(spawner: Spawner) {
             PD_EXECUTOR_PRIORITY << (u8::BITS as u8 - hc32f460_pac::NVIC_PRIO_BITS),
         );
         if upper_installed {
-            #[cfg(feature = "logger")]
             if settings.log_enabled {
                 logger::arm_boot_capture();
             }

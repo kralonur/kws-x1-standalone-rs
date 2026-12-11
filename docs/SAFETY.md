@@ -297,8 +297,8 @@ that range. The generated layout passed batch checks and final bootloader
 verification on Linux.
 
 The PD stack, protocol crates and FFT tables run outside the bootloader's
-erase range. Upper code starts at `0x44000` and ends before `0x64000` in a
-logger build or `0x6c000` otherwise. On first boot the unpacker runs from RAM
+erase range. Upper code starts at `0x44000` and ends before `0x64000`.
+On first boot the unpacker runs from RAM
 with interrupts disabled. In a standalone image it checks both compressed
 streams' lengths and hashes before writing the upper region. In a two-stage
 image it checks the main stream first, then receives the upper region from
@@ -391,13 +391,12 @@ claim sectors or authorize erasing unknown data.
 Power loss can lose usage since the last checkpoint;
 there is no power-fail interrupt or guaranteed last-second flush.
 
-Logger builds reserve five sectors in `[0x64000, 0x6e000)` and append committed
+The firmware reserves five sectors in `[0x64000, 0x6e000)` and append committed
 records without erasing during recording. The export boot mounts that journal
 read-only and does not start a writer. Clearing requires recording disabled,
 a passthrough boot and explicit confirmation; only recognized log sectors are
-erased, with the slider and measured 5 V rechecked before each erase. A build
-without the logger can overwrite part of this area with upper code, so export
-first. Page snapshots share the journal and are erased when the logs are cleared.
+erased, with the slider and measured 5 V rechecked before each erase.
+Page snapshots share the journal and are erased when the logs are cleared.
 The [Web Viewer](web-viewer.md) reads exported files in the browser; it does not
 access the meter's USB interface, modify storage or flash firmware.
 

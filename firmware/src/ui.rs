@@ -484,14 +484,11 @@ impl Label {
 
 /// A frame to draw on, which may also record the page for a snapshot.
 pub trait Target: DrawTarget<Color = Rgb565> {
-    /// Only logger builds record snapshots.
-    #[cfg_attr(not(feature = "logger"), allow(dead_code))]
     fn snapshot(&mut self) -> Option<&mut firmware_core::snapshot::Snapshot>;
 }
 
 /// Add a string [`text`] draws to `snapshot`. Kept out of line, so the
-/// logger build can link it into the upper region with the snapshot code.
-#[cfg(feature = "logger")]
+/// firmware can link it into the upper region with the snapshot code.
 #[inline(never)]
 fn record(
     snapshot: &mut firmware_core::snapshot::Snapshot,
@@ -522,7 +519,6 @@ fn text<D: Target>(
     horizontal: HorizontalAlignment,
     color: Rgb565,
 ) -> i32 {
-    #[cfg(feature = "logger")]
     if let Some(snapshot) = target.snapshot() {
         record(snapshot, font, content, position, horizontal, color);
     }
@@ -919,9 +915,8 @@ fn labelled_outline<D: Target>(
 }
 
 /// The overview page.
-#[cfg_attr(feature = "logger", inline(never))]
+#[inline(never)]
 pub fn draw_meter<D: Target>(target: &mut D, header: &Header<'_>, meter: &Meter) {
-    #[cfg(feature = "logger")]
     if let Some(snapshot) = target.snapshot() {
         values::record_meter(snapshot, meter);
     }
@@ -1124,7 +1119,7 @@ fn width(font: &FontRenderer, content: &str) -> i32 {
 /// The graph: `trace` over the last `window`, newest on the right, from zero
 /// to a round full scale above the window's highest second. `focus` is what Left/Right
 /// change, once opened; `reset_hold` the reset hold's progress.
-#[cfg_attr(feature = "logger", inline(never))]
+#[inline(never)]
 pub fn draw_graph<D: Target>(
     target: &mut D,
     header: &Header<'_>,
@@ -1272,7 +1267,7 @@ const ENERGY_VALUE: i32 = outlined_value(ENERGY_CARD_HEIGHT, READING_INK);
 /// Totals remain visible on their own monitor tab without displacing live
 /// readings or peaks on the overview; `reset_hold` is the reset hold's
 /// progress over them.
-#[cfg_attr(feature = "logger", inline(never))]
+#[inline(never)]
 pub fn draw_energy<D: Target>(
     target: &mut D,
     header: &Header<'_>,
@@ -1281,7 +1276,6 @@ pub fn draw_energy<D: Target>(
     save_status: crate::energy_store::Status,
     reset_hold: u8,
 ) {
-    #[cfg(feature = "logger")]
     if let Some(snapshot) = target.snapshot() {
         values::record_energy(snapshot, totals, memory, save_status, reset_hold);
     }
@@ -1454,7 +1448,6 @@ fn volt_cards<D: Target>(target: &mut D, cards: &[(Rectangle, Rgb565, &str, Labe
 /// The line voltage page. `lines` is `None` before the first scan and after
 /// a failed one.
 pub fn draw_lines<D: Target>(target: &mut D, header: &Header<'_>, lines: Option<LineVoltages>) {
-    #[cfg(feature = "logger")]
     if let Some(snapshot) = target.snapshot() {
         values::record_lines(snapshot, lines);
     }
@@ -1491,7 +1484,7 @@ pub struct Ripple<'a> {
 const RIPPLE_STATUS_GAP: i32 = 6;
 
 /// Estimated voltage scale and nominal clock-derived timebase, not calibration.
-#[cfg_attr(feature = "logger", inline(never))]
+#[inline(never)]
 pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple<'_>) {
     use crate::line_adc::REFERENCE_MV;
     use firmware_core::ripple::{HORIZONTAL_DIVISIONS, Scale, VERTICAL_DIVISIONS};
@@ -2151,7 +2144,6 @@ pub fn draw_scp<D: Target>(target: &mut D, header: &Header<'_>, scp: &Scp) {
         status,
         ..
     } = *scp;
-    #[cfg(feature = "logger")]
     if let Some(snapshot) = target.snapshot() {
         control_values::record_scp(snapshot, scp);
     }
@@ -2305,7 +2297,6 @@ pub struct Fcp {
 /// per voltage the adapter lists and an off row, laid out as the Quick
 /// Charge 2.0 tab.
 pub fn draw_fcp<D: Target>(target: &mut D, header: &Header<'_>, page: &Fcp) {
-    #[cfg(feature = "logger")]
     if let Some(snapshot) = target.snapshot() {
         control_values::record_fcp(snapshot, page);
     }
@@ -2359,7 +2350,6 @@ pub const AFC_LEVELS_MV: &[u16] = {
 /// The AFC tab, laid out as FCP's. These are request choices, not ratings
 /// discovered by detection; only VBUS confirms an applied output.
 pub fn draw_afc<D: Target>(target: &mut D, header: &Header<'_>, page: &Afc) {
-    #[cfg(feature = "logger")]
     if let Some(snapshot) = target.snapshot() {
         control_values::record_afc(snapshot, page);
     }
@@ -2545,7 +2535,6 @@ pub fn draw_qc2<D: Target>(target: &mut D, header: &Header<'_>, page: &Qc2) {
         status,
         qc,
     } = page;
-    #[cfg(feature = "logger")]
     if let Some(snapshot) = target.snapshot() {
         control_values::record_qc2(snapshot, page);
     }
@@ -2594,7 +2583,6 @@ pub fn draw_qc2<D: Target>(target: &mut D, header: &Header<'_>, page: &Qc2) {
 
 /// The probe, on either Quick Charge tab: what it is asking the charger.
 pub fn draw_probe<D: Target>(target: &mut D, header: &Header<'_>, status: Status) {
-    #[cfg(feature = "logger")]
     if let Some(snapshot) = target.snapshot() {
         control_values::record_probe(snapshot, header, status);
     }
@@ -2665,7 +2653,6 @@ pub fn draw_qc3<D: Target>(target: &mut D, header: &Header<'_>, page: &Qc3) {
         lines,
         reading,
     } = page;
-    #[cfg(feature = "logger")]
     if let Some(snapshot) = target.snapshot() {
         control_values::record_qc3(snapshot, page);
     }
@@ -2887,11 +2874,8 @@ pub fn draw_upper_missing<D: Target>(target: &mut D) {
     );
 }
 
-#[cfg(feature = "logger")]
 pub mod control_values;
-#[cfg(feature = "logger")]
 pub mod logger;
-#[cfg(feature = "logger")]
 pub mod values;
 
 fn notice<D: Target>(target: &mut D, title: &str, detail: &str, color: Rgb565) {
@@ -2977,7 +2961,6 @@ fn selector_row<D: Target>(
 /// framed; the contract in force is marked ACTIVE. Before the sink session
 /// has the charger's offer, the page only shows what is known.
 pub fn draw_fixed<D: Target>(target: &mut D, header: &Header<'_>, offer: &Offer, editing: bool) {
-    #[cfg(feature = "logger")]
     if let Some(snapshot) = target.snapshot() {
         values::record_offer(snapshot, values::FIXED, offer, &[editing as u8]);
     }
@@ -3134,7 +3117,6 @@ pub fn draw_pps<D: Target>(
     focus: Option<PpsFocus>,
     live: Option<Reading>,
 ) {
-    #[cfg(feature = "logger")]
     if let Some(snapshot) = target.snapshot() {
         values::record_selector(
             snapshot,
@@ -3217,7 +3199,6 @@ pub fn draw_avs<D: Target>(
     adjusting: bool,
     live: Option<Reading>,
 ) {
-    #[cfg(feature = "logger")]
     if let Some(snapshot) = target.snapshot() {
         values::record_selector(snapshot, values::AVS, offer, adjusting as u8, live);
     }
@@ -3382,8 +3363,8 @@ fn arrows<D: Target>(target: &mut D, area: Rectangle, color: Rgb565) {
 
 /// Settings rows: first baseline and pitch.
 const SETTINGS_BASELINE: i32 = 35;
-// Fit the sixth row above the existing save warning and footer in logger builds.
-const SETTINGS_PITCH: i32 = if cfg!(feature = "logger") { 14 } else { 16 };
+// Fit the sixth row above the existing save warning and footer.
+const SETTINGS_PITCH: i32 = 14;
 /// Settings row highlight and edit frame height.
 const SETTINGS_ROW_HEIGHT: u32 = SETTINGS_PITCH as u32 + 1;
 
@@ -3404,7 +3385,7 @@ const STATUS_BASELINE: i32 = 117;
 
 /// The settings page: the cursor row is highlighted, and the value being
 /// changed is framed.
-#[cfg_attr(feature = "logger", inline(never))]
+#[inline(never)]
 pub fn draw_settings<D: Target>(
     target: &mut D,
     header: &Header<'_>,
@@ -3415,7 +3396,6 @@ pub fn draw_settings<D: Target>(
     // [`RESET_STEPS`].
     reset_hold: u8,
 ) {
-    #[cfg(feature = "logger")]
     if let Some(snapshot) = target.snapshot() {
         values::record_settings(snapshot, settings, focus, save_status, reset_hold);
     }
@@ -3464,7 +3444,6 @@ pub fn draw_settings<D: Target>(
             Item::EnergyMemory => "ENERGY MEMORY",
             Item::TimerMode => "TIMER",
             Item::Calibration => "CALIBRATION",
-            #[cfg(feature = "logger")]
             Item::ChargingLogs => "CHARGING LOGS",
         };
         text(
@@ -3541,7 +3520,6 @@ pub fn draw_settings<D: Target>(
                     if selected { YELLOW } else { MUTED },
                 );
             }
-            #[cfg(feature = "logger")]
             Item::ChargingLogs => {}
         }
     }
@@ -3570,7 +3548,6 @@ pub fn draw_settings<D: Target>(
             SettingsFocus::EnergyMemory => "< > interval  OK done (shorter wears)",
             SettingsFocus::TimerMode => "< > elapsed/active  OK done",
             SettingsFocus::Row(Item::Calibration) => "OK calibrate  hold OK factory reset",
-            #[cfg(feature = "logger")]
             SettingsFocus::Row(Item::ChargingLogs) => "OK open  BACK exit",
             _ => "< > choose  OK change  BACK exit",
         },
@@ -3588,14 +3565,13 @@ const CALIBRATION_LIVE: i32 = 104;
 /// The calibration steps: the zero step shows the live current; the
 /// current and voltage steps an entry box starting at this meter's
 /// average, with the live reading under it. A refusal shows in orange.
-#[cfg_attr(feature = "logger", inline(never))]
+#[inline(never)]
 pub fn draw_calibration<D: Target>(
     target: &mut D,
     header: &Header<'_>,
     wizard: &Wizard,
     live: Option<Reading>,
 ) {
-    #[cfg(feature = "logger")]
     if let Some(snapshot) = target.snapshot() {
         control_values::record_calibration(snapshot, wizard, live);
     }
@@ -3793,7 +3769,6 @@ pub fn draw_detail<D: Target, const WIDTH: usize>(
     let mut rows = 0u16;
     let mut view = ListView::default();
     for (section, lines) in sections.enumerate() {
-        #[cfg(feature = "logger")]
         if let Some(snapshot) = target.snapshot() {
             snapshot.section(&lines);
         }
