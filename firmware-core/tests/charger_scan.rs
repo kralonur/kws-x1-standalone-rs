@@ -233,6 +233,52 @@ fn pd_full_scan_still_restarts_into_its_pd_stage() {
     }
 }
 
+// Back must wait for fresh VBUS evidence, even if cancellation races AFC entry.
+#[test]
+fn cancelling_afc_waits_for_recovery_before_restarting_pd() {
+    let settings = Settings {
+        next_boot: NextBoot::ScanQuickCharge {
+            then_cable_test: true,
+        },
+        resume: Some(Screen::Afc),
+        ..Settings::default()
+    };
+    let mut nav = Navigation::new(Page::Open(Open::Afc), settings);
+    nav.set_silent(true, true);
+    for _ in 0..DEFAULT_THRESHOLD {
+        assert_eq!(nav.update(BACK).1, None);
+    }
+    let (input, command) = nav.update(0);
+    assert_eq!(command, None);
+    assert_eq!(input.settings.next_boot, NextBoot::Normal);
+    assert_eq!(input.settings.resume, None);
+    assert_eq!(
+        input.qc_request(),
+        Some(QcTarget::AfcCancel(input.afc_attempt))
+    );
+    assert_eq!(nav.finish_afc(input.afc_attempt, AfcFindings::Absent), None);
+    assert_eq!(nav.update(0).0.qc_request(), input.qc_request());
+    for restore_failed in [false, true] {
+        let mut nav = nav;
+        let findings = AfcFindings::Scanned(ScanReport {
+            restore_failed,
+            ..ScanReport::default()
+        });
+        assert_eq!(
+            nav.finish_afc(input.afc_attempt, findings),
+            (!restore_failed).then_some(PdCommand::Restart)
+        );
+        let input = nav.update(0).0;
+        assert_eq!(input.page, CHARGER);
+        assert_eq!(
+            input.settings.afc_findings,
+            restore_failed.then_some(findings)
+        );
+        assert_eq!(input.afc_adapter, None);
+        assert_eq!(input.qc_request(), None);
+    }
+}
+
 #[test]
 fn a_manual_qc_probe_still_opens_its_trigger_controls() {
     let mut nav = Navigation::new(Page::Open(Open::Probe(QcPage::Qc2)), Settings::default());

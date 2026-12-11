@@ -18,7 +18,7 @@ pub(super) struct Scan {
 
 enum Step {
     Test(Setpoint),
-    Restore(Setpoint),
+    Restore { test_12v: bool },
     Done,
 }
 
@@ -45,6 +45,12 @@ impl Scan {
         }
     }
 
+    pub(super) fn cancel(&mut self) {
+        if !matches!(self.step, Step::Done) {
+            self.step = Step::Restore { test_12v: false };
+        }
+    }
+
     pub(super) fn update(
         &mut self,
         run: &mut Run,
@@ -68,22 +74,25 @@ impl Scan {
                     vbus_mv,
                     Some((setpoint.voltage().millivolts(), 0)),
                 );
-                let check = match status {
-                    Status::Output { applied: true, .. } => VoltageCheck::Verified,
-                    Status::Failed(_) if entered_output => VoltageCheck::NotVerified,
-                    Status::Failed(_) if matches!(setpoint, Setpoint::V12) => {
-                        VoltageCheck::NotTested
-                    }
-                    _ => return status,
+                let check = match setpoint {
+                    Setpoint::V9 => &mut self.report.v9,
+                    Setpoint::V12 => &mut self.report.v12,
                 };
-                match setpoint {
-                    Setpoint::V9 => self.report.v9 = check,
-                    Setpoint::V12 => self.report.v12 = check,
+                // Back during a request must not report it as never tested.
+                if entered_output {
+                    *check = VoltageCheck::NotVerified;
                 }
-                self.step = Step::Restore(setpoint);
+                match status {
+                    Status::Output { applied: true, .. } => *check = VoltageCheck::Verified,
+                    Status::Failed(_) if entered_output || matches!(setpoint, Setpoint::V12) => {}
+                    _ => return status,
+                }
+                self.step = Step::Restore {
+                    test_12v: matches!(setpoint, Setpoint::V9),
+                };
                 Status::Stopping
             }
-            Step::Restore(setpoint) => {
+            Step::Restore { test_12v } => {
                 let status = run.stop(now_ms, drive, adc, vbus_mv);
                 // The ordinary stop may accept 5 V before the monitor has
                 // finished a fresh average. Don't use that to advance.
@@ -94,7 +103,7 @@ impl Scan {
                 }
                 self.report.restore_failed =
                     !vbus_mv.is_some_and(|mv| DEFAULT_VBUS_MV.contains(&mv));
-                if matches!(setpoint, Setpoint::V9) && !self.report.restore_failed {
+                if test_12v && !self.report.restore_failed {
                     // Enter afresh from default even if the 9 V request did
                     // not verify; it tells us nothing about the 12 V result.
                     run.state = State::Releasing(now_ms);

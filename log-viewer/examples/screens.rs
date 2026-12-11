@@ -1787,6 +1787,18 @@ mod tests {
         assert!(text.contains("9V: NOT VERIFIED"));
         assert!(text.contains("12V: VERIFIED"));
         assert!(text.contains("5V RETURN NOT VERIFIED"));
+
+        // Cancellation before detection must warn without claiming AFC support.
+        let rows = ui::afc_charger_lines(
+            Some(AfcFindings::Scanned(ScanReport {
+                restore_failed: true,
+                ..ScanReport::default()
+            })),
+            None,
+        );
+        let text = String::from_utf8(rows.into_iter().flatten().collect()).unwrap();
+        assert!(text.contains("UNPLUG AND RECONNECT"));
+        assert!(!text.contains("AFC DETECTED"));
     }
 
     #[test]

@@ -1025,8 +1025,9 @@ Full Scan reports separate 9 V and 12 V results: `VERIFIED` means VBUS
 reached the requested voltage; `NOT VERIFIED` means the test didn't confirm
 it, not necessarily that the charger lacks it. `NOT TESTED` means no voltage
 request ran. Manual detection alone shows `9V/12V NOT TESTED`.
-If VBUS did not return to default after a test, `5V RETURN NOT VERIFIED`
-asks you to unplug and reconnect. No reply byte or current rating is
+Back cancels the AFC scan and checks the return to 5 V before restarting PD.
+If the meter cannot confirm 5 V, the Charger page opens with `5V RETURN NOT VERIFIED`
+and asks you to unplug and reconnect instead. No reply byte or current rating is
 inferred. `NO AFC`, `AFC NOT VERIFIED` and `NOT TESTED YET` mean what they do
 for SCP. The results survive the scan's PD restart.
 

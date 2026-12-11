@@ -664,6 +664,8 @@ pub enum QcTarget {
     Afc(u8),
     /// Charger scan: detect AFC, then verify 9 V and 12 V separately.
     AfcScan(u8),
+    /// Stop the scan without advancing to another setpoint; verify default VBUS.
+    AfcCancel(u8),
     /// An AFC voltage in mV; explicit, as for SCP.
     AfcOutput {
         attempt: u8,
@@ -1010,6 +1012,9 @@ impl Input {
         if self.passthrough || self.pd_active {
             return None;
         }
+        if matches!(self.trigger, Some(QcTarget::AfcCancel(_))) {
+            return self.trigger;
+        }
         match self.page {
             Page::Open(Open::Probe(_)) => Some(QcTarget::Detect),
             Page::Open(Open::Scp) => Some(QcTarget::Scp(self.scp_attempt)),
@@ -1334,24 +1339,29 @@ impl Navigation {
         if attempt != self.input.afc_attempt || self.input.page != Page::Open(Open::Afc) {
             return None;
         }
-        let restore_failed =
-            matches!(findings, AfcFindings::Scanned(report) if report.restore_failed);
+        if self.input.trigger == Some(QcTarget::AfcCancel(attempt)) || findings.restore_failed() {
+            // A detection failure may have been published just before Back.
+            // Only the scan's completed shutdown can authorize a restart.
+            let AfcFindings::Scanned(report) = findings else {
+                return None;
+            };
+            let restart = self.local_scan.is_none() && self.silent && !report.restore_failed;
+            self.input.settings.set_next_boot(NextBoot::Normal, None);
+            self.input.afc_adapter = None;
+            self.set_local_scan(None);
+            self.input.trigger = None;
+            self.input.settings.afc_findings = (report != Default::default()).then_some(findings);
+            self.input.page = Page::Tabs(Tab::detail(Detail::Charger));
+            return restart.then_some(PdCommand::Restart);
+        }
         self.input.settings.afc_findings = Some(findings);
-        self.input.afc_adapter = (!restore_failed
-            && matches!(findings, AfcFindings::Detected | AfcFindings::Scanned(_)))
-        .then_some(single_wire_protocols::afc::Adapter);
+        self.input.afc_adapter =
+            matches!(findings, AfcFindings::Detected | AfcFindings::Scanned(_))
+                .then_some(single_wire_protocols::afc::Adapter);
         self.input.trigger = None;
         if !self.afc_scanning() {
             self.clear_quick_charge_boot();
             self.input.page = Page::Tabs(Tab::Afc);
-            return None;
-        }
-        if restore_failed {
-            // The scan released the lines but could not confirm a safe return
-            // to default. Preserve the results without attempting a PD restart.
-            self.set_local_scan(None);
-            self.input.settings.set_next_boot(NextBoot::Normal, None);
-            self.input.page = Page::Tabs(Tab::detail(Detail::Charger));
             return None;
         }
         self.end_scan_without_pd()
@@ -1500,6 +1510,9 @@ impl Navigation {
 
     /// Feed one sample; returns the input state and any PD session request.
     pub fn update(&mut self, raw_pressed: u8) -> (Input, Option<PdCommand>) {
+        if matches!(self.input.trigger, Some(QcTarget::AfcCancel(_))) {
+            return (self.input, None);
+        }
         let page_before = self.input.page;
         #[cfg(feature = "logger")]
         if page_before == Page::Settings(SettingsFocus::Logs(LogFocus::Confirm)) {
@@ -1568,6 +1581,12 @@ impl Navigation {
         if rising & BACK != 0 {
             if self.cable_test && self.input.page.is_charger() {
                 command = Some(PdCommand::Restart);
+            } else if self.afc_scanning() {
+                // A power loss during shutdown must not resume the cancelled scan.
+                self.input.settings.set_next_boot(NextBoot::Normal, None);
+                self.input.trigger = Some(QcTarget::AfcCancel(self.input.afc_attempt));
+                self.input.page = Page::Open(Open::Afc);
+                command = None;
             } else if self.scanning() || self.local_scan.is_some() {
                 let persisted = self.scanning();
                 self.set_local_scan(None);
