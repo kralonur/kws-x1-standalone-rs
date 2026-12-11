@@ -545,13 +545,13 @@ pub async fn check_export() -> Result<(), &'static str> {
     Ok(())
 }
 
-pub async fn boot_notice(title: &str, detail: &str) -> bool {
+pub async fn boot_notice(export: Result<(), &str>) -> bool {
     let fb = framebuffer();
     // SAFETY: no meter task is running and the prior flush has completed.
     unsafe {
         let frame = &mut *fb.cast::<Frame>();
         render::clear(frame);
-        ui::logger::draw_boot_notice(&mut Canvas(frame, None), title, detail);
+        ui::logger::draw_boot_notice(&mut Canvas(frame, None), export);
         panel::flush(fb, Orientation::Normal).await
     }
 }

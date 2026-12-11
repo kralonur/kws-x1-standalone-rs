@@ -123,8 +123,16 @@ pub fn draw_menu<D: Target>(
     hint(target, header, "< > choose  OK select  BACK exit");
 }
 
-pub fn draw_boot_notice<D: Target>(target: &mut D, title: &str, detail: &str) {
-    notice(target, title, detail, CYAN);
+pub fn draw_boot_notice<D: Target>(target: &mut D, export: Result<(), &str>) {
+    match export {
+        Ok(()) => notice(
+            target,
+            "USB LOG EXPORT",
+            "Read-only - copy logs to PC",
+            CYAN,
+        ),
+        Err(reason) => notice(target, "! USB EXPORT BLOCKED", reason, Rgb565::RED),
+    }
 }
 
 /// A short message across the hint line, such as a snapshot's result.

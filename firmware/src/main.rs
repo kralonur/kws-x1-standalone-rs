@@ -2175,11 +2175,7 @@ async fn main(spawner: Spawner) {
             Timer::after_millis(SETTLE_MS).await;
             let export = logger::check_export().await;
             if panel::init(backlight.1).await {
-                let (title, detail) = match export {
-                    Ok(()) => ("USB LOG EXPORT", "Read-only - copy logs to PC"),
-                    Err(reason) => ("USB EXPORT BLOCKED", reason),
-                };
-                logger::boot_notice(title, detail).await;
+                logger::boot_notice(export).await;
             }
             if export.is_ok() {
                 usb_export::run(clocks.hclk, logger::export_disk());
