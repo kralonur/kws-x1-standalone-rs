@@ -75,6 +75,34 @@ jobs:
             --image dist/firmware.X1C --confirm-sha256 "$image_sha256" > dist/firmware-audit.json
           cargo run --release -p flasher --locked -- \
             --dry-run --image dist/firmware.X1C --confirm-sha256 "$image_sha256"
+      - name: Report firmware size
+        if: matrix.task == 'firmware'
+        run: |
+          jq -r '
+            def pct(used; cap): ((used * 10000 / cap) | round) / 100;
+            .release as $r |
+            ($r.main_bytes + $r.main_unused_bytes) as $main_cap |
+            ($r.upper_bytes + $r.upper_unused_bytes) as $upper_cap |
+            (if $r.usb_upper_bytes != null then "Two-stage USB" else "Standalone" end) as $mode |
+            "### Firmware memory usage\n\n" +
+            "| Region | Used | Free | Capacity | Usage |\n" +
+            "|---|---:|---:|---:|---:|\n" +
+            "| Main | \($r.main_bytes) B | \($r.main_unused_bytes) B | \($main_cap) B | \(pct($r.main_bytes; $main_cap))% |\n" +
+            "| Upper | \($r.upper_bytes) B | \($r.upper_unused_bytes) B | \($upper_cap) B | \(pct($r.upper_bytes; $upper_cap))% |\n\n" +
+            "### Packaging\n\n" +
+            "| Metric | Value |\n" +
+            "|---|---:|\n" +
+            "| Installer | \($mode) |\n" +
+            "| Unpacker | \($r.unpacker_bytes) B |\n" +
+            "| Compressed main | \($r.main_packed_bytes) B |\n" +
+            (if $r.usb_upper_bytes != null then
+              "| USB upper payload | \($r.usb_upper_bytes) B |\n"
+            else
+              "| Compressed upper | \($r.upper_packed_bytes) B |\n"
+            end) +
+            "| Stage-1 free space | \($r.container_unused_bytes) B |\n" +
+            "| Erase margin | \($r.erase_margin_bytes) B |"
+          ' dist/firmware-package.json | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Prepare release files
         if: matrix.task == 'firmware'
         run: |
