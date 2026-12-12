@@ -260,7 +260,7 @@ pub async fn run(observation: &mut pd::Observation, report: pd_cc::Report) {
         };
         let identity_started = || selection.set_mode_cursor(None);
         let board_observation = *observation;
-        let publish = |phy| crate::store_observation(board_observation.with_phy(phy));
+        let publish = |phy| crate::store_observation(&board_observation.with_phy(phy));
         let config = pd_spr_phy::Config {
             persistent: true,
             selection: Some(&selection),
@@ -403,7 +403,7 @@ pub async fn restart_unheard(observation: &mut pd::Observation, report: pd_cc::R
     let clock = Clock;
     let mut delay = TimedDelay;
     let board_observation = *observation;
-    let publish = |phy| crate::store_observation(board_observation.with_phy(phy));
+    let publish = |phy| crate::store_observation(&board_observation.with_phy(phy));
     let config = pd_spr_phy::Config {
         persistent: false,
         selection: None,

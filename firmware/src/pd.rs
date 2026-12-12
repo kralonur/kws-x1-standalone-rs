@@ -497,7 +497,7 @@ pub fn epr_notice(state: firmware_core::pd_spr::EprState) -> Option<&'static str
     }
 }
 
-fn phase_line(row: &mut [u8; 24], observation: Observation) {
+fn phase_line(row: &mut [u8; 24], observation: &Observation) {
     if let Some(notice) = observation.spr.and_then(|spr| epr_notice(spr.epr_state)) {
         put(row, notice.as_bytes());
         return;
@@ -570,7 +570,7 @@ fn phase_line(row: &mut [u8; 24], observation: Observation) {
 
 /// Fixed-width CC diagnostic lines. PRE and POST are distinct; missing POST
 /// never implies restoration. No renderer ownership, MMIO or bus access.
-pub fn lines(observation: Observation) -> [[u8; 24]; 8] {
+pub fn lines(observation: &Observation) -> [[u8; 24]; 8] {
     if let Some(sniff) = observation.sniff {
         return sniff_lines(sniff);
     }
@@ -630,7 +630,7 @@ pub fn lines(observation: Observation) -> [[u8; 24]; 8] {
 }
 
 /// Passthrough page: no session this boot; the PHY only has Rd released.
-fn passive_lines(observation: Observation) -> [[u8; 24]; 8] {
+fn passive_lines(observation: &Observation) -> [[u8; 24]; 8] {
     let mut rows = [[b' '; 24]; 8];
     put(&mut rows[0], b"PD PASSIVE  TX OFF");
     put(&mut rows[1], b"S0:---- PW:---- S1:----");
@@ -734,7 +734,7 @@ fn sniff_lines(sniff: SniffObservation) -> [[u8; 24]; 8] {
 /// Sink startup, after `lines`: both CC samples (STATUS0: BC_LVL in bits
 /// 1:0, ACTIVITY 0x40) and, when both carried Rp, the line the listen chose
 /// and the packets it heard for the partner (SOP) and for a cable (SOP'/'').
-pub fn startup_lines(observation: Observation) -> Option<[[u8; 24]; 8]> {
+pub fn startup_lines(observation: &Observation) -> Option<[[u8; 24]; 8]> {
     let cc = observation
         .cc_status
         .filter(|_| observation.sniff.is_none())?;
@@ -774,7 +774,7 @@ pub fn startup_lines(observation: Observation) -> Option<[[u8; 24]; 8]> {
 /// Passthrough: the latest advertised Source_Capabilities, after `lines`,
 /// once one was captured. The charger sends it when the phone attaches, and
 /// the meter, powered from that same VBUS, is often still booting then.
-pub fn caps_lines(observation: Observation) -> Option<[[u8; 24]; 8]> {
+pub fn caps_lines(observation: &Observation) -> Option<[[u8; 24]; 8]> {
     observation
         .sniff
         .filter(|sniff| sniff.caps_count > 0)
@@ -794,7 +794,7 @@ fn sniff_caps_lines(sniff: SniffObservation) -> [[u8; 24]; 8] {
     rows
 }
 
-fn rx_lines(observation: Observation) -> [[u8; 24]; 8] {
+fn rx_lines(observation: &Observation) -> [[u8; 24]; 8] {
     let mut rows = [[b' '; 24]; 8];
     if let (Phase::Captured, Some(capabilities), Some(cc)) = (
         observation.phase,
@@ -871,7 +871,7 @@ fn rx_lines(observation: Observation) -> [[u8; 24]; 8] {
     phase_line(&mut rows[7], observation);
     rows
 }
-fn spr_lines(observation: Observation, spr: SprObservation) -> [[u8; 24]; 8] {
+fn spr_lines(observation: &Observation, spr: SprObservation) -> [[u8; 24]; 8] {
     let mut rows = [[b' '; 24]; 8];
     put(
         &mut rows[0],
@@ -1207,14 +1207,14 @@ fn decimal2(row: &mut [u8; 24], start: usize, milli: u16) {
     row[start + 4] = b'0' + ((milli / 10) % 10) as u8;
 }
 
-fn put<const N: usize>(row: &mut [u8; N], text: &[u8]) {
+fn put(row: &mut [u8], text: &[u8]) {
     row[..text.len()].copy_from_slice(text);
 }
 fn hex8(row: &mut [u8; 24], offset: usize, value: u8) {
     row[offset] = b"0123456789ABCDEF"[(value >> 4) as usize];
     row[offset + 1] = b"0123456789ABCDEF"[(value & 15) as usize];
 }
-fn hex<const N: usize>(row: &mut [u8; N], offset: usize, value: u16) {
+fn hex(row: &mut [u8], offset: usize, value: u16) {
     for i in 0..4 {
         row[offset + i] = b"0123456789ABCDEF"[((value >> (12 - 4 * i)) & 15) as usize];
     }

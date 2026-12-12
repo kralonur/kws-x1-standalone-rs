@@ -250,10 +250,11 @@ static PD_OBSERVATION: Watch<CriticalSectionRawMutex, pd::Observation, 1> =
     Watch::new_with(pd::Observation::new());
 
 /// Send the PD observation to the renderer without a flash log entry.
-fn publish_observation(observation: pd::Observation) {
+#[inline(never)]
+fn publish_observation(observation: &pd::Observation) {
     #[cfg(any(feature = "pd-boot-diagnostic", feature = "cable-log"))]
-    flash_log::note_progress(&observation);
-    PD_OBSERVATION.sender().send(observation);
+    flash_log::note_progress(observation);
+    PD_OBSERVATION.sender().send(*observation);
 }
 
 /// The last published PD observation.
@@ -265,14 +266,15 @@ fn latest_observation() -> pd::Observation {
 
 /// Store the PD observation for the renderer. `pd-boot-diagnostic` also keeps
 /// it in the boot record, so the next boot can show how far this one got.
-fn store_observation(observation: pd::Observation) {
+#[inline(never)]
+fn store_observation(observation: &pd::Observation) {
     #[cfg(feature = "pd-boot-diagnostic")]
-    flash_log::save(&observation);
+    flash_log::save(observation);
     // `cable-log`: nothing is written before a cable query starts, so the
     // boot and the contract negotiation are untouched.
     #[cfg(feature = "cable-log")]
     if observation.cable_step != 0 {
-        flash_log::save(&observation);
+        flash_log::save(observation);
     }
     publish_observation(observation);
 }
@@ -1037,7 +1039,17 @@ fn reading(
 }
 
 /// How the PD side of the port stands for Quick Charge.
-fn qc_mode(observation: pd::Observation) -> ui::QcMode {
+#[inline(never)]
+fn latest_qc_mode() -> ui::QcMode {
+    qc_mode(&latest_observation())
+}
+
+#[inline(never)]
+fn latest_offer() -> ui::Offer {
+    pd::offer(&latest_observation())
+}
+
+fn qc_mode(observation: &pd::Observation) -> ui::QcMode {
     if observation.quick_charge {
         ui::QcMode::Silent
     } else if observation.spr.is_some() && observation.capabilities.is_some() {
@@ -1527,7 +1539,7 @@ async fn meter_task(
                         &header,
                         &ui::Scp {
                             probing,
-                            mode: qc_mode(latest_observation()),
+                            mode: latest_qc_mode(),
                             findings: input.settings.scp_findings.or(carried_scp.findings),
                             status: match qc_status {
                                 qc_drive::Status::Scp(attempt, status)
@@ -1552,7 +1564,7 @@ async fn meter_task(
                         canvas,
                         &header,
                         &ui::Fcp {
-                            mode: qc_mode(latest_observation()),
+                            mode: latest_qc_mode(),
                             probing,
                             preview,
                             adapter: input.fcp_adapter,
@@ -1574,7 +1586,7 @@ async fn meter_task(
                         canvas,
                         &header,
                         &ui::Afc {
-                            mode: qc_mode(latest_observation()),
+                            mode: latest_qc_mode(),
                             probing,
                             preview,
                             levels: input.afc_adapter.map(|_| ui::AFC_LEVELS_MV),
@@ -1592,7 +1604,7 @@ async fn meter_task(
                     );
                 }
                 View::Qc2(preview) => {
-                    let mode = qc_mode(latest_observation());
+                    let mode = latest_qc_mode();
                     ui::draw_qc2(
                         canvas,
                         &header,
@@ -1609,7 +1621,7 @@ async fn meter_task(
                     ui::draw_probe(canvas, &header, qc_status);
                 }
                 View::Qc3 { adjusting } => {
-                    let mode = qc_mode(latest_observation());
+                    let mode = latest_qc_mode();
                     ui::draw_qc3(
                         canvas,
                         &header,
@@ -1625,13 +1637,13 @@ async fn meter_task(
                     );
                 }
                 View::Fixed { choosing } => {
-                    ui::draw_fixed(canvas, &header, &pd::offer(&latest_observation()), choosing);
+                    ui::draw_fixed(canvas, &header, &latest_offer(), choosing);
                 }
                 View::Pps(focus) => {
                     ui::draw_pps(
                         canvas,
                         &header,
-                        &pd::offer(&latest_observation()),
+                        &latest_offer(),
                         focus,
                         reading(last_raw_v, last_raw_i, input.settings.calibration),
                     );
@@ -1640,7 +1652,7 @@ async fn meter_task(
                     ui::draw_avs(
                         canvas,
                         &header,
-                        &pd::offer(&latest_observation()),
+                        &latest_offer(),
                         adjusting,
                         reading(last_raw_v, last_raw_i, input.settings.calibration),
                     );
@@ -1685,13 +1697,13 @@ async fn meter_task(
                             canvas,
                             &header,
                             detail,
-                            &mut core::iter::once(pd::lines(observation))
-                                .chain(pd::startup_lines(observation))
-                                .chain(pd::caps_lines(observation))
+                            &mut core::iter::once(pd::lines(&observation))
+                                .chain(pd::startup_lines(&observation))
+                                .chain(pd::caps_lines(&observation))
                                 .map(pd::widen)
                                 .chain(
-                                    (0..pd::port_sections(observation))
-                                        .map(|section| pd::port_lines(observation, section)),
+                                    (0..pd::port_sections(&observation))
+                                        .map(|section| pd::port_lines(&observation, section)),
                                 ),
                             top,
                             scrolling,
@@ -1699,9 +1711,9 @@ async fn meter_task(
                         Detail::Charger => {
                             // The PD offer, Quick Charge, then the rest of
                             // what the charger said.
-                            let partner = pd::partner_sections(observation);
+                            let partner = pd::partner_sections(&observation);
                             let offer = partner.min(pd::CAPABILITY_SECTIONS);
-                            let mode = qc_mode(observation);
+                            let mode = qc_mode(&observation);
                             // A running scan shows only what it found so far.
                             let scanning = input.wire_scanning();
                             let (scp, scp_ratings) =
@@ -1737,7 +1749,7 @@ async fn meter_task(
                                 detail,
                                 &mut sections.map(|section| {
                                     if section < offer {
-                                        pd::partner_lines(observation, section)
+                                        pd::partner_lines(&observation, section)
                                     } else if section < scp_section {
                                         ui::qc_charger_lines(qc, mode, section - offer)
                                     } else if section == scp_section {
@@ -1770,7 +1782,7 @@ async fn meter_task(
                                                 .map(|(_, status)| status),
                                         )
                                     } else {
-                                        pd::partner_lines(observation, section - qc_sections - 3)
+                                        pd::partner_lines(&observation, section - qc_sections - 3)
                                     }
                                 }),
                                 top,
@@ -1781,13 +1793,13 @@ async fn meter_task(
                             canvas,
                             &header,
                             detail,
-                            &mut (0..pd::cable_sections(observation)).map(|section| {
+                            &mut (0..pd::cable_sections(&observation)).map(|section| {
                                 let svid =
-                                    pd::cable_svid_index(observation, section).and_then(|index| {
+                                    pd::cable_svid_index(&observation, section).and_then(|index| {
                                         firmware_core::pd_svids::Store::at(&CABLE_SVID_STORE, index)
                                     });
                                 pd::cable_lines(
-                                    observation,
+                                    &observation,
                                     section,
                                     svid,
                                     &CABLE_SVID_STORE,

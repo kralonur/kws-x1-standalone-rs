@@ -5,9 +5,7 @@
 
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
-use embedded_graphics::primitives::{
-    Circle, Line, PrimitiveStyle, Rectangle, RoundedRectangle, StyledDrawable, Triangle,
-};
+use embedded_graphics::primitives::{Line, Rectangle};
 use firmware_core::buttons::{
     Detail, GraphFocus, Level, PpsFocus, Qc2Choice, QcOffer, RESET_STEPS, RippleFocus,
     SettingsFocus, Tab,
@@ -537,13 +535,85 @@ fn text<D: Target>(
     .map_or(position.x, |area| area.top_left.x + area.size.width as i32)
 }
 
-fn fill<D: Target>(
-    target: &mut D,
-    shape: impl StyledDrawable<PrimitiveStyle<Rgb565>, Color = Rgb565>,
-    color: Rgb565,
-) {
-    shape
-        .draw_styled(&PrimitiveStyle::with_fill(color), target)
+fn fill<D: Target>(target: &mut D, area: Rectangle, color: Rgb565) {
+    target.fill_solid(&area, color).ok();
+}
+
+/// Horizontal inset from the outer edge at `row` inside a circular corner of
+/// radius `r`, matching `embedded-graphics`'s `EllipseQuadrant` threshold.
+fn corner_inset(r: u32, row: u32) -> u32 {
+    if row >= r {
+        return 0;
+    }
+    let d = 2 * r;
+    let threshold = if d <= 4 { d * d - d / 2 } else { d * d };
+    let dy = d as i32 - 1 - 2 * row as i32;
+    let dy2 = (dy * dy) as u32;
+    for col in 0..r {
+        let dx = d as i32 - 1 - 2 * col as i32;
+        if (dx * dx) as u32 + dy2 < threshold {
+            return col;
+        }
+    }
+    r
+}
+
+/// Fill `area` with equal circular corners of radius `corner` (clamped to fit).
+#[inline(never)]
+fn fill_rounded<D: Target>(target: &mut D, area: Rectangle, corner: Size, color: Rgb565) {
+    let (w, h) = (area.size.width, area.size.height);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let r = corner.width.min(w / 2).min(h / 2);
+    if r == 0 {
+        fill(target, area, color);
+        return;
+    }
+    let (x0, y0) = (area.top_left.x, area.top_left.y);
+    for row in 0..r {
+        let inset = corner_inset(r, row);
+        let span = w - 2 * inset;
+        let x = x0 + inset as i32;
+        fill(
+            target,
+            Rectangle::new(Point::new(x, y0 + row as i32), Size::new(span, 1)),
+            color,
+        );
+        fill(
+            target,
+            Rectangle::new(Point::new(x, y0 + (h - 1 - row) as i32), Size::new(span, 1)),
+            color,
+        );
+    }
+    if h > 2 * r {
+        fill(
+            target,
+            Rectangle::new(Point::new(x0, y0 + r as i32), Size::new(w, h - 2 * r)),
+            color,
+        );
+    }
+}
+
+/// Fill a circle of even `diameter` centred on `center`.
+fn fill_circle<D: Target>(target: &mut D, center: Point, diameter: u32, color: Rgb565) {
+    fill_rounded(
+        target,
+        Rectangle::with_center(center, Size::new_equal(diameter)),
+        Size::new_equal(diameter / 2),
+        color,
+    );
+}
+
+/// 1 px line using `Line::points()` so thick-line stroke machinery is not linked.
+#[inline(never)]
+fn line<D: Target>(target: &mut D, from: Point, to: Point, color: Rgb565) {
+    target
+        .draw_iter(
+            Line::new(from, to)
+                .points()
+                .map(|point| Pixel(point, color)),
+        )
         .ok();
 }
 
@@ -559,12 +629,10 @@ fn rule<D: Target>(target: &mut D, y: i32) {
 /// from the left, over the card's fill and under its text.
 fn sweep<D: Target>(target: &mut D, area: Rectangle, steps: u8) {
     let width = area.size.width * u32::from(steps) / u32::from(RESET_STEPS);
-    fill(
+    fill_rounded(
         target,
-        RoundedRectangle::with_equal_corners(
-            Rectangle::new(area.top_left, Size::new(width, area.size.height)),
-            CORNER,
-        ),
+        Rectangle::new(area.top_left, Size::new(width, area.size.height)),
+        CORNER,
         SWEEP,
     );
 }
@@ -657,11 +725,7 @@ fn draw_header<D: Target>(target: &mut D, header: &Header<'_>) {
             ),
             Level::Page => (area, TAB_CORNER, BLACK),
         };
-        fill(
-            target,
-            RoundedRectangle::with_equal_corners(marker, corner),
-            color,
-        );
+        fill_rounded(target, marker, corner, color);
         if shown {
             shown_color = color;
             text(
@@ -682,12 +746,10 @@ fn draw_header<D: Target>(target: &mut D, header: &Header<'_>) {
     };
     for index in 0..groups {
         let offset = GROUP_DOT_PITCH * (groups - 1 - index) as i32;
-        fill(
+        fill_circle(
             target,
-            Circle::with_center(
-                Point::new(RIGHT - GROUP_DOT as i32 / 2 - offset, GROUP_DOT_Y),
-                GROUP_DOT,
-            ),
+            Point::new(RIGHT - GROUP_DOT as i32 / 2 - offset, GROUP_DOT_Y),
+            GROUP_DOT,
             if index == shown_group { lit } else { RULE },
         );
     }
@@ -879,10 +941,68 @@ fn outlined_card<D: Target>(
 }
 
 /// A 1 px rounded outline round `area`, `corner` the corner radius.
+#[inline(never)]
 fn rounded_outline<D: Target>(target: &mut D, area: Rectangle, corner: Size, color: Rgb565) {
-    RoundedRectangle::with_equal_corners(area, corner)
-        .draw_styled(&PrimitiveStyle::with_stroke(color, 1), target)
-        .ok();
+    let (w, h) = (area.size.width, area.size.height);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let r = corner.width.min(w / 2).min(h / 2);
+    let inner_r = r
+        .saturating_sub(1)
+        .min(w.saturating_sub(2) / 2)
+        .min(h.saturating_sub(2) / 2);
+    let (x0, y0) = (area.top_left.x, area.top_left.y);
+    let band = r.max(1);
+    for row in 0..band {
+        let out = corner_inset(r, row);
+        let (span, split) = if row == 0 || w <= 2 || h <= 2 {
+            (w - 2 * out, false)
+        } else {
+            let inn = 1 + corner_inset(inner_r, row - 1);
+            let s = inn.saturating_sub(out).max(1);
+            (s, w > 2 * (out + s))
+        };
+        for y in [y0 + row as i32, y0 + (h - 1 - row) as i32] {
+            if split {
+                fill(
+                    target,
+                    Rectangle::new(Point::new(x0 + out as i32, y), Size::new(span, 1)),
+                    color,
+                );
+                fill(
+                    target,
+                    Rectangle::new(
+                        Point::new(x0 + (w - out - span) as i32, y),
+                        Size::new(span, 1),
+                    ),
+                    color,
+                );
+            } else {
+                fill(
+                    target,
+                    Rectangle::new(Point::new(x0 + out as i32, y), Size::new(w - 2 * out, 1)),
+                    color,
+                );
+            }
+        }
+    }
+    if h > 2 * band {
+        let side_h = h - 2 * band;
+        fill(
+            target,
+            Rectangle::new(Point::new(x0, y0 + band as i32), Size::new(1, side_h)),
+            color,
+        );
+        fill(
+            target,
+            Rectangle::new(
+                Point::new(x0 + (w - 1) as i32, y0 + band as i32),
+                Size::new(1, side_h),
+            ),
+            color,
+        );
+    }
 }
 
 /// An outline in `outline` with `label` in `color` on its top edge, the
@@ -1001,7 +1121,7 @@ pub fn draw_meter<D: Target>(target: &mut D, header: &Header<'_>, meter: &Meter)
     if let Some(reading) = meter.reading {
         flow(target, reading.ma, meter.flipped, meter.pulses);
     }
-    fill(target, Circle::with_center(STRIP_DOT, DOT), meter.alive);
+    fill_circle(target, STRIP_DOT, DOT, meter.alive);
     hint(target, header, "< > tabs  hold OK reset");
 }
 
@@ -1254,9 +1374,7 @@ fn plot_column<D: Target>(
         ),
         tint,
     );
-    Line::new(previous.unwrap_or(point), point)
-        .draw_styled(&PrimitiveStyle::with_stroke(color, 1), target)
-        .ok();
+    line(target, previous.unwrap_or(point), point, color);
     *previous = Some(point);
 }
 
@@ -1598,17 +1716,19 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
         };
         for division in 0..=VERTICAL_DIVISIONS as i32 {
             let row = TOP + division * (BOTTOM - TOP) / VERTICAL_DIVISIONS as i32;
-            Line::new(Point::new(LEFT, row), Point::new(RIGHT - 1, row))
-                .into_styled(PrimitiveStyle::with_stroke(RULE, 1))
-                .draw(target)
-                .ok();
+            fill(
+                target,
+                Rectangle::new(Point::new(LEFT, row), Size::new((RIGHT - LEFT) as u32, 1)),
+                RULE,
+            );
         }
         for division in 0..=HORIZONTAL_DIVISIONS as i32 {
             let x = LEFT + division * (RIGHT - LEFT - 1) / HORIZONTAL_DIVISIONS as i32;
-            Line::new(Point::new(x, TOP), Point::new(x, BOTTOM))
-                .into_styled(PrimitiveStyle::with_stroke(RULE, 1))
-                .draw(target)
-                .ok();
+            fill(
+                target,
+                Rectangle::new(Point::new(x, TOP), Size::new(1, (BOTTOM - TOP + 1) as u32)),
+                RULE,
+            );
         }
         // The spectrum behind the trace: frequency left to right, heights
         // relative to the strongest bin, peak frequencies listed at the top.
@@ -1616,11 +1736,13 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
         let bar = |height: u8| i32::from(height) * (BOTTOM - TOP) / i32::from(FULL_HEIGHT);
         for (column, &height) in spectrum.bars.iter().enumerate() {
             let x = LEFT + column as i32;
-            if bar(height) > 0 {
-                Line::new(Point::new(x, BOTTOM), Point::new(x, BOTTOM - bar(height)))
-                    .into_styled(PrimitiveStyle::with_stroke(SPECTRUM, 1))
-                    .draw(target)
-                    .ok();
+            let h = bar(height);
+            if h > 0 {
+                fill(
+                    target,
+                    Rectangle::new(Point::new(x, BOTTOM - h), Size::new(1, h as u32 + 1)),
+                    SPECTRUM,
+                );
             }
         }
         let rate = page
@@ -1657,16 +1779,16 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
             let x = LEFT + column as i32 * COLUMN_PITCH;
             let low = y(bin.min);
             let high = y(bin.max);
-            Line::new(Point::new(x, low), Point::new(x, high))
-                .into_styled(PrimitiveStyle::with_stroke(VOLTS, 1))
-                .draw(target)
-                .ok();
+            let top = low.min(high);
+            let height = low.abs_diff(high) + 1;
+            fill(
+                target,
+                Rectangle::new(Point::new(x, top), Size::new(1, height)),
+                VOLTS,
+            );
             let centre = Point::new(x, (low + high) / 2);
             if let Some(previous) = previous {
-                Line::new(previous, centre)
-                    .into_styled(PrimitiveStyle::with_stroke(VOLTS, 1))
-                    .draw(target)
-                    .ok();
+                line(target, previous, centre, VOLTS);
             }
             previous = Some(centre);
         }
@@ -3051,16 +3173,13 @@ const CARD_TEXT_RIGHT: i32 = 4 + 232 - PAD;
 /// The ranges card, outlined in the page's `color`, around up to two lines;
 /// returns the voltage and current boxes' areas, filling the space down to
 /// the output card.
-fn range_card<D: Target>(
+#[inline(never)]
+fn draw_range_card<D: Target>(
     target: &mut D,
     label: &str,
     color: Rgb565,
-    lines: impl IntoIterator<Item = Label>,
+    shown: &[Option<Label>; RANGE_LINES],
 ) -> (Rectangle, Rectangle) {
-    let mut shown: [Option<Label>; RANGE_LINES] = [None, None];
-    for (slot, line) in shown.iter_mut().zip(lines) {
-        *slot = Some(line);
-    }
     let count = shown.iter().flatten().count().max(1) as i32;
     let height = STRIP_VALUE + (count - 1) * RANGE_PITCH + OVERVIEW_PAD + 1;
     let card = Rectangle::new(Point::new(4, OUTLINED_TOP), Size::new(232, height as u32));
@@ -3084,6 +3203,19 @@ fn range_card<D: Target>(
         Rectangle::new(Point::new(4, top), size),
         Rectangle::new(Point::new(122, top), size),
     )
+}
+
+fn range_card<D: Target>(
+    target: &mut D,
+    label: &str,
+    color: Rgb565,
+    lines: impl IntoIterator<Item = Label>,
+) -> (Rectangle, Rectangle) {
+    let mut shown: [Option<Label>; RANGE_LINES] = [None, None];
+    for (slot, line) in shown.iter_mut().zip(lines) {
+        *slot = Some(line);
+    }
+    draw_range_card(target, label, color, &shown)
 }
 
 /// The output card: `line` on the left, `state` on the right, the card
@@ -3341,24 +3473,19 @@ fn supply_status<D: Target>(
 fn arrows<D: Target>(target: &mut D, area: Rectangle, color: Rgb565) {
     let x = area.top_left.x + area.size.width as i32 - 10;
     let y = area.top_left.y + area.size.height as i32 / 2 + 6;
-    fill(
-        target,
-        Triangle::new(
-            Point::new(x, y - 15),
-            Point::new(x - 5, y - 10),
-            Point::new(x + 5, y - 10),
-        ),
-        color,
-    );
-    fill(
-        target,
-        Triangle::new(
-            Point::new(x, y + 4),
-            Point::new(x - 5, y - 1),
-            Point::new(x + 5, y - 1),
-        ),
-        color,
-    );
+    for row in 0..=5 {
+        let width = (2 * row + 1) as u32;
+        fill(
+            target,
+            Rectangle::new(Point::new(x - row, y - 15 + row), Size::new(width, 1)),
+            color,
+        );
+        fill(
+            target,
+            Rectangle::new(Point::new(x - row, y + 4 - row), Size::new(width, 1)),
+            color,
+        );
+    }
 }
 
 /// Settings rows: first baseline and pitch.
@@ -3754,6 +3881,103 @@ fn scrollbar<D: Target>(target: &mut D, total: u32, visible: u32, first: u32, co
 /// wide, or up to [`WIDE_COLUMNS`]. Share the renderer between pages with
 /// the same row width rather than compiling it for each section iterator.
 /// Each section is also added to the target's snapshot, if any.
+/// Running state for [`draw_detail`], shared across row widths so the row
+/// renderer and footer are compiled once.
+struct DetailState {
+    accent: Rgb565,
+    top: u16,
+    rows: u16,
+    view: ListView,
+}
+
+impl DetailState {
+    #[inline(never)]
+    fn push_row<D: Target>(&mut self, target: &mut D, section: u16, index: usize, line: &[u8]) {
+        let mut printable = [b' '; WIDE_COLUMNS];
+        let width = line.len().min(WIDE_COLUMNS);
+        for (cell, &byte) in printable[..width].iter_mut().zip(line) {
+            if byte.is_ascii_graphic() {
+                *cell = byte;
+            }
+        }
+        let content = core::str::from_utf8(&printable[..width])
+            .unwrap_or("")
+            .trim_ascii_end();
+        if content.is_empty() {
+            return;
+        }
+        if self.rows <= self.top {
+            self.view.section = section;
+        }
+        if let Some(slot) = self
+            .rows
+            .checked_sub(self.top)
+            .filter(|slot| *slot < LIST_ROWS)
+        {
+            let (x, color) = if index == 0 {
+                (LEFT, self.accent)
+            } else {
+                (LEFT + 6, WHITE)
+            };
+            text(
+                target,
+                &PLAIN,
+                content,
+                Point::new(x, LIST_BASELINE + LIST_PITCH * i32::from(slot)),
+                HorizontalAlignment::Left,
+                color,
+            );
+        }
+        self.rows = self.rows.saturating_add(1);
+    }
+
+    #[inline(never)]
+    fn finish<D: Target>(
+        mut self,
+        target: &mut D,
+        header: &Header<'_>,
+        page: Detail,
+        scrolling: bool,
+    ) -> ListView {
+        self.view.end = self.rows.saturating_sub(LIST_ROWS);
+        // Only the sink's PD session page scans; passthrough only listens.
+        let sink = matches!(
+            header,
+            Header::Tabs {
+                passthrough: false,
+                ..
+            }
+        );
+        scrollbar(
+            target,
+            u32::from(self.rows),
+            u32::from(LIST_ROWS),
+            u32::from(self.top),
+            if scrolling { self.accent } else { MUTED },
+        );
+        hint(
+            target,
+            header,
+            match (scrolling, self.view.end > 0) {
+                (true, _) => "< > scroll  OK done",
+                (false, true) => match page {
+                    Detail::Charger => "< > tabs  OK scroll  hold OK scan",
+                    Detail::Pd if sink => "< > tabs  OK scroll  hold OK scan",
+                    Detail::Cable => "< > tabs  OK scroll  hold OK read",
+                    _ => "< > tabs  OK scroll",
+                },
+                (false, false) => match page {
+                    Detail::Charger => "< > tabs  hold OK scan",
+                    Detail::Pd if sink => "< > tabs  hold OK scan",
+                    Detail::Cable => "< > tabs  hold OK read",
+                    _ => "< > tabs  BACK groups",
+                },
+            },
+        );
+        self.view
+    }
+}
+
 #[inline(never)]
 pub fn draw_detail<D: Target, const WIDTH: usize>(
     target: &mut D,
@@ -3766,80 +3990,19 @@ pub fn draw_detail<D: Target, const WIDTH: usize>(
     const { assert!(WIDTH <= WIDE_COLUMNS, "detail rows wider than the screen") };
     let (_, accent) = tab_style(Tab::detail(page), false);
     draw_header(target, header);
-    let mut rows = 0u16;
-    let mut view = ListView::default();
+    let mut state = DetailState {
+        accent,
+        top,
+        rows: 0,
+        view: ListView::default(),
+    };
     for (section, lines) in sections.enumerate() {
         if let Some(snapshot) = target.snapshot() {
             snapshot.section(&lines);
         }
         for (index, line) in lines.iter().enumerate() {
-            let mut printable = [b' '; WIDTH];
-            for (cell, &byte) in printable.iter_mut().zip(line) {
-                if byte.is_ascii_graphic() {
-                    *cell = byte;
-                }
-            }
-            let content = core::str::from_utf8(&printable)
-                .unwrap_or("")
-                .trim_ascii_end();
-            if content.is_empty() {
-                continue;
-            }
-            if rows <= top {
-                view.section = section as u16;
-            }
-            if let Some(slot) = rows.checked_sub(top).filter(|slot| *slot < LIST_ROWS) {
-                let (x, color) = if index == 0 {
-                    (LEFT, accent)
-                } else {
-                    (LEFT + 6, WHITE)
-                };
-                text(
-                    target,
-                    &PLAIN,
-                    content,
-                    Point::new(x, LIST_BASELINE + LIST_PITCH * i32::from(slot)),
-                    HorizontalAlignment::Left,
-                    color,
-                );
-            }
-            rows = rows.saturating_add(1);
+            state.push_row(target, section as u16, index, line);
         }
     }
-    view.end = rows.saturating_sub(LIST_ROWS);
-    // Only the sink's PD session page scans; passthrough only listens.
-    let sink = matches!(
-        header,
-        Header::Tabs {
-            passthrough: false,
-            ..
-        }
-    );
-    scrollbar(
-        target,
-        u32::from(rows),
-        u32::from(LIST_ROWS),
-        u32::from(top),
-        if scrolling { accent } else { MUTED },
-    );
-    hint(
-        target,
-        header,
-        match (scrolling, view.end > 0) {
-            (true, _) => "< > scroll  OK done",
-            (false, true) => match page {
-                Detail::Charger => "< > tabs  OK scroll  hold OK scan",
-                Detail::Pd if sink => "< > tabs  OK scroll  hold OK scan",
-                Detail::Cable => "< > tabs  OK scroll  hold OK read",
-                _ => "< > tabs  OK scroll",
-            },
-            (false, false) => match page {
-                Detail::Charger => "< > tabs  hold OK scan",
-                Detail::Pd if sink => "< > tabs  hold OK scan",
-                Detail::Cable => "< > tabs  hold OK read",
-                _ => "< > tabs  BACK groups",
-            },
-        },
-    );
-    view
+    state.finish(target, header, page, scrolling)
 }

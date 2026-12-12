@@ -32,7 +32,7 @@ const MAKER_ROWS: usize = 1;
 /// per section, the latest SVID reply in two, two per SVID for its modes,
 /// then manufacturer info and both cable statuses; one section while there
 /// is no identity.
-pub fn cable_sections(observation: Observation) -> u32 {
+pub fn cable_sections(observation: &Observation) -> u32 {
     let Some(spr) = observation.spr.filter(|_| observation.sniff.is_none()) else {
         return 1;
     };
@@ -65,7 +65,7 @@ pub fn control_cable_selection(
         return;
     }
     selection.remember_mode(spr.cable_modes.mode);
-    let Some(index) = cable_svid_index((*observation).into(), page) else {
+    let Some(index) = cable_svid_index(observation, page) else {
         return;
     };
     if selection.mode_cursor() == Some(index) {
@@ -92,7 +92,10 @@ pub fn control_cable_selection(
     }
 }
 
-pub fn cable_svid_index(observation: Observation, page: u32) -> Option<u16> {
+pub fn cable_svid_index(
+    observation: &fusb302_pd::observation::Observation,
+    page: u32,
+) -> Option<u16> {
     let spr = observation.spr?;
     let report = spr.cable_report?;
     let fields = firmware_core::pd_cable_details::field_count(&report);
@@ -113,7 +116,7 @@ pub fn cable_svid_index(observation: Observation, page: u32) -> Option<u16> {
 /// measurements. A section that continues the previous one has no heading.
 /// `asked`: OK was held on this page since boot.
 pub fn cable_lines(
-    observation: Observation,
+    observation: &Observation,
     page: u32,
     svid: Option<u16>,
     svids: &dyn firmware_core::pd_svids::Store,
