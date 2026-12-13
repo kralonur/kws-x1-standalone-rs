@@ -16,12 +16,14 @@ mod flash {
     static WORDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
     pub static WRITES: AtomicUsize = AtomicUsize::new(0);
     static FAIL_AT: AtomicUsize = AtomicUsize::new(usize::MAX);
+    pub static ERROR_AFTER_PROGRAM: AtomicBool = AtomicBool::new(false);
     static TEAR_NEXT_WRITE: AtomicBool = AtomicBool::new(false);
 
     pub fn reset(fill: u32, fail_at: usize) {
         *WORDS.lock().unwrap() = vec![fill; SECTOR / 4 * SECTORS.len()];
         WRITES.store(0, Ordering::Relaxed);
         fail_at_write(fail_at);
+        ERROR_AFTER_PROGRAM.store(false, Ordering::Relaxed);
         TEAR_NEXT_WRITE.store(false, Ordering::Relaxed);
     }
 
@@ -60,7 +62,7 @@ mod flash {
             assert_eq!(*slot, BLANK);
             *slot = *word;
         }
-        true
+        !ERROR_AFTER_PROGRAM.swap(false, Ordering::Relaxed)
     }
 }
 
@@ -74,6 +76,36 @@ fn flash_turn() -> std::sync::MutexGuard<'static, ()> {
     FLASH_TURN
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+// A controller error can arrive after both words have reached flash.
+// Reverting the requested boot must then append a compensating record.
+#[test]
+fn revert_boot_after_programming_error() {
+    use firmware_core::settings::{NextBoot, Screen, Settings};
+    use settings_store::{Status, Store};
+
+    let _turn = flash_turn();
+    flash::reset(flash::BLANK, usize::MAX);
+    let (mut store, _) = Store::open();
+    let base = Settings {
+        brightness: 3,
+        ..Settings::default()
+    };
+    assert!(store.save(base));
+    let mut scan = base;
+    scan.set_next_boot(
+        NextBoot::ScanQuickCharge {
+            then_cable_test: false,
+        },
+        Some(Screen::Qc2),
+    );
+    flash::ERROR_AFTER_PROGRAM.store(true, Ordering::Relaxed);
+    assert!(!store.save(scan));
+    assert_eq!(store.status(), Status::WriteFailed);
+    assert!(!store.save(scan));
+    assert!(store.save(base));
+    assert_eq!(Store::open().1, Some(base));
 }
 
 #[test]
@@ -203,13 +235,17 @@ fn calibration_survives_reopening_and_moving_to_a_new_sector() {
         assert!(store.save(settings));
     }
     assert_eq!(Store::open().1, Some(settings));
-    // A calibration's records go together; where a sector has too little
-    // room left for them, the next boot must still find the newest. Four
-    // records a round cross one more sector, leaving it two records short.
+    // Multi-record calibration saves must roll cleanly when a sector has too
+    // little room left for them; four records a round (brightness + all three
+    // calibration fields) cross one more sector with two slots left.
     for change in 0..flash::SECTOR / 8 / 3 {
         settings.brightness = (change % 2) as u8;
         assert!(store.save(settings));
-        settings.calibration.current_ppm = change as i32;
+        settings.calibration = Calibration {
+            zero_ua: -(change as i32),
+            current_ppm: change as i32,
+            voltage_ppm: change as i32,
+        };
         assert!(store.save(settings));
         assert_eq!(Store::open().1, Some(settings));
     }
@@ -300,6 +336,219 @@ fn scp_ratings_survive_reboot_but_an_incomplete_group_is_not_reported() {
     assert!(store.save(settings));
     assert_eq!(Store::open().1, Some(settings));
     settings.scp_ratings = None;
+    assert!(store.save(settings));
+    assert_eq!(Store::open().1, Some(settings));
+}
+
+// Companion records (calibration, FCP, AFC and timer mode) must compare
+// against verified flash state so a later unrelated save retries any failed
+// write rather than reporting Saved while leaving older values on flash.
+#[test]
+fn failed_companion_saves_are_retried_on_later_changes() {
+    use firmware_core::calibration::Calibration;
+    use firmware_core::settings::{AfcFindings, FcpFindings, Settings, TimerMode};
+    use settings_store::{Status, Store};
+
+    let _turn = flash_turn();
+    for torn in [false, true] {
+        flash::reset(flash::BLANK, usize::MAX);
+        let (mut store, _) = Store::open();
+        let mut settings = Settings {
+            brightness: 3,
+            ..Default::default()
+        };
+        assert!(store.save(settings));
+
+        if torn {
+            flash::tear_next_write();
+        } else {
+            flash::fail_at_write(flash::WRITES.load(Ordering::Relaxed));
+        }
+        settings.calibration = Calibration {
+            zero_ua: -1_200,
+            current_ppm: 12_000,
+            voltage_ppm: -500,
+        };
+        settings.fcp_findings = Some(FcpFindings::Detected {
+            max_mv: 9_000,
+            max_power_mw: Some(18_000),
+        });
+        settings.afc_findings = Some(AfcFindings::Detected);
+        settings.timer_mode = TimerMode::Active;
+        assert!(!store.save(settings));
+        assert_eq!(store.status(), Status::WriteFailed);
+        let attempts = flash::WRITES.load(Ordering::Relaxed);
+        assert!(!store.save(settings));
+        assert_eq!(flash::WRITES.load(Ordering::Relaxed), attempts);
+
+        flash::fail_at_write(usize::MAX);
+        settings.brightness = 4;
+        assert!(store.save(settings));
+        assert_eq!(store.status(), Status::Saved);
+        assert_eq!(Store::open().1, Some(settings));
+    }
+}
+
+// If a calibration save commits one field before failing, a later revert must
+// still overwrite that committed field rather than treating flash as unchanged.
+#[test]
+fn partial_calibration_write_tracks_committed_fields() {
+    use firmware_core::calibration::Calibration;
+    use firmware_core::settings::Settings;
+    use settings_store::{Status, Store};
+
+    let _turn = flash_turn();
+    flash::reset(flash::BLANK, usize::MAX);
+    let (mut store, _) = Store::open();
+    let baseline = Settings {
+        brightness: 3,
+        ..Default::default()
+    };
+    assert!(store.save(baseline));
+
+    let mut edited = baseline;
+    edited.calibration = Calibration {
+        zero_ua: -1_000,
+        current_ppm: 8_000,
+        voltage_ppm: 400,
+    };
+    // Allow zero_ua to commit, then fail on current_ppm.
+    flash::fail_at_write(flash::WRITES.load(Ordering::Relaxed) + 1);
+    assert!(!store.save(edited));
+    assert_eq!(store.status(), Status::WriteFailed);
+    assert_eq!(Store::open().1.unwrap().calibration.zero_ua, -1_000);
+    assert_eq!(Store::open().1.unwrap().calibration.current_ppm, 0);
+
+    flash::fail_at_write(usize::MAX);
+    assert!(store.save(baseline));
+    assert_eq!(store.status(), Status::Saved);
+    assert_eq!(Store::open().1, Some(baseline));
+}
+
+// Starting a new SCP ratings group invalidates the previous group on flash
+// even if the new group fails or tears on its first record; reverting back to
+// the previous ratings must rewrite them.
+#[test]
+fn partial_scp_ratings_write_recommits_on_revert() {
+    use firmware_core::settings::{NextBoot, ScpFindings, Settings};
+    use settings_store::{Status, Store};
+    use single_wire_protocols::scp::Capabilities;
+
+    let _turn = flash_turn();
+    let original = Capabilities {
+        min_mv: 5_500,
+        max_mv: 11_000,
+        min_ma: 300,
+        max_ma: 3_200,
+        vstep_mv: Some(20),
+        istep_ma: None,
+        max_power_dw: Some(350),
+    };
+    let updated = Capabilities {
+        max_mv: 12_000,
+        ..original
+    };
+    for tear_first in [false, true] {
+        flash::reset(flash::BLANK, usize::MAX);
+        let (mut store, _) = Store::open();
+        let baseline = Settings {
+            next_boot: NextBoot::ScanPd,
+            scp_findings: Some(ScpFindings::Confirmed),
+            scp_ratings: Some(original),
+            ..Default::default()
+        };
+        assert!(store.save(baseline));
+        assert_eq!(Store::open().1, Some(baseline));
+
+        if tear_first {
+            flash::tear_next_write();
+        } else {
+            flash::fail_at_write(flash::WRITES.load(Ordering::Relaxed) + 2);
+        }
+        let next = Settings {
+            scp_ratings: Some(updated),
+            ..baseline
+        };
+        assert!(!store.save(next));
+        assert_eq!(store.status(), Status::WriteFailed);
+        assert_eq!(Store::open().1.unwrap().scp_ratings, None);
+
+        flash::fail_at_write(usize::MAX);
+        assert!(store.save(baseline));
+        assert_eq!(store.status(), Status::Saved);
+        assert_eq!(Store::open().1, Some(baseline));
+    }
+}
+
+// If filling the trailing slots of an almost-full sector fails during
+// rollover, a later save claims the next sector while the older sector still
+// has blank slots. Reopening must keep appending to the newer sector, never
+// writing behind it into the older sector.
+#[test]
+fn failed_rollover_filler_does_not_redirect_later_writes_to_older_sector() {
+    use firmware_core::settings::{Settings, TimerMode};
+    use settings_store::Store;
+
+    let _turn = flash_turn();
+    flash::reset(flash::BLANK, usize::MAX);
+    let (mut store, _) = Store::open();
+    let mut settings = Settings {
+        brightness: 3,
+        ..Default::default()
+    };
+    assert!(store.save(settings));
+    // Fill until only one 8-byte record slot remains in the first sector
+    // (claim word takes slot 0).
+    while flash::WRITES.load(Ordering::Relaxed) < flash::SECTOR / 8 - 1 {
+        settings.brightness ^= 1;
+        assert!(store.save(settings));
+    }
+
+    // Two-record save triggers rollover; fail the filler write so the old
+    // sector retains its blank trailing slot.
+    flash::fail_at_write(flash::WRITES.load(Ordering::Relaxed));
+    settings.brightness = 1;
+    settings.timer_mode = TimerMode::Active;
+    assert!(!store.save(settings));
+
+    // Recovery claims the next sector; after reboot, further saves must still
+    // land in that newer sector and survive reopening.
+    flash::fail_at_write(usize::MAX);
+    settings.brightness = 2;
+    assert!(store.save(settings));
+    let (mut store, loaded) = Store::open();
+    assert_eq!(loaded, Some(settings));
+
+    settings.brightness = 4;
+    assert!(store.save(settings));
+    assert_eq!(Store::open().1, Some(settings));
+}
+
+// If writing a sector's claim word fails after programming CLAIM, the next
+// save skips that sector and claims the following one. Reopening must append
+// to the newest claimed sector rather than the earlier empty claimed sector.
+#[test]
+fn torn_sector_claim_does_not_redirect_later_writes_to_older_sector() {
+    use firmware_core::settings::Settings;
+    use settings_store::Store;
+
+    let _turn = flash_turn();
+    flash::reset(flash::BLANK, usize::MAX);
+    let (mut store, _) = Store::open();
+    let mut settings = Settings {
+        brightness: 3,
+        ..Default::default()
+    };
+
+    flash::tear_next_write();
+    assert!(!store.save(settings));
+
+    settings.brightness = 1;
+    assert!(store.save(settings));
+    let (mut store, loaded) = Store::open();
+    assert_eq!(loaded, Some(settings));
+
+    settings.brightness = 4;
     assert!(store.save(settings));
     assert_eq!(Store::open().1, Some(settings));
 }

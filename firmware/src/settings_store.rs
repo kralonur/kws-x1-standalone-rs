@@ -31,13 +31,28 @@ const SCP_FIELDS: usize = 7;
 
 pub use firmware_core::settings::SaveStatus as Status;
 
-/// Where the next record goes, and what was last attempted.
+/// Single-word records written for `Settings`, in write order: the settings
+/// word, each calibration field, FCP findings, AFC findings, and timer mode.
+const SINGLES: usize = 4 + FIELDS;
+
+/// Encode every single-word record for `settings` in write order.
+fn single_records(settings: Settings) -> [u32; SINGLES] {
+    let mut records = [0; SINGLES];
+    records[0] = settings.encode();
+    records[1..=FIELDS].copy_from_slice(&settings.calibration.records());
+    records[1 + FIELDS] = FcpFindings::record(settings.fcp_findings);
+    records[2 + FIELDS] = AfcFindings::record(settings.afc_findings);
+    records[3 + FIELDS] = TimerMode::record(settings.timer_mode);
+    records
+}
+
+/// Where the next record goes, and what was last attempted versus verified.
 pub struct Store {
     /// Sector base and the next free record, `None` when no claimed sector has room.
     next: Option<(usize, usize)>,
     attempted: Settings,
-    /// Last verified settings word, including the recording switch.
-    saved_word: u32,
+    /// Last verified single-word records on flash, matching [`single_records`].
+    saved_records: [u32; SINGLES],
     saved_scp_ratings: Option<Capabilities>,
     status: Status,
 }
@@ -119,17 +134,16 @@ fn candidates() -> impl Iterator<Item = usize> {
 }
 
 impl Store {
-    /// Find the saved settings. Sectors are claimed in `candidates` order
-    /// and only the newest has room, so reading them in that order leaves
-    /// the newest records; a full sector still supplies what no newer one
-    /// replaced.
+    /// Find the saved settings. Sectors are claimed in `candidates` order, so
+    /// reading them in that order leaves the newest records, and only the last
+    /// claimed sector may accept new appends; an older sector left with blank
+    /// slots after a failed rollover or torn claim must never receive writes
+    /// that a newer sector would shadow on the next boot.
     pub fn open() -> (Self, Option<Settings>) {
         let mut next = None;
         let mut found = Records::default();
         for base in candidates().filter(|&base| read(base) == CLAIM) {
-            if let Some(slot) = scan(base, &mut found) {
-                next = next.or(Some((base, slot)));
-            }
+            next = scan(base, &mut found).map(|slot| (base, slot));
         }
         let loaded = (found.settings.is_some()
             || found.calibration.any()
@@ -148,7 +162,7 @@ impl Store {
         let store = Self {
             next,
             attempted,
-            saved_word: attempted.encode(),
+            saved_records: single_records(attempted),
             saved_scp_ratings: attempted.scp_ratings,
             status: Status::Saved,
         };
@@ -168,23 +182,32 @@ impl Store {
     }
 
     /// Append changed records. Polling the same settings never retries a
-    /// failure, but the next change retries any uncommitted settings word.
+    /// failure, but the next change retries any uncommitted records.
     pub fn save(&mut self, settings: Settings) -> bool {
         if settings == self.attempted {
             return self.status == Status::Saved;
         }
-        let word = settings.encode();
-        let fcp = FcpFindings::record(settings.fcp_findings);
-        let afc = AfcFindings::record(settings.afc_findings);
-        let timer = TimerMode::record(settings.timer_mode);
-        let mut records = [0; 4 + FIELDS + SCP_FIELDS];
-        records[0] = word;
-        records[1..=FIELDS].copy_from_slice(&settings.calibration.records());
-        records[1 + FIELDS] = fcp;
-        records[2 + FIELDS] = afc;
-        records[3 + FIELDS] = timer;
-        let start = 4 + FIELDS;
-        let scp_count = if let Some(cap) = settings.scp_ratings {
+        let singles = single_records(settings);
+        let mut all = [0; SINGLES + SCP_FIELDS];
+        let mut all_count = 0;
+        let mut changed = [0; SINGLES + SCP_FIELDS];
+        let mut changed_count = 0;
+        let mut push = |entry: u32, dirty: bool| {
+            all[all_count] = entry;
+            all_count += 1;
+            if dirty {
+                changed[changed_count] = entry;
+                changed_count += 1;
+            }
+        };
+        for (index, &record) in singles.iter().enumerate() {
+            push(record, record != self.saved_records[index]);
+        }
+        let word_clears_scp = singles[0] != self.saved_records[0]
+            && settings.scp_findings != Some(ScpFindings::Confirmed);
+        let scp_dirty = settings.scp_ratings != self.saved_scp_ratings
+            || (word_clears_scp && settings.scp_ratings.is_some());
+        if let Some(cap) = settings.scp_ratings {
             let ratings = [
                 cap.min_mv,
                 cap.max_mv,
@@ -195,49 +218,31 @@ impl Store {
                 cap.max_power_dw.unwrap_or(0),
             ];
             for (field, value) in ratings.into_iter().enumerate() {
-                records[start + field] = SCP_TAG << 24 | (field as u32) << 16 | u32::from(value);
+                push(
+                    SCP_TAG << 24 | (field as u32) << 16 | u32::from(value),
+                    scp_dirty,
+                );
             }
-            SCP_FIELDS
         } else {
-            records[start] = SCP_TAG << 24 | (SCP_CLEAR as u32) << 16;
-            1
-        };
-        let mut changed = [0; 4 + FIELDS + SCP_FIELDS];
-        let records = &records[..start + scp_count];
-        let scp_last = records[start + scp_count - 1];
-        let mut count = 0;
-        for (record, keep) in records.iter().zip(
-            [word != self.saved_word]
-                .into_iter()
-                .chain([settings.calibration != self.attempted.calibration; FIELDS])
-                .chain([fcp != FcpFindings::record(self.attempted.fcp_findings)])
-                .chain([afc != AfcFindings::record(self.attempted.afc_findings)])
-                .chain([timer != TimerMode::record(self.attempted.timer_mode)])
-                .chain(core::iter::repeat_n(
-                    settings.scp_ratings != self.saved_scp_ratings,
-                    scp_count,
-                )),
-        ) {
-            if keep {
-                changed[count] = *record;
-                count += 1;
-            }
+            push(SCP_TAG << 24 | (SCP_CLEAR as u32) << 16, scp_dirty);
         }
-        let changed = &changed[..count];
+        let all = &all[..all_count];
+        let changed = &changed[..changed_count];
         self.attempted = settings;
         if changed.is_empty() {
             self.status = Status::Saved;
             return true;
         }
         self.status = Status::NoSpace;
-        let (base, mut slot, records) = match self.next {
+        let (base, mut slot, entries) = match self.next {
             Some((base, slot)) if slot + RECORD * changed.len() <= base + SECTOR => {
                 (base, slot, changed)
             }
             // A new sector starts with everything.
             next => {
-                // Only one claimed sector may have room, as `open` takes it
-                // for the newest: fill what this one has left.
+                // Fill leftover slots before claiming a new sector so older
+                // builds (which stop at the first claimed sector with space)
+                // also append to the newest sector.
                 if let Some((base, mut slot)) = next {
                     while slot + RECORD <= base + SECTOR {
                         write(base, slot, &[FILLER, FILLER]);
@@ -256,34 +261,25 @@ impl Store {
                     self.next = None;
                     return false;
                 };
-                (base, base + FIRST, records)
+                (base, base + FIRST, all)
             }
         };
-        let mut written = true;
-        for &record in records {
-            written = write(base, slot, &[record, !record]);
-            if written {
-                if record == word {
-                    self.saved_word = word;
-                } else if record == scp_last {
-                    self.saved_scp_ratings = settings.scp_ratings;
-                }
+        for &record in entries {
+            if !write(base, slot, &[record, !record]) {
+                // Even a failed write may have committed both words. Use the
+                // boot reader for complete, torn and blank records alike.
+                // Keep the failed attempt sticky until settings change.
+                *self = Self::open().0;
+                self.attempted = settings;
+                self.status = Status::WriteFailed;
+                return false;
             }
-            // Skip a torn record, but never leave a blank slot before later
-            // writes: a reboot's scan stops at the first blank slot.
-            if written || read(slot) != BLANK || read(slot + 4) != BLANK {
-                slot += RECORD;
-            }
-            if !written {
-                break;
-            }
+            slot += RECORD;
         }
-        self.status = if written {
-            Status::Saved
-        } else {
-            Status::WriteFailed
-        };
+        self.saved_records = singles;
+        self.saved_scp_ratings = settings.scp_ratings;
+        self.status = Status::Saved;
         self.next = (slot + RECORD <= base + SECTOR).then_some((base, slot));
-        written
+        true
     }
 }
