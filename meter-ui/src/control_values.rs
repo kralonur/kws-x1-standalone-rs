@@ -42,6 +42,7 @@ fn qc_status(values: &mut Values, status: Status) {
         Status::Detecting(Stage::StepUp(sent)) => (6, sent, 0),
         Status::Detecting(Stage::Back) => (7, 0, 0),
         Status::Detecting(Stage::Fixed(voltage)) => (8, voltage as u8, 0),
+        Status::AtTarget(voltage) => (9, voltage as u8, 0),
         _ => (0, 0, 0),
     };
     values.u8(tag).u8(x).u16(mv);

@@ -176,10 +176,13 @@ lag while settling or drift by several steps. If `CHECK VBUS` persists,
 stop with `OFF` on QC 2.0 and verify the return to 5 V before starting
 again. The meter never sends extra pulses to compensate for a mismatch.
 
-**Checking the output.** Quick Charge never confirms a request, so the meter
-watches VBUS: a request whose output has not moved halfway after 610 ms (the
-charger's 60 ms filter plus PD's 550 ms supply transition limit) shows
-`IGNORED`.
+**Checking fixed requests.** Quick Charge never confirms a request. When
+VBUS starts outside ±5% of the target, the meter watches for a move halfway
+to it. Without that move after 610 ms (the charger's 60 ms filter plus PD's
+550 ms supply transition limit), it shows `IGNORED`. Confirming the same
+voltage again starts a fresh check. If VBUS was already within ±5%, or the
+initial reading was missing, a matching measurement shows `IN RANGE`, not
+proof of negotiation. Without sufficient evidence the row shows `SENT`.
 
 ## Full charger offer and 5 A without a cable
 

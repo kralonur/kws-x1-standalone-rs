@@ -41,7 +41,9 @@ fn qc2_pill(status: Status, request: Voltage) -> Option<(Voltage, &'static str, 
         Status::Failed(Failure::NoEntry) => (request, "NO QC", MAGENTA),
         Status::Active(voltage, Some(Outcome::Waiting)) => (voltage, "SETTING", ORANGE),
         Status::Active(voltage, Some(Outcome::Ignored)) => (voltage, "IGNORED", MAGENTA),
-        Status::Active(voltage, _) => (voltage, "ACTIVE", GREEN),
+        Status::Active(voltage, Some(Outcome::Followed)) => (voltage, "ACTIVE", GREEN),
+        Status::Active(voltage, None) => (voltage, "SENT", ORANGE),
+        Status::AtTarget(voltage) => (voltage, "IN RANGE", CYAN),
         Status::Off
         | Status::Stepping(_)
         | Status::Detecting(_)

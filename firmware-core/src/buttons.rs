@@ -559,7 +559,7 @@ impl QcPage {
         match (self, input.trigger) {
             (Self::Charger, _) => Page::Tabs(Tab::detail(Detail::Charger)),
             _ if input.qc.report().is_none() => Page::Open(Open::Probe(self)),
-            (Self::Qc2, Some(QcTarget::Volts(voltage))) => {
+            (Self::Qc2, Some(QcTarget::Volts { voltage, .. })) => {
                 Page::Open(Open::Qc2(Qc2Choice::Volts(voltage)))
             }
             (Self::Qc2, _) => Page::Open(Open::Qc2(Qc2Choice::Volts(Voltage::V5))),
@@ -593,9 +593,14 @@ impl Qc2Choice {
     ];
 
     /// What the trigger asks of the charger once this is chosen.
-    const fn target(self) -> Option<QcTarget> {
+    fn target(self, previous: Option<QcTarget>) -> Option<QcTarget> {
+        // A fresh OK must recheck even an unchanged, previously ignored request.
+        let attempt = match previous {
+            Some(QcTarget::Volts { attempt, .. }) => attempt.wrapping_add(1),
+            _ => 0,
+        };
         match self {
-            Self::Volts(voltage) => Some(QcTarget::Volts(voltage)),
+            Self::Volts(voltage) => Some(QcTarget::Volts { voltage, attempt }),
             Self::Off => None,
         }
     }
@@ -641,7 +646,10 @@ impl QcOffer {
 /// What the Quick Charge trigger asks of the charger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QcTarget {
-    Volts(Voltage),
+    Volts {
+        voltage: Voltage,
+        attempt: u8,
+    },
     /// Read-only SCP uses the same exclusive line owner as QC.
     Scp(u8),
     /// Explicit standalone output request; never used by automatic scans.
@@ -678,7 +686,7 @@ impl QcTarget {
     /// The Quick Charge 2.0 voltage asked for, if this is one.
     pub const fn volts(self) -> Option<Voltage> {
         match self {
-            Self::Volts(voltage) => Some(voltage),
+            Self::Volts { voltage, .. } => Some(voltage),
             _ => None,
         }
     }
@@ -1915,7 +1923,7 @@ impl Navigation {
             }
             Page::Open(Open::Avs) => (Page::Tabs(Tab::Avs), Some(PdCommand::Confirm)),
             Page::Open(Open::Qc2(preview)) => {
-                input.trigger = preview.target();
+                input.trigger = preview.target(input.trigger);
                 (Page::Tabs(Tab::Qc2), None)
             }
             Page::Open(Open::ScpSet(PpsFocus::Voltage)) => {
