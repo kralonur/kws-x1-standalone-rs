@@ -7,6 +7,7 @@ pub mod afc;
 pub mod buttons;
 pub mod cable_summary;
 pub mod calibration;
+pub mod charger_scan;
 pub mod charging_log;
 pub mod dcp;
 pub mod energy;
