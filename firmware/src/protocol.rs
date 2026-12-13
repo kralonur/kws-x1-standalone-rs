@@ -101,8 +101,7 @@ fn own_quick_charge(qc: Status) -> Option<Protocol> {
                 },
             })
         }
-        Status::Active(_, Some(Outcome::Ignored)) => None,
-        Status::Active(voltage, _) => Some(Protocol::Qc2 {
+        Status::Active(voltage, Some(Outcome::Followed)) => Some(Protocol::Qc2 {
             mv: voltage.millivolts(),
         }),
         Status::Stepping(mv) => Some(Protocol::Qc3 { mv: Some(mv) }),

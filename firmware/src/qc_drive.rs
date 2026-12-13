@@ -11,7 +11,8 @@
 use embassy_hc32::gpio::{Level as GpioLevel, OutputGroup, Port};
 use embassy_time::Duration;
 use firmware_core::buttons::QcTarget;
-use qc_protocol::detect::{Action, Follow, Outcome, Probe, Report};
+use firmware_core::qc::FixedCheck;
+use qc_protocol::detect::{Action, Outcome, Probe, Report};
 use qc_protocol::qc2::{Failure, Handshake, Level, Progress, REQUEST_SETTLE_MS, Session, Voltage};
 use qc_protocol::qc3::{Continuous, PULSE_US};
 
@@ -114,14 +115,11 @@ enum State {
     /// SCP, FCP or AFC, for this attempt.
     Wire(u8, single_wire_drive::Trigger),
     Entering(Handshake),
-    Failed(Failure),
+    Failed(Failure, QcTarget),
     Active {
         session: Session,
-        voltage: Voltage,
-        /// Watches the output until it decides; `None` after that, or
-        /// without a measurement from before the request.
-        follow: Option<Follow>,
-        outcome: Option<Outcome>,
+        target: QcTarget,
+        check: FixedCheck,
     },
     /// 5 V requested at `since_ms` before `target`: the way into continuous
     /// mode from a known output, and out of it (a charger was seen to ignore
@@ -276,27 +274,18 @@ impl Trigger {
                     Progress::Ready(session) => self.begin(session, target, now_ms, vbus_mv),
                     Progress::Failed(failure) => {
                         self.drive.set(None, None);
-                        State::Failed(failure)
+                        State::Failed(failure, target)
                     }
                 },
             },
-            (State::Failed(failure), Some(_)) => State::Failed(failure),
-            (
-                State::Active {
-                    session,
-                    voltage,
-                    follow,
-                    outcome,
-                },
-                Some(QcTarget::Volts(requested)),
-            ) if requested == voltage => {
-                let decided = follow.zip(vbus_mv).map(|(f, mv)| f.poll(now_ms, mv));
-                State::Active {
-                    session,
-                    voltage,
-                    follow: follow.filter(|_| decided == Some(Outcome::Waiting)),
-                    outcome: decided.or(outcome),
-                }
+            (State::Failed(_, last), Some(next @ QcTarget::Volts { .. })) if next != last => {
+                State::Releasing(now_ms)
+            }
+            (failed @ State::Failed(..), Some(_)) => failed,
+            (active @ State::Active { target, .. }, Some(requested))
+                if requested == target && matches!(target, QcTarget::Volts { .. }) =>
+            {
+                active
             }
             (State::Active { session, .. }, Some(target)) => {
                 self.begin(session, target, now_ms, vbus_mv)
@@ -368,7 +357,7 @@ impl Trigger {
                 self.begin(session, target, now_ms, vbus_mv)
             }
         };
-        match &self.state {
+        match &mut self.state {
             State::Off => Status::Off,
             State::Entering(_) | State::Releasing(_) => Status::Entering,
             State::Wire(attempt, trigger) => Status::wire(
@@ -376,10 +365,8 @@ impl Trigger {
                 *attempt,
                 single_wire_drive::Status::Entering,
             ),
-            State::Failed(failure) => Status::Failed(*failure),
-            State::Active {
-                voltage, outcome, ..
-            } => Status::Active(*voltage, *outcome),
+            State::Failed(failure, _) => Status::Failed(*failure),
+            State::Active { check, .. } => check.status(now_ms, vbus_mv),
             State::Resetting {
                 target: QcTarget::Steps(_),
                 ..
@@ -409,7 +396,7 @@ impl Trigger {
                 return State::Detecting(probe);
             }
             (QcTarget::Detect, None) => Voltage::V5,
-            (QcTarget::Volts(voltage), _) => voltage,
+            (QcTarget::Volts { voltage, .. }, _) => voltage,
             // SCP, FCP and AFC are dispatched before the QC state machine is
             // entered.
             (
@@ -425,12 +412,10 @@ impl Trigger {
             ) => return State::Off,
         };
         self.drive.levels(session.request(voltage));
-        let follow = vbus_mv.map(|mv| Follow::start(now_ms, mv, voltage.millivolts()));
         State::Active {
             session,
-            voltage,
-            follow,
-            outcome: follow.map(|_| Outcome::Waiting),
+            target,
+            check: FixedCheck::start(now_ms, voltage, vbus_mv),
         }
     }
 

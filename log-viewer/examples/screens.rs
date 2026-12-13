@@ -1261,6 +1261,7 @@ mod tests {
             ("avs", avs_page),
             ("settings", settings),
             ("qc2", qc2),
+            ("qc2 already in range", qc2_in_range),
             ("qc2 choosing", qc2_choosing),
             ("qc2 no dcp", qc2_failed),
             ("qc2 pd mode", qc2_pd_mode),
@@ -1343,6 +1344,19 @@ mod tests {
             &page,
         );
         Ok(())
+    }
+
+    fn qc2_in_range(canvas: &mut Canvas) -> Result<()> {
+        qc2_page(
+            canvas,
+            Qc2 {
+                preview: None,
+                request: Some(Voltage::V5),
+                mode: QcMode::Silent,
+                status: QcStatus::AtTarget(Voltage::V5),
+                qc: probed(),
+            },
+        )
     }
 
     fn qc2_choosing(canvas: &mut Canvas) -> Result<()> {
