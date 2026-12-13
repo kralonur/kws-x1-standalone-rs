@@ -1,0 +1,207 @@
+//! Debounced button polling, navigation state machine and settings persistence.
+
+use core::sync::atomic::Ordering;
+
+use embassy_hc32::gpio::InputPin;
+use embassy_time::{Instant, Timer};
+use firmware_core::buttons::{self as button_logic, Detail, Page, Tab};
+use firmware_core::settings::{
+    AfcFindings, FcpFindings, NextBoot, QcFindings, ScpFindings, Screen,
+};
+
+#[cfg(feature = "cable-log")]
+use crate::flash_log;
+use crate::panel::Orientation;
+use crate::tasks::screen_orientation;
+use crate::{
+    BUTTON_GAP_MS, BUTTON_STATE, CABLE_ASKED, DETAIL_VIEW, METER_MEAN, ORIENTATION, PD_COMMANDS,
+    QC_STATUS, SETTINGS_SAVE, WindowPeak, latest_observation, qc_drive, settings_store,
+    single_wire_drive,
+};
+
+/// This task never awaits display/I2C work. Navigation is retained even when a
+/// press and release both finish during a frame; only the renderer owns pixels.
+#[embassy_executor::task]
+pub async fn button_task(
+    inputs: [InputPin; 4],
+    mut store: settings_store::Store,
+    saved: firmware_core::settings::Settings,
+    // What the previous boot asked this one to be, and the screen it opens on.
+    requested: NextBoot,
+    resume: Option<Screen>,
+) {
+    // `pd-boot-diagnostic`: open on the PD page so the state before a
+    // source Hard Reset is on screen (docs/SAFETY.md).
+    // `cable-log`: a panic/fault/hang record from the previous boot opens the
+    // PD page, which shows it, so no navigation is needed after a freeze.
+    #[cfg(feature = "cable-log")]
+    let fatal = flash_log::LAST
+        .lock(|cell| cell.get())
+        .and_then(|last| last.record)
+        .is_some_and(|record| record.error >= flash_log::PANIC);
+    #[cfg(not(feature = "cable-log"))]
+    let fatal = false;
+    let mut navigation = if cfg!(feature = "pd-boot-diagnostic") || fatal {
+        button_logic::Navigation::new(Page::Groups(Tab::detail(Detail::Pd)), saved)
+    } else if let Some(screen) = resume {
+        button_logic::Navigation::new(Page::resume(screen, requested.silent()), saved)
+    } else {
+        button_logic::Navigation::new(Page::default(), saved)
+    };
+    let input_sender = BUTTON_STATE.sender();
+    let mut qc_updates = QC_STATUS.anon_receiver();
+    let mut orientation_updates = ORIENTATION.anon_receiver();
+    let mut sensed_rotation = Orientation::Normal;
+    let mut rotation = saved.rotation;
+    // A PD restart must not race an SCP control transaction or shutdown.
+    let mut restart_pending = false;
+    let mut log_enabled = saved.log_enabled;
+    let mut previous = Instant::now();
+    let mut gap = WindowPeak::new(&BUTTON_GAP_MS);
+    loop {
+        let now = Instant::now();
+        gap.add(now, now.duration_since(previous).as_millis() as u32);
+        previous = now;
+        if let Some(tilted) = orientation_updates.try_changed() {
+            sensed_rotation = tilted;
+        }
+        let mut raw = inputs.iter().enumerate().fold(0u8, |mask, (index, pin)| {
+            mask | (u8::from(pin.is_low()) << index)
+        });
+        // The arrows follow the screen: turned over, the viewer's left button
+        // is the Right one.
+        if screen_orientation(rotation, sensed_rotation) == Orientation::Inverted {
+            raw = button_logic::swap_arrows(raw);
+        }
+        // Selecting needs a sink session that has received the charger's offer.
+        let observation = latest_observation();
+        navigation.set_selectable(observation.spr.is_some() && observation.capabilities.is_some());
+        navigation.set_passthrough(observation.pc13_high == Some(true));
+        navigation.set_cable_test(observation.listen.is_some(), observation.cable_test);
+        navigation.set_silent(observation.quick_charge, observation.silent_settled);
+        if let Some((_, view)) = DETAIL_VIEW.try_get() {
+            navigation.set_list_end(view.end);
+        }
+        navigation.set_mean(METER_MEAN.try_get().flatten());
+        // The scan's Quick Charge part ends with the probe's result.
+        let scan_end = match qc_updates.try_get() {
+            Some(qc_drive::Status::Detected(report)) => {
+                navigation.finish_probe(report);
+                navigation.finish_scan(QcFindings::Detected(report))
+            }
+            Some(qc_drive::Status::Failed(failure)) => {
+                navigation.fail_probe();
+                navigation.finish_scan(QcFindings::Failed(failure))
+            }
+            Some(qc_drive::Status::Scp(
+                attempt,
+                single_wire_drive::Status::Detected(single_wire_drive::Adapter::Scp(adapter)),
+            )) => {
+                navigation.set_scp_adapter(attempt, adapter);
+                navigation.finish_scp(attempt, ScpFindings::Confirmed)
+            }
+            Some(qc_drive::Status::Fcp(
+                attempt,
+                single_wire_drive::Status::Detected(single_wire_drive::Adapter::Fcp(adapter)),
+            )) => navigation.finish_fcp(attempt, FcpFindings::detected(adapter), Some(adapter)),
+            Some(qc_drive::Status::Fcp(attempt, single_wire_drive::Status::Failed(failure))) => {
+                navigation.fail_fcp_output(attempt);
+                navigation.finish_fcp(
+                    attempt,
+                    if failure.absent() {
+                        FcpFindings::Absent
+                    } else {
+                        FcpFindings::Unverified
+                    },
+                    None,
+                )
+            }
+            Some(qc_drive::Status::Afc(
+                attempt,
+                single_wire_drive::Status::Detected(single_wire_drive::Adapter::Afc(_)),
+            )) => navigation.finish_afc(attempt, AfcFindings::Detected),
+            Some(qc_drive::Status::Afc(attempt, single_wire_drive::Status::AfcScanned(report))) => {
+                navigation.finish_afc(attempt, AfcFindings::Scanned(report))
+            }
+            Some(qc_drive::Status::Afc(attempt, single_wire_drive::Status::Failed(failure))) => {
+                navigation.fail_afc_output(attempt);
+                navigation.finish_afc(
+                    attempt,
+                    if failure.absent() {
+                        AfcFindings::Absent
+                    } else {
+                        AfcFindings::Unverified
+                    },
+                )
+            }
+            Some(qc_drive::Status::Scp(attempt, single_wire_drive::Status::Failed(failure))) => {
+                navigation.fail_scp_output(attempt);
+                navigation.finish_scp(
+                    attempt,
+                    if failure.absent() {
+                        ScpFindings::Absent
+                    } else {
+                        ScpFindings::Unverified
+                    },
+                )
+            }
+            _ => None,
+        };
+        let (input, command) = navigation.update(if restart_pending { 0 } else { raw });
+        let command = scan_end.or(command);
+        rotation = input.settings.rotation;
+        let log_changed = log_enabled != input.settings.log_enabled;
+        log_enabled = input.settings.log_enabled;
+        // Save once editing finishes, or before a restart. The recording
+        // shortcut saves its own switch even while another value is being edited.
+        let save_settings =
+            !input.page.editing() || command == Some(firmware_core::buttons::PdCommand::Restart);
+        if save_settings || log_changed {
+            if save_settings {
+                store.save(input.settings);
+            } else {
+                store.save_log_enabled(log_enabled);
+            }
+            SETTINGS_SAVE.sender().send_if_modified(|current| {
+                let status = store.status();
+                let changed = *current != Some(status);
+                *current = Some(status);
+                changed
+            });
+        }
+        if command == Some(firmware_core::buttons::PdCommand::Restart) {
+            restart_pending = true;
+        }
+        let command = if restart_pending {
+            if matches!(
+                qc_updates.try_get(),
+                Some(
+                    qc_drive::Status::Scp(..)
+                        | qc_drive::Status::Fcp(..)
+                        | qc_drive::Status::Afc(..)
+                )
+            ) {
+                None
+            } else {
+                restart_pending = false;
+                Some(firmware_core::buttons::PdCommand::Restart)
+            }
+        } else {
+            command
+        };
+        // The PD session drains these between transactions; a full queue
+        // drops the press, as a missed tap would.
+        if let Some(command) = command {
+            if command == firmware_core::buttons::PdCommand::QueryCable {
+                CABLE_ASKED.store(true, Ordering::Relaxed);
+            }
+            PD_COMMANDS.try_send(command).ok();
+        }
+        input_sender.send_if_modified(|current| {
+            let changed = *current != Some(input);
+            *current = Some(input);
+            changed
+        });
+        Timer::after_millis(u64::from(button_logic::POLL_MS)).await;
+    }
+}
