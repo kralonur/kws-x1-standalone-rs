@@ -1,0 +1,1009 @@
+//! Meter sampling, energy tracking, charging log writing and frame rendering.
+
+use core::sync::atomic::Ordering;
+
+use embassy_time::{Instant, Timer};
+use embedded_graphics::pixelcolor::Rgb565;
+use firmware_core::buttons::{self as button_logic, Detail, MAX_TABS, Page, QcTarget, Tab, View};
+use firmware_core::calibration::{Average, Calibration};
+use firmware_core::dcp::Driven;
+use firmware_core::energy::{Totals, Tracker};
+use firmware_core::power_history::{self, History};
+use firmware_core::settings::{AfcFindings, EnergyMemory, FcpFindings, QcFindings, ScpFindings};
+use single_wire_protocols::scp::Capabilities as ScpRatings;
+
+use crate::bus::{
+    ASYNC_READS, I2C_ERRORS, I2C_FAULT_STEP, I2C_LAST_CR1, I2C_LAST_CR4, I2C_LAST_SR, I2C3,
+    bus_failed, read_meter,
+};
+#[cfg(any(feature = "pd-boot-diagnostic", feature = "cable-log"))]
+use crate::flash_log;
+#[cfg(feature = "flash-probe")]
+use crate::flash_probe;
+use crate::panel::{self, Orientation};
+use crate::render::{self, Canvas, Counters, Frame};
+#[cfg(feature = "cable-log")]
+use crate::stall;
+use crate::tasks::screen_orientation;
+use crate::{
+    ADC_REFERENCE, AFC_RESULT, ALIVE_A, ALIVE_B, BUTTON_STATE, CABLE_ASKED, CABLE_SVID_STORE,
+    DETAIL_VIEW, FAULT, FCP_RESULT, FRAME_MS, IRQ_REG_FAILURES, LINE_VOLTAGES, METER_MEAN,
+    METER_READ_PERIOD, METER_TICK_MS, ORIENTATION, PULSES, QC_STATUS, RIPPLE, SCP_RESULT,
+    SETTINGS_SAVE, TEMPERATURE, WindowPeak, backlight_compare, dm_sniff, energy_store, flash,
+    framebuffer, ina226, latest_observation, logger, pd, protocol, qc_drive, reset_flags,
+    single_wire_drive, stack_use, storage_diag, ui,
+};
+
+/// The header for `page`: the shown group's tabs, written into `tabs`, and
+/// where Left/Right move.
+fn header(page: Page, passthrough: bool, tabs: &mut [Tab; MAX_TABS]) -> ui::Header<'_> {
+    let Some(shown) = page.tab() else {
+        return ui::Header::Settings;
+    };
+    let group = shown.group();
+    let mut count = 0;
+    let mut current = 0;
+    for (slot, tab) in tabs.iter_mut().zip(group.available(passthrough)) {
+        *slot = tab;
+        if tab.same(shown) {
+            current = count;
+        }
+        count += 1;
+    }
+    ui::Header::Tabs {
+        tabs: &tabs[..count],
+        current,
+        group: group.position(passthrough),
+        level: page.level(),
+        passthrough,
+    }
+}
+
+/// The latest observation as the detail pages show it, with the live bus
+/// voltage and, in the logging builds, the previous boot's record.
+fn detail_observation(raw_vbus: Option<u16>, calibration: Calibration) -> pd::Observation {
+    let mut observation = latest_observation();
+    #[cfg(feature = "pd-boot-diagnostic")]
+    {
+        observation.last_boot = flash_log::LAST.lock(|cell| cell.get());
+    }
+    // `cable-log`: the previous logged boot's last record, until this boot
+    // starts its own cable query.
+    #[cfg(feature = "cable-log")]
+    if observation
+        .spr
+        .is_some_and(|spr| !spr.cable_active && spr.cable_report.is_none())
+    {
+        observation.last_boot = flash_log::LAST
+            .lock(|cell| cell.get())
+            .filter(|last| last.record.is_some());
+    }
+    if let Some(spr) = observation.spr.as_mut() {
+        spr.vbus_live_mv = raw_vbus
+            .filter(|_| !bus_failed())
+            .map(|raw| calibration.millivolts(raw).min(u16::MAX as u32) as u16);
+    }
+    observation
+}
+
+/// Meter page values from the latest raw INA226 registers, calibrated;
+/// `None` until both have been read and while the bus is latched.
+fn reading(
+    raw_v: Option<u16>,
+    raw_i: Option<u16>,
+    calibration: Calibration,
+) -> Option<ui::Reading> {
+    let (raw_v, raw_i) = (raw_v?, raw_i?);
+    if bus_failed() {
+        return None;
+    }
+    Some(ui::Reading {
+        mv: calibration.millivolts(raw_v),
+        ma: calibration.milliamps(raw_i),
+    })
+}
+
+/// How the PD side of the port stands for Quick Charge.
+#[inline(never)]
+fn latest_qc_mode() -> ui::QcMode {
+    qc_mode(&latest_observation())
+}
+
+#[inline(never)]
+fn latest_offer() -> ui::Offer {
+    pd::offer(&latest_observation())
+}
+
+fn qc_mode(observation: &pd::Observation) -> ui::QcMode {
+    if observation.quick_charge {
+        ui::QcMode::Silent
+    } else if observation.spr.is_some() && observation.capabilities.is_some() {
+        ui::QcMode::Pd
+    } else {
+        ui::QcMode::Plain
+    }
+}
+
+/// How long the missing-upper notice sleeps between wakes; it never changes.
+const UPPER_MISSING_IDLE_S: u64 = 3600;
+
+#[derive(Default)]
+pub struct ScpScan {
+    pub findings: Option<ScpFindings>,
+    pub ratings: Option<ScpRatings>,
+}
+
+#[embassy_executor::task]
+pub async fn meter_task(
+    mut backlight: embassy_hc32::pwm::TimerA4Pwm,
+    // Legacy results carried into the full scan's PD/cable part.
+    findings: (
+        Option<QcFindings>,
+        ScpScan,
+        Option<FcpFindings>,
+        Option<AfcFindings>,
+    ),
+    upper_installed: bool,
+    saved: firmware_core::settings::Settings,
+    mut energy_store: Option<energy_store::Store>,
+    mut energy_save_status: energy_store::Status,
+    // ADC1's clock in Hz for the nominal ripple timebase; `None` without a capture.
+    ripple_clock_hz: Option<u32>,
+) {
+    let (mut qc_findings, mut carried_scp, mut carried_fcp, mut carried_afc) = findings;
+    let fb = framebuffer();
+    let mut input_updates = BUTTON_STATE.anon_receiver();
+    let mut input = button_logic::Input {
+        settings: saved,
+        ..Default::default()
+    };
+    let mut energy_memory = saved.energy_memory;
+    let totals = if energy_memory.seconds().is_some() {
+        energy_store
+            .as_ref()
+            .map_or_else(Totals::default, energy_store::Store::totals)
+    } else {
+        Totals::default()
+    };
+    let mut energy = Tracker::new(totals);
+    let mut energy_reset = input.energy_reset;
+    let mut next_save = energy_memory
+        .seconds()
+        .map(|seconds| Instant::now() + embassy_time::Duration::from_secs(seconds));
+    let mut dirty = true;
+    // Last raw readings, `None` until the first read; a changed reading
+    // redraws the meter page.
+    let mut last_raw_v: Option<u16> = None;
+    let mut last_raw_i: Option<u16> = None;
+    let mut line_updates = LINE_VOLTAGES.anon_receiver();
+    let mut lines = None;
+    let mut temperature_updates = TEMPERATURE.anon_receiver();
+    let mut temperature = None;
+    let mut passive_lines = firmware_core::dcp::Passive::default();
+    let mut driven = None;
+    let mut ripple_updates = RIPPLE.anon_receiver();
+    let mut ripple_reading: Option<firmware_core::ripple::Reading> = None;
+    let mut reference_updates = ADC_REFERENCE.anon_receiver();
+    let mut ripple_reference = None;
+    let mut qc_updates = QC_STATUS.anon_receiver();
+    let mut qc_status = qc_drive::Status::Off;
+    let mut scp_updates = SCP_RESULT.anon_receiver();
+    let mut scp_status = None;
+    let mut fcp_updates = FCP_RESULT.anon_receiver();
+    let mut fcp_status = None;
+    let mut afc_updates = AFC_RESULT.anon_receiver();
+    let mut afc_status = None;
+    // Peaks follow the meter page's reads; a reset hold on the overview
+    // clears them.
+    let mut peaks = ui::Peaks::default();
+    let mut peaks_reset = input.peaks_reset;
+    // The overview's power graph samples every read, whatever the page; a
+    // reset hold on the graph clears it.
+    let mut power_history = History::default();
+    let mut graph_reset = input.graph_reset;
+    let mut average = Average::default();
+    let mut brightness = input.settings.brightness;
+    // Reads are paced by an absolute deadline, never by subtracting from an
+    // `Instant` (embassy-time panics on underflow, e.g. `Instant::now() - 200ms`
+    // right after boot). The first read is due one period late on purpose: the
+    // first frame must be drawn *before* any bus traffic, so a bus problem can
+    // never leave the display uninitialized.
+    let mut next_read = Instant::now() + METER_READ_PERIOD;
+    let mut orientation_updates = ORIENTATION.anon_receiver();
+    let mut current_rotation = Orientation::Normal;
+    let mut sensed_rotation = Orientation::Normal;
+    let mut last_secs = u32::MAX;
+    let mut last_pulse = None;
+    let detail_sender = DETAIL_VIEW.sender();
+    let mut frame_time = WindowPeak::new(&FRAME_MS);
+    let mut journal = logger::Writer::new();
+    let mut snapshots = logger::Snapshots::new();
+
+    // Without this build's upper region the pages would call the PD stack's
+    // missing code: show only the notice.
+    if !upper_installed {
+        let frame = unsafe { &mut *(fb as *mut Frame) };
+        render::clear(frame);
+        ui::draw_upper_missing(&mut Canvas(frame, None));
+        unsafe {
+            panel::flush(fb, current_rotation).await;
+        }
+        loop {
+            Timer::after_secs(UPPER_MISSING_IDLE_S).await;
+        }
+    }
+
+    if saved.log_enabled {
+        // Auto-resumed sessions use boot-relative time, including PD packets
+        // buffered before the display was ready.
+        journal.start(Instant::MIN.as_millis());
+    }
+
+    loop {
+        let now = Instant::now();
+        #[cfg(feature = "cable-log")]
+        {
+            stall::BEAT.fetch_add(1, Ordering::Relaxed);
+            stall::ARMED.store(true, Ordering::Relaxed);
+        }
+
+        // The input task owns debounce/navigation, independently of this frame.
+        if let Some(update) = input_updates.try_changed() {
+            let enabled = update.settings.log_enabled;
+            if input.settings.log_enabled != enabled {
+                if enabled {
+                    journal.start(now.as_millis());
+                } else {
+                    journal.flush(now.as_millis(), false).await;
+                }
+            }
+            if input.snapshot != update.snapshot {
+                snapshots.request();
+            }
+            if input.logs_clear != update.logs_clear {
+                journal
+                    .clear(enabled, latest_observation().pc13_high == Some(true))
+                    .await;
+            }
+            input = update;
+            // A fresh QC result supersedes the previous boot's full scan.
+            // Keep this invalidation after cancellation too: falling back
+            // must not resurrect single-wire results the rescan discarded.
+            if input.settings.qc_findings.is_some() {
+                carried_scp = ScpScan::default();
+                carried_fcp = None;
+                carried_afc = None;
+            }
+            dirty = true;
+        }
+        if logger::FLUSH_FOR_RESTART.try_take().is_some() {
+            journal.flush(now.as_millis(), true).await;
+            logger::RESTART_READY.signal(());
+            dirty = true;
+        }
+        let page = input.page;
+        let view = page.view();
+        let mut save_energy = false;
+        // Previewing intervals must not write checkpoints on every arrow tap.
+        if !matches!(
+            view,
+            View::Settings(button_logic::SettingsFocus::EnergyMemory)
+        ) && input.settings.energy_memory != energy_memory
+        {
+            energy_memory = input.settings.energy_memory;
+            next_save = energy_memory
+                .seconds()
+                .map(|seconds| now + embassy_time::Duration::from_secs(seconds));
+            save_energy = energy_memory.seconds().is_some();
+        }
+        if input.energy_reset != energy_reset {
+            energy_reset = input.energy_reset;
+            energy.reset();
+            save_energy = energy_memory.seconds().is_some();
+        }
+        if input.peaks_reset != peaks_reset {
+            peaks_reset = input.peaks_reset;
+            peaks = ui::Peaks::default();
+        }
+        if input.graph_reset != graph_reset {
+            graph_reset = input.graph_reset;
+            power_history = History::default();
+        }
+        if input.settings.brightness != brightness {
+            brightness = input.settings.brightness;
+            // The compare is inside the period by construction; on an error
+            // the previous level simply stays.
+            backlight
+                .set_compare(backlight_compare(input.settings))
+                .ok();
+        }
+
+        // `tilt_task` owns the sensed orientation (it flipped and reconfigured
+        // the sensor); this task follows it unless the settings lock one.
+        if let Some(tilted) = orientation_updates.try_changed() {
+            sensed_rotation = tilted;
+        }
+        let rotation_now = screen_orientation(input.settings.rotation, sensed_rotation);
+        if rotation_now != current_rotation {
+            // Only the display task changes MADCTL, before its matching RASET.
+            unsafe {
+                panel::set_orientation(rotation_now).await;
+            }
+            current_rotation = rotation_now;
+            dirty = true;
+        }
+
+        let mut changed = false;
+        // Energy sampling is independent of the page. Keep the existing peak
+        // updates and redraw decisions limited to their live-value pages.
+        let reads_current = matches!(
+            view,
+            View::Overview | View::Fixed { .. } | View::Pps(_) | View::Avs { .. }
+        ) || view.quick_charge();
+        let pd_details = matches!(
+            view,
+            View::Detail {
+                page: Detail::Pd,
+                ..
+            }
+        );
+        let calibrating = matches!(
+            view,
+            View::Settings(button_logic::SettingsFocus::Calibrate(_))
+        );
+        if now >= next_read {
+            next_read = now + METER_READ_PERIOD;
+            let raw_v = read_meter(ina226::BUS_VOLTAGE).await;
+            let raw_i = read_meter(ina226::CURRENT).await;
+            changed |= (reads_current || pd_details || calibrating || view == View::Ripple)
+                && (raw_v != last_raw_v || raw_i != last_raw_i);
+            changed |= pd_details;
+            last_raw_v = raw_v;
+            last_raw_i = raw_i;
+            let sample = reading(raw_v, raw_i, input.settings.calibration);
+            // The calibration steps take the raw readings' average.
+            match (raw_v, raw_i) {
+                (Some(raw_v), Some(raw_i)) if !bus_failed() => average.add(raw_v, raw_i),
+                _ => average.clear(),
+            }
+            METER_MEAN.sender().send(average.mean());
+            let read_ms = Instant::now().as_millis();
+            let old = journal.message();
+            journal.sample(read_ms, sample.map(|r| (r.mv, r.ma))).await;
+            dirty |= old != journal.message();
+            energy.sample(
+                read_ms,
+                sample.map(|reading| (reading.mv, reading.ma)),
+                input.settings.timer_mode,
+            );
+            power_history.sample(
+                read_ms,
+                sample.map(|reading| power_history::Sample {
+                    mv: u16::try_from(reading.mv).unwrap_or(u16::MAX),
+                    ma: u16::try_from(reading.ma.unsigned_abs()).unwrap_or(u16::MAX),
+                    mw: reading.mw(),
+                }),
+            );
+            // The graph's readings count toward the overview's peaks.
+            if (reads_current || matches!(view, View::Graph(_)))
+                && let Some(reading) = sample
+            {
+                peaks.update(reading);
+            }
+        }
+
+        if energy_memory.seconds().is_some()
+            && (save_energy || next_save.is_some_and(|deadline| Instant::now() >= deadline))
+        {
+            // No I2C transaction may be suspended by the flash erase. Saving
+            // happens before starting the next panel DMA, whose last flush
+            // completed in the preceding loop.
+            let _bus = I2C3.lock().await;
+            energy_save_status = match energy_store.as_mut() {
+                None => energy_save_status,
+                Some(store) => {
+                    if store.save(energy.totals) {
+                        energy_store::Status::Ready
+                    } else {
+                        energy_store::Status::SaveFailed
+                    }
+                }
+            };
+            next_save = energy_memory
+                .seconds()
+                .map(|seconds| Instant::now() + embassy_time::Duration::from_secs(seconds));
+            dirty |= view == View::Energy;
+        }
+
+        while let Ok(transaction) = dm_sniff::TRANSACTIONS.try_receive() {
+            passive_lines.decoded(&transaction);
+        }
+        let mut line_scanned = false;
+        if let Some(update) = line_updates.try_changed() {
+            lines = update;
+            line_scanned = true;
+            changed |= view.shows_lines();
+        }
+        if let Some(update) = temperature_updates.try_changed() {
+            temperature = update;
+        }
+        // Freeze the reference together with the capture, so supply updates
+        // cannot change held statistics. Drain in-flight updates without using
+        // them; bus V/A above remain live, even while the trace is held.
+        if let Some(update) = reference_updates.try_changed()
+            && !input.ripple_hold
+        {
+            ripple_reference = update;
+            changed |= view == View::Ripple;
+        }
+        if let Some(update) = ripple_updates.try_changed()
+            && !input.ripple_hold
+        {
+            ripple_reading = update;
+            changed |= view == View::Ripple;
+        }
+        if let Some(update) = scp_updates.try_changed() {
+            scp_status = Some(update);
+            dirty = true;
+        }
+        if let Some(update) = fcp_updates.try_changed() {
+            fcp_status = Some(update);
+            dirty |= matches!(view, View::Fcp { .. });
+        }
+        if let Some(update) = afc_updates.try_changed() {
+            afc_status = Some(update);
+            dirty |= matches!(view, View::Afc { .. });
+        }
+        if let Some(update) = qc_updates.try_changed() {
+            qc_status = update;
+            qc_findings = match update {
+                qc_drive::Status::Detected(report) => Some(QcFindings::Detected(report)),
+                qc_drive::Status::Failed(failure) => Some(QcFindings::Failed(failure)),
+                _ => qc_findings,
+            };
+            changed |= view.quick_charge();
+        }
+        if qc_status != qc_drive::Status::Off {
+            passive_lines.reset();
+            if driven.take().is_some() {
+                dirty |= view == View::Overview;
+            }
+        } else if line_scanned {
+            let vbus_mv = reading(last_raw_v, last_raw_i, input.settings.calibration).map(|r| r.mv);
+            let next = match lines {
+                Some(lines) => {
+                    passive_lines.update(now.as_millis(), lines.dp_mv, lines.dm_mv, vbus_mv)
+                }
+                None => {
+                    passive_lines.idle();
+                    None
+                }
+            };
+            if next != driven {
+                driven = next;
+                dirty |= view == View::Overview;
+            }
+        }
+
+        let secs = now.as_secs() as u32;
+        let pulses = PULSES.load(Ordering::Relaxed);
+        // A latched bus turns the heartbeat dot red on the meter page.
+        let pulse_now = if bus_failed() {
+            FAULT
+        } else if pulses & 1 != 0 {
+            ALIVE_A
+        } else {
+            ALIVE_B
+        };
+        // Once a second, redraw what changes without a signal: the PD
+        // observation, the System screen's counters and timings.
+        if secs != last_secs {
+            last_secs = secs;
+            dirty = true;
+        }
+        if Some(pulses) != last_pulse {
+            last_pulse = Some(pulses);
+            // Only the meter page draws the heartbeat dot and the flow
+            // shimmer; opening it is an input change, which redraws them.
+            dirty |= view == View::Overview;
+        }
+
+        if dirty || changed {
+            dirty = false;
+            // SAFETY: this task is the sole framebuffer owner.
+            let frame = unsafe { &mut *(fb as *mut Frame) };
+            let mut tabs = [Tab::default(); MAX_TABS];
+            let header = header(page, input.passthrough, &mut tabs);
+            render::clear(frame);
+            let snapshot = snapshots.begin(page, input.passthrough, secs);
+            let canvas = &mut Canvas(frame, snapshot);
+            if let Some(detail_view) = draw_view(
+                canvas,
+                &header,
+                view,
+                &FrameState {
+                    page,
+                    input: &input,
+                    last_raw_v,
+                    last_raw_i,
+                    peaks,
+                    power_history: &power_history,
+                    energy_totals: energy.totals,
+                    energy_memory,
+                    energy_save_status,
+                    lines,
+                    driven,
+                    temperature,
+                    ripple_reading: ripple_reading.as_ref(),
+                    ripple_reference,
+                    ripple_clock_hz,
+                    qc_status,
+                    qc_findings,
+                    carried_scp: &carried_scp,
+                    carried_fcp,
+                    carried_afc,
+                    scp_status,
+                    fcp_status,
+                    afc_status,
+                    current_rotation,
+                    pulse_now,
+                    pulses,
+                    journal: &journal,
+                },
+            ) {
+                detail_sender.send_if_modified(|current| {
+                    let changed = *current != Some(detail_view);
+                    *current = Some(detail_view);
+                    changed
+                });
+            }
+            snapshots.finish(frame, secs);
+            let frame_start = Instant::now();
+            unsafe {
+                panel::flush(fb, current_rotation).await;
+            }
+            frame_time.add(Instant::now(), frame_start.elapsed().as_millis() as u32);
+        }
+
+        Timer::after_millis(METER_TICK_MS).await;
+    }
+}
+
+/// Snapshot of meter-task state needed to render a single frame.
+struct FrameState<'a> {
+    page: Page,
+    input: &'a button_logic::Input,
+    last_raw_v: Option<u16>,
+    last_raw_i: Option<u16>,
+    peaks: ui::Peaks,
+    power_history: &'a History,
+    energy_totals: Totals,
+    energy_memory: EnergyMemory,
+    energy_save_status: energy_store::Status,
+    lines: Option<crate::line_adc::LineVoltages>,
+    driven: Option<Driven>,
+    temperature: Option<i16>,
+    ripple_reading: Option<&'a firmware_core::ripple::Reading>,
+    ripple_reference: Option<u16>,
+    ripple_clock_hz: Option<u32>,
+    qc_status: qc_drive::Status,
+    qc_findings: Option<QcFindings>,
+    carried_scp: &'a ScpScan,
+    carried_fcp: Option<FcpFindings>,
+    carried_afc: Option<AfcFindings>,
+    scp_status: Option<(u8, single_wire_drive::Status)>,
+    fcp_status: Option<(u8, single_wire_drive::Status)>,
+    afc_status: Option<(u8, single_wire_drive::Status)>,
+    current_rotation: Orientation,
+    pulse_now: Rgb565,
+    pulses: u32,
+    journal: &'a logger::Writer,
+}
+
+/// Render the current page onto `canvas`. Returns the updated detail list
+/// bounds when a detail page was drawn.
+fn draw_view(
+    canvas: &mut Canvas<'_>,
+    header: &ui::Header<'_>,
+    view: View,
+    state: &FrameState<'_>,
+) -> Option<(Detail, ui::ListView)> {
+    let input = state.input;
+    let last_raw_v = state.last_raw_v;
+    let last_raw_i = state.last_raw_i;
+    let lines = state.lines;
+    let qc_status = state.qc_status;
+    let qc_findings = state.qc_findings;
+    let carried_scp = state.carried_scp;
+    let scp_status = state.scp_status;
+    let fcp_status = state.fcp_status;
+    let afc_status = state.afc_status;
+    match view {
+        View::Overview => {
+            let observation = latest_observation();
+            let reading = reading(last_raw_v, last_raw_i, input.settings.calibration);
+            ui::draw_meter(
+                canvas,
+                header,
+                &ui::Meter {
+                    reading,
+                    peaks: state.peaks,
+                    protocol: protocol::identify(&protocol::Sources {
+                        observation: &observation,
+                        lines,
+                        driven: state.driven,
+                        qc: qc_status,
+                        findings: qc_findings,
+                        scp: input.settings.scp_findings.or(carried_scp.findings),
+                        vbus_mv: reading.map(|reading| reading.mv),
+                    }),
+                    cc: pd::attached_cc(&observation),
+                    flipped: state.current_rotation == Orientation::Inverted,
+                    alive: state.pulse_now,
+                    pulses: state.pulses,
+                    reset_hold: input.reset_hold,
+                },
+            );
+            if let Some(badge) = state.journal.badge(input.settings.log_enabled) {
+                ui::logger::draw_recording_badge(canvas, badge);
+            }
+            None
+        }
+        View::Graph(focus) => {
+            ui::draw_graph(
+                canvas,
+                header,
+                state.power_history,
+                input.graph_trace,
+                input.graph_window,
+                focus,
+                input.reset_hold,
+            );
+            None
+        }
+        View::Energy => {
+            ui::draw_energy(
+                canvas,
+                header,
+                state.energy_totals,
+                state.energy_memory,
+                state.energy_save_status,
+                input.reset_hold,
+            );
+            None
+        }
+        View::Lines => {
+            ui::draw_lines(canvas, header, lines);
+            None
+        }
+        View::Ripple => {
+            ui::draw_ripple(
+                canvas,
+                header,
+                &ui::Ripple {
+                    reading: state.ripple_reading,
+                    reference: state.ripple_reference,
+                    bus: reading(last_raw_v, last_raw_i, input.settings.calibration),
+                    hold: input.ripple_hold,
+                    timebase: input.ripple_timebase,
+                    clock_hz: state.ripple_clock_hz,
+                    scale: input.ripple_scale,
+                    focus: match state.page {
+                        Page::Open(button_logic::Open::Ripple(focus)) => Some(focus),
+                        _ => None,
+                    },
+                },
+            );
+            None
+        }
+        View::Scp { probing } => {
+            let result = scp_status
+                .filter(|(attempt, _)| *attempt == input.scp_attempt)
+                .map(|(_, status)| status);
+            ui::draw_scp(
+                canvas,
+                header,
+                &ui::Scp {
+                    probing,
+                    mode: latest_qc_mode(),
+                    findings: input.settings.scp_findings.or(carried_scp.findings),
+                    status: match qc_status {
+                        qc_drive::Status::Scp(attempt, status) if attempt == input.scp_attempt => {
+                            Some(status)
+                        }
+                        _ => result,
+                    },
+                    selection: input.scp_selection,
+                    focus: match input.page {
+                        Page::Open(button_logic::Open::ScpSet(focus)) => Some(focus),
+                        _ => None,
+                    },
+                    active: matches!(input.trigger, Some(QcTarget::ScpOutput { .. })),
+                    reading: reading(last_raw_v, last_raw_i, input.settings.calibration),
+                },
+            );
+            None
+        }
+        View::Fcp { probing, preview } => {
+            ui::draw_fcp(
+                canvas,
+                header,
+                &ui::Fcp {
+                    mode: latest_qc_mode(),
+                    probing,
+                    preview,
+                    adapter: input.fcp_adapter,
+                    request: match input.trigger {
+                        Some(QcTarget::FcpOutput { mv, .. }) => Some(mv),
+                        _ => None,
+                    },
+                    status: fcp_status
+                        .filter(|(attempt, _)| *attempt == input.fcp_attempt)
+                        .map(|(_, status)| status),
+                },
+            );
+            None
+        }
+        View::Afc { probing, preview } => {
+            let status = afc_status
+                .filter(|(attempt, _)| *attempt == input.afc_attempt)
+                .map(|(_, status)| status);
+            ui::draw_afc(
+                canvas,
+                header,
+                &ui::Afc {
+                    mode: latest_qc_mode(),
+                    probing,
+                    preview,
+                    levels: input.afc_adapter.map(|_| ui::AFC_LEVELS_MV),
+                    request: match (input.trigger, status) {
+                        (Some(QcTarget::AfcOutput { mv, .. }), _) => Some(mv),
+                        (_, Some(single_wire_drive::Status::Output { output, .. })) if probing => {
+                            Some(output.millivolts())
+                        }
+                        _ => None,
+                    },
+                    status,
+                },
+            );
+            None
+        }
+        View::Qc2(preview) => {
+            let mode = latest_qc_mode();
+            ui::draw_qc2(
+                canvas,
+                header,
+                &ui::Qc2 {
+                    preview,
+                    request: input.trigger.and_then(QcTarget::volts),
+                    mode,
+                    status: qc_status,
+                    qc: input.qc,
+                },
+            );
+            None
+        }
+        View::Probe => {
+            ui::draw_probe(canvas, header, qc_status);
+            None
+        }
+        View::Qc3 { adjusting } => {
+            let mode = latest_qc_mode();
+            ui::draw_qc3(
+                canvas,
+                header,
+                &ui::Qc3 {
+                    target_mv: input.trigger.and_then(QcTarget::steps),
+                    adjusting,
+                    mode,
+                    status: qc_status,
+                    qc: input.qc,
+                    lines,
+                    reading: reading(last_raw_v, last_raw_i, input.settings.calibration),
+                },
+            );
+            None
+        }
+        View::Fixed { choosing } => {
+            ui::draw_fixed(canvas, header, &latest_offer(), choosing);
+            None
+        }
+        View::Pps(focus) => {
+            ui::draw_pps(
+                canvas,
+                header,
+                &latest_offer(),
+                focus,
+                reading(last_raw_v, last_raw_i, input.settings.calibration),
+            );
+            None
+        }
+        View::Avs { adjusting } => {
+            ui::draw_avs(
+                canvas,
+                header,
+                &latest_offer(),
+                adjusting,
+                reading(last_raw_v, last_raw_i, input.settings.calibration),
+            );
+            None
+        }
+        View::Settings(button_logic::SettingsFocus::Calibrate(wizard)) => {
+            ui::draw_calibration(
+                canvas,
+                header,
+                &wizard,
+                reading(last_raw_v, last_raw_i, wizard.pending),
+            );
+            None
+        }
+        View::Settings(button_logic::SettingsFocus::Logs(focus)) => {
+            ui::logger::draw_menu(
+                canvas,
+                header,
+                focus,
+                input.settings.log_enabled,
+                state.journal.message(),
+                SETTINGS_SAVE.try_get().unwrap_or_default(),
+                input.reset_hold,
+            );
+            None
+        }
+        View::Settings(focus) => {
+            ui::draw_settings(
+                canvas,
+                header,
+                input.settings,
+                focus,
+                SETTINGS_SAVE.try_get().unwrap_or_default(),
+                input.reset_hold,
+            );
+            None
+        }
+        View::Detail {
+            page: detail,
+            top,
+            scrolling,
+        } => {
+            let observation = detail_observation(last_raw_v, input.settings.calibration);
+            let view = match detail {
+                Detail::Pd => ui::draw_detail(
+                    canvas,
+                    header,
+                    detail,
+                    &mut core::iter::once(pd::lines(&observation))
+                        .chain(pd::startup_lines(&observation))
+                        .chain(pd::caps_lines(&observation))
+                        .map(pd::widen)
+                        .chain(
+                            (0..pd::port_sections(&observation))
+                                .map(|section| pd::port_lines(&observation, section)),
+                        ),
+                    top,
+                    scrolling,
+                ),
+                Detail::Charger => {
+                    // The PD offer, Quick Charge, then the rest of
+                    // what the charger said.
+                    let partner = pd::partner_sections(&observation);
+                    let offer = partner.min(pd::CAPABILITY_SECTIONS);
+                    let mode = qc_mode(&observation);
+                    // A running scan shows only what it found so far.
+                    let scanning = input.wire_scanning();
+                    let (scp, scp_ratings) = if scanning || input.settings.scp_findings.is_some() {
+                        (input.settings.scp_findings, input.settings.scp_ratings)
+                    } else {
+                        (carried_scp.findings, carried_scp.ratings)
+                    };
+                    let fcp = if scanning {
+                        input.settings.fcp_findings
+                    } else {
+                        input.settings.fcp_findings.or(state.carried_fcp)
+                    };
+                    let afc = if scanning {
+                        input.settings.afc_findings
+                    } else {
+                        input.settings.afc_findings.or(state.carried_afc)
+                    };
+                    let qc = input.settings.qc_findings.or(qc_findings);
+                    let qc_sections = ui::qc_charger_sections(qc);
+                    let scp_section = offer + qc_sections;
+                    let fcp_section = scp_section + 1;
+                    let afc_section = fcp_section + 1;
+                    // Show a failed return to 5 V on the first screen,
+                    // without duplicating the section in the list or snapshot.
+                    let warning = afc.filter(|f| f.restore_failed()).map(|_| afc_section);
+                    let sections = warning
+                        .into_iter()
+                        .chain((0..partner + qc_sections + 3).filter(|&i| Some(i) != warning));
+                    ui::draw_detail(
+                        canvas,
+                        header,
+                        detail,
+                        &mut sections.map(|section| {
+                            if section < offer {
+                                pd::partner_lines(&observation, section)
+                            } else if section < scp_section {
+                                ui::qc_charger_lines(qc, mode, section - offer)
+                            } else if section == scp_section {
+                                ui::scp_charger_lines(
+                                    scp,
+                                    scp_ratings,
+                                    scp_status
+                                        .filter(|(attempt, _)| *attempt == input.scp_attempt)
+                                        .map(|(_, status)| status),
+                                )
+                            } else if section == fcp_section {
+                                ui::fcp_charger_lines(
+                                    fcp,
+                                    input.fcp_adapter,
+                                    fcp_status
+                                        .filter(|(attempt, _)| *attempt == input.fcp_attempt)
+                                        .map(|(_, status)| status),
+                                )
+                            } else if section == afc_section {
+                                ui::afc_charger_lines(
+                                    afc,
+                                    afc_status
+                                        .filter(|(attempt, _)| *attempt == input.afc_attempt)
+                                        .map(|(_, status)| status),
+                                )
+                            } else {
+                                pd::partner_lines(&observation, section - qc_sections - 3)
+                            }
+                        }),
+                        top,
+                        scrolling,
+                    )
+                }
+                Detail::Cable => ui::draw_detail(
+                    canvas,
+                    header,
+                    detail,
+                    &mut (0..pd::cable_sections(&observation)).map(|section| {
+                        let svid = pd::cable_svid_index(&observation, section).and_then(|index| {
+                            firmware_core::pd_svids::Store::at(&CABLE_SVID_STORE, index)
+                        });
+                        pd::cable_lines(
+                            &observation,
+                            section,
+                            svid,
+                            &CABLE_SVID_STORE,
+                            CABLE_ASKED.load(Ordering::Relaxed),
+                        )
+                    }),
+                    top,
+                    scrolling,
+                ),
+                Detail::System => {
+                    let (stack_peak, stack_size) = stack_use();
+                    let counters = Counters {
+                        step: I2C_FAULT_STEP.load(Ordering::Relaxed),
+                        sr: I2C_LAST_SR.load(Ordering::Relaxed),
+                        cr1: I2C_LAST_CR1.load(Ordering::Relaxed),
+                        cr4: I2C_LAST_CR4.load(Ordering::Relaxed),
+                        stack_peak,
+                        stack_size,
+                        reg_failures: IRQ_REG_FAILURES.load(Ordering::Relaxed),
+                        errors: I2C_ERRORS.load(Ordering::Relaxed),
+                        reads: ASYNC_READS.load(Ordering::Relaxed),
+                        reset_flags: reset_flags(),
+                        serial: flash::serial(),
+                        temperature: state.temperature,
+                    };
+                    let sections =
+                        render::system_lines(counters, bus_failed(), env!("CARGO_PKG_VERSION"))
+                            .into_iter()
+                            .chain([storage_diag::lines()]);
+                    let sections =
+                        sections.chain(core::iter::once_with(|| state.journal.system_lines()));
+                    #[cfg(feature = "flash-probe")]
+                    let sections = sections.chain([flash_probe::lines()]);
+                    let mut sections = sections;
+                    ui::draw_detail(canvas, header, detail, &mut sections, top, scrolling)
+                }
+            };
+            Some((detail, view))
+        }
+    }
+}
