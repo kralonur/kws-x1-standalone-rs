@@ -154,8 +154,8 @@ pub async fn button_task(
         log_enabled = input.settings.log_enabled;
         // Save once editing finishes, or before a restart. The recording
         // shortcut saves its own switch even while another value is being edited.
-        let save_settings =
-            !input.page.editing() || command == Some(firmware_core::buttons::PdCommand::Restart);
+        restart_pending |= command == Some(firmware_core::buttons::PdCommand::Restart);
+        let save_settings = !input.page.editing() || restart_pending;
         if save_settings || log_changed {
             if save_settings {
                 store.save(input.settings);
@@ -169,11 +169,13 @@ pub async fn button_task(
                 changed
             });
         }
-        if command == Some(firmware_core::buttons::PdCommand::Restart) {
-            restart_pending = true;
-        }
         let command = if restart_pending {
-            if matches!(
+            // Recheck even while waiting for line shutdown. A failed save
+            // cancels the restart rather than booting into stale settings.
+            if store.status() != settings_store::Status::Saved {
+                restart_pending = false;
+                None
+            } else if matches!(
                 qc_updates.try_get(),
                 Some(
                     qc_drive::Status::Scp(..)
