@@ -389,3 +389,102 @@ fn back_and_local_charger_scan_do_not_leak_persisted_qc_boots() {
     assert_eq!(afc.settings.next_boot, NextBoot::Normal);
     assert_eq!(afc.settings.resume, None);
 }
+
+// Regression: stale attempt IDs must never advance an active scan stage or
+// overwrite findings from the current stage.
+#[test]
+fn stale_stage_results_do_not_advance_charger_scan() {
+    let mut nav = local_scan();
+    nav.finish_scan(QcFindings::Detected(REPORT));
+    let scp = nav.update(0).0;
+    let stale_scp = scp.scp_attempt.wrapping_sub(1);
+    assert_eq!(nav.finish_scp(stale_scp, ScpFindings::Confirmed), None);
+    assert_eq!(nav.update(0).0.page, Page::Open(Open::Scp));
+
+    assert_eq!(nav.finish_scp(scp.scp_attempt, ScpFindings::Absent), None);
+    let fcp = nav.update(0).0;
+    assert_eq!(fcp.page, Page::Open(Open::Fcp));
+    let stale_fcp = fcp.fcp_attempt.wrapping_sub(1);
+    assert_eq!(nav.finish_fcp(stale_fcp, FcpFindings::Absent, None), None);
+    assert_eq!(nav.update(0).0.page, Page::Open(Open::Fcp));
+
+    assert_eq!(
+        nav.finish_fcp(fcp.fcp_attempt, FcpFindings::Absent, None),
+        None
+    );
+    let afc = nav.update(0).0;
+    assert_eq!(afc.page, Page::Open(Open::Afc));
+    let stale_afc = afc.afc_attempt.wrapping_sub(1);
+    assert_eq!(nav.finish_afc(stale_afc, AfcFindings::Detected), None);
+    assert_eq!(nav.update(0).0.page, Page::Open(Open::Afc));
+    assert_eq!(nav.update(0).0.afc_adapter, None);
+}
+
+// Regression: cancelling a local (non-PD) scan during AFC must still wait for
+// safe 5 V confirmation without ever restarting into PD, and must surface
+// restore_failed if VBUS did not return to 5 V.
+#[test]
+fn cancelling_local_afc_waits_for_safe_vbus_without_restarting_pd() {
+    let mut nav = local_scan();
+    nav.finish_scan(QcFindings::Detected(REPORT));
+    let scp = nav.update(0).0;
+    nav.finish_scp(scp.scp_attempt, ScpFindings::Absent);
+    let fcp = nav.update(0).0;
+    nav.finish_fcp(fcp.fcp_attempt, FcpFindings::Absent, None);
+    let afc = nav.update(0).0;
+    assert_eq!(afc.page, Page::Open(Open::Afc));
+
+    for _ in 0..DEFAULT_THRESHOLD {
+        assert_eq!(nav.update(BACK).1, None);
+    }
+    let cancelling = nav.update(0).0;
+    assert_eq!(
+        cancelling.qc_request(),
+        Some(QcTarget::AfcCancel(afc.afc_attempt))
+    );
+    // Pre-Back detection failure cannot end cancellation early.
+    assert_eq!(nav.finish_afc(afc.afc_attempt, AfcFindings::Absent), None);
+    assert_eq!(
+        nav.update(0).0.qc_request(),
+        Some(QcTarget::AfcCancel(afc.afc_attempt))
+    );
+
+    for restore_failed in [false, true] {
+        let mut nav = nav;
+        let findings = AfcFindings::Scanned(ScanReport {
+            restore_failed,
+            ..ScanReport::default()
+        });
+        assert_eq!(nav.finish_afc(afc.afc_attempt, findings), None);
+        let done = nav.update(0).0;
+        assert_eq!(done.page, CHARGER);
+        assert_eq!(done.qc_request(), None);
+        assert_eq!(done.afc_adapter, None);
+        assert_eq!(
+            done.settings.afc_findings,
+            restore_failed.then_some(findings)
+        );
+        assert_eq!(done.settings.next_boot, NextBoot::Normal);
+    }
+}
+
+// Regression: a live PD session taking ownership aborts an in-RAM local scan
+// so its probe does not stay locked on screen or resume later.
+#[test]
+fn pd_becoming_active_aborts_local_scan() {
+    let mut nav = local_scan();
+    nav.set_selectable(true);
+    assert_eq!(nav.update(0).0.page, CHARGER);
+    nav.set_selectable(false);
+    assert_eq!(nav.update(0).0.qc_request(), None);
+
+    let mut nav = local_scan();
+    nav.finish_scan(QcFindings::Detected(REPORT));
+    assert_eq!(nav.update(0).0.page, Page::Open(Open::Scp));
+
+    nav.set_selectable(true);
+    let after = nav.update(0).0;
+    assert!(!after.wire_scanning());
+    assert_eq!(after.qc_request(), None);
+    assert_eq!(after.page, Page::Tabs(Tab::Scp));
+}

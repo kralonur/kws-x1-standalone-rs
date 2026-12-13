@@ -6,6 +6,7 @@
 //! the device.
 
 use crate::calibration::{Calibration, Mean, Wizard};
+use crate::charger_scan::{AfcOutcome, CancelOutcome, ChargerScan};
 use crate::power_history::{GraphTrace, GraphWindow};
 use crate::ripple::{Scale as RippleScale, Timebase as RippleTimebase};
 use crate::settings::{
@@ -984,60 +985,33 @@ pub struct Input {
     /// Ripple time per division and vertical scale; this boot only.
     pub ripple_timebase: RippleTimebase,
     pub ripple_scale: RippleScale,
-    /// True while a non-PD Charger scan runs its single-wire stages in RAM.
-    pub local_wire_scan: bool,
-}
-
-/// Single-wire stages of a Charger-page scan that stays in the current boot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LocalScan {
-    Scp,
-    Fcp,
-    Afc,
+    /// Explicit state of a Charger-page multi-protocol scan.
+    pub scan: ChargerScan,
 }
 
 impl Input {
-    /// What the Quick Charge trigger asks of the charger now: the probe
-    /// while it is shown, else the request in force.
+    /// What the Quick Charge trigger asks of the charger now: the active scan
+    /// stage, the standalone probe while shown, else the request in force.
     pub fn qc_request(self) -> Option<QcTarget> {
         if self.passthrough || self.pd_active {
             return None;
         }
-        if matches!(self.trigger, Some(QcTarget::AfcCancel(_))) {
-            return self.trigger;
+        if let Some(target) = self.scan.qc_request() {
+            return Some(target);
         }
         match self.page {
             Page::Open(Open::Probe(_)) => Some(QcTarget::Detect),
             Page::Open(Open::Scp) => Some(QcTarget::Scp(self.scp_attempt)),
             Page::Open(Open::Fcp) => Some(QcTarget::Fcp(self.fcp_attempt)),
-            Page::Open(Open::Afc) if self.local_wire_scan || self.afc_scanning() => {
-                Some(QcTarget::AfcScan(self.afc_attempt))
-            }
             Page::Open(Open::Afc) => Some(QcTarget::Afc(self.afc_attempt)),
             _ => self.trigger,
         }
     }
 
-    pub fn scp_scanning(self) -> bool {
-        matches!(self.settings.next_boot, NextBoot::ScanQuickCharge { .. })
-            && self.settings.resume == Some(Screen::Scp)
-    }
-
-    /// The scan's FCP stage, after SCP.
-    pub fn fcp_scanning(self) -> bool {
-        matches!(self.settings.next_boot, NextBoot::ScanQuickCharge { .. })
-            && self.settings.resume == Some(Screen::Fcp)
-    }
-
-    /// The scan's last no-PD stage, after FCP.
-    pub fn afc_scanning(self) -> bool {
-        matches!(self.settings.next_boot, NextBoot::ScanQuickCharge { .. })
-            && self.settings.resume == Some(Screen::Afc)
-    }
-
-    /// One of the single-wire stages (SCP, FCP, AFC) of the scan runs.
+    /// One of the single-wire stages (SCP, FCP, AFC, or AFC cancellation) of
+    /// the scan runs.
     pub fn wire_scanning(self) -> bool {
-        self.local_wire_scan || self.scp_scanning() || self.fcp_scanning() || self.afc_scanning()
+        self.scan.is_wire_stage()
     }
 
     /// The reset request counter a completed OK hold on the shown tab
@@ -1088,33 +1062,15 @@ pub struct Navigation {
     last: [Tab; Group::ALL.len()],
     /// The meter's averaged raw reading, for the calibration steps.
     mean: Option<Mean>,
-    /// In-memory stage of a non-PD Charger scan; never persisted to flash.
-    local_scan: Option<LocalScan>,
 }
 
 impl Navigation {
-    fn set_local_scan(&mut self, stage: Option<LocalScan>) {
-        self.local_scan = stage;
-        self.input.local_wire_scan = stage.is_some();
-    }
-
-    fn scp_scanning(&self) -> bool {
-        self.local_scan == Some(LocalScan::Scp) || self.input.scp_scanning()
-    }
-
-    fn fcp_scanning(&self) -> bool {
-        self.local_scan == Some(LocalScan::Fcp) || self.input.fcp_scanning()
-    }
-
-    fn afc_scanning(&self) -> bool {
-        self.local_scan == Some(LocalScan::Afc) || self.input.afc_scanning()
-    }
-
     /// Start on `page` (e.g. a diagnostic boot page) with saved `settings`.
     pub fn new(page: Page, settings: Settings) -> Self {
         let mut navigation = Self::default();
         navigation.input.page = page;
         navigation.input.settings = settings;
+        navigation.input.scan = ChargerScan::from_boot(page, settings);
         navigation
     }
 
@@ -1125,7 +1081,8 @@ impl Navigation {
         self.input.pd_active = selectable;
         if selectable
             && let Page::Open(
-                open @ (Open::Scp
+                open @ (Open::Probe(QcPage::Charger)
+                | Open::Scp
                 | Open::ScpSet(_)
                 | Open::Fcp
                 | Open::FcpSet(_)
@@ -1137,7 +1094,7 @@ impl Navigation {
         }
         if selectable {
             self.input.trigger = None;
-            self.set_local_scan(None);
+            self.input.scan.abort_local();
         }
         if let Page::Open(open @ (Open::Fixed | Open::Pps(_) | Open::Avs)) = self.input.page
             && !selectable
@@ -1153,17 +1110,9 @@ impl Navigation {
         self.input.passthrough = passthrough;
         if passthrough {
             self.input.trigger = None;
-            self.set_local_scan(None);
-            if matches!(
-                self.input.settings.next_boot,
-                NextBoot::ScanQuickCharge { .. }
-            ) {
-                self.input.settings.qc_findings = None;
-                self.input.settings.scp_findings = None;
-                self.input.settings.scp_ratings = None;
-                self.input.settings.fcp_findings = None;
-                self.input.settings.afc_findings = None;
-            }
+            self.input
+                .scan
+                .abort_for_passthrough(&mut self.input.settings);
             if self.input.settings.next_boot != NextBoot::Normal
                 || self.input.settings.resume.is_some()
             {
@@ -1217,7 +1166,7 @@ impl Navigation {
     pub fn finish_probe(&mut self, report: Report) {
         self.input.qc = QcOffer(Some(report));
         if let Page::Open(Open::Probe(page)) = self.input.page
-            && !self.scanning()
+            && !self.input.scan.is_running()
             && page != QcPage::Charger
         {
             self.input.page = page.open(&mut self.input);
@@ -1236,37 +1185,23 @@ impl Navigation {
         }
     }
 
-    /// This boot runs the full scan's Quick Charge part, which keeps the
-    /// probe on screen until it ends; Back abandons the scan.
-    fn scanning(&self) -> bool {
-        matches!(
-            self.input.settings.next_boot,
-            NextBoot::ScanQuickCharge { .. }
-        )
-    }
-
-    /// Finish a Charger-page test: return directly without PD, or keep the
-    /// full scan's findings and restart into its PD part.
+    /// Finish a Charger-page test's QC stage and advance to SCP.
     pub fn finish_scan(&mut self, findings: QcFindings) -> Option<PdCommand> {
-        let local = self.input.page == Page::Open(Open::Probe(QcPage::Charger));
-        if self.input.wire_scanning() || (!local && !self.scanning()) {
+        let next_scp = self.input.scp_attempt.wrapping_add(1);
+        if !self
+            .input
+            .scan
+            .finish_qc(&mut self.input.settings, findings, next_scp)
+        {
             return None;
         }
-        self.input.settings.qc_findings = Some(findings);
-        self.input.settings.scp_findings = None;
-        self.input.settings.scp_ratings = None;
-        self.input.settings.fcp_findings = None;
-        self.input.settings.afc_findings = None;
+        if !self.input.scan.is_persisted() {
+            self.clear_quick_charge_boot();
+        }
         self.input.scp_selection = None;
         self.input.fcp_adapter = None;
         self.input.afc_adapter = None;
-        if local {
-            self.clear_quick_charge_boot();
-            self.set_local_scan(Some(LocalScan::Scp));
-        } else {
-            self.input.settings.resume = Some(Screen::Scp);
-        }
-        self.input.scp_attempt = self.input.scp_attempt.wrapping_add(1);
+        self.input.scp_attempt = next_scp;
         self.input.trigger = None;
         self.input.page = Page::Open(Open::Scp);
         None
@@ -1275,7 +1210,7 @@ impl Navigation {
     /// Accept ratings only from the current explicit detection attempt.
     pub fn set_scp_adapter(&mut self, attempt: u8, adapter: single_wire_protocols::scp::Adapter) {
         if attempt == self.input.scp_attempt && self.input.page == Page::Open(Open::Scp) {
-            if self.scanning() {
+            if self.input.scan.is_persisted() {
                 self.input.settings.scp_ratings = adapter.capabilities;
             }
             self.input.scp_selection = crate::scp::Selection::new(adapter);
@@ -1302,23 +1237,22 @@ impl Navigation {
         if attempt != self.input.fcp_attempt || self.input.page != Page::Open(Open::Fcp) {
             return None;
         }
-        self.input.settings.fcp_findings = Some(findings);
         self.input.fcp_adapter = adapter;
         self.input.trigger = None;
-        if !self.fcp_scanning() {
-            self.clear_quick_charge_boot();
-            self.input.page = Page::Tabs(Tab::Fcp);
+        let next_afc = self.input.afc_attempt.wrapping_add(1);
+        if self
+            .input
+            .scan
+            .finish_fcp(&mut self.input.settings, attempt, findings, next_afc)
+        {
+            self.input.afc_adapter = None;
+            self.input.afc_attempt = next_afc;
+            self.input.page = Page::Open(Open::Afc);
             return None;
         }
-        self.input.settings.afc_findings = None;
-        self.input.afc_adapter = None;
-        if self.local_scan.is_some() {
-            self.set_local_scan(Some(LocalScan::Afc));
-        } else {
-            self.input.settings.resume = Some(Screen::Afc);
-        }
-        self.input.afc_attempt = self.input.afc_attempt.wrapping_add(1);
-        self.input.page = Page::Open(Open::Afc);
+        self.input.settings.fcp_findings = Some(findings);
+        self.clear_quick_charge_boot();
+        self.input.page = Page::Tabs(Tab::Fcp);
         None
     }
 
@@ -1328,32 +1262,32 @@ impl Navigation {
         if attempt != self.input.afc_attempt || self.input.page != Page::Open(Open::Afc) {
             return None;
         }
-        if self.input.trigger == Some(QcTarget::AfcCancel(attempt)) || findings.restore_failed() {
-            // A detection failure may have been published just before Back.
-            // Only the scan's completed shutdown can authorize a restart.
-            let AfcFindings::Scanned(report) = findings else {
-                return None;
-            };
-            let restart = self.local_scan.is_none() && self.silent && !report.restore_failed;
-            self.input.settings.set_next_boot(NextBoot::Normal, None);
-            self.input.afc_adapter = None;
-            self.set_local_scan(None);
-            self.input.trigger = None;
-            self.input.settings.afc_findings = (report != Default::default()).then_some(findings);
-            self.input.page = Page::Tabs(Tab::detail(Detail::Charger));
-            return restart.then_some(PdCommand::Restart);
+        match self
+            .input
+            .scan
+            .finish_afc(&mut self.input.settings, attempt, findings, self.silent)
+        {
+            AfcOutcome::Finished {
+                keep_adapter,
+                restart,
+            } => {
+                self.input.afc_adapter =
+                    keep_adapter.then_some(single_wire_protocols::afc::Adapter);
+                self.input.trigger = None;
+                self.input.page = Page::Tabs(Tab::detail(Detail::Charger));
+                return restart.then_some(PdCommand::Restart);
+            }
+            AfcOutcome::Ignored if self.input.scan.is_running() => return None,
+            AfcOutcome::Ignored => {}
         }
         self.input.settings.afc_findings = Some(findings);
-        self.input.afc_adapter =
-            matches!(findings, AfcFindings::Detected | AfcFindings::Scanned(_))
-                .then_some(single_wire_protocols::afc::Adapter);
+        self.input.afc_adapter = (!findings.restore_failed()
+            && matches!(findings, AfcFindings::Detected | AfcFindings::Scanned(_)))
+        .then_some(single_wire_protocols::afc::Adapter);
         self.input.trigger = None;
-        if !self.afc_scanning() {
-            self.clear_quick_charge_boot();
-            self.input.page = Page::Tabs(Tab::Afc);
-            return None;
-        }
-        self.end_scan_without_pd()
+        self.clear_quick_charge_boot();
+        self.input.page = Page::Tabs(Tab::Afc);
+        None
     }
 
     /// A failed AFC output ends its request, as for SCP.
@@ -1378,57 +1312,25 @@ impl Navigation {
         if self.input.scp_attempt != attempt || self.input.page != Page::Open(Open::Scp) {
             return None;
         }
+        self.input.trigger = None;
+        let next_fcp = self.input.fcp_attempt.wrapping_add(1);
+        if self
+            .input
+            .scan
+            .finish_scp(&mut self.input.settings, attempt, findings, next_fcp)
+        {
+            self.input.fcp_adapter = None;
+            self.input.fcp_attempt = next_fcp;
+            self.input.page = Page::Open(Open::Fcp);
+            return None;
+        }
         self.input.settings.scp_findings = Some(findings);
         if findings != ScpFindings::Confirmed {
             self.input.settings.scp_ratings = None;
         }
-        self.input.trigger = None;
-        if !self.scp_scanning() {
-            self.clear_quick_charge_boot();
-            self.input.page = Page::Tabs(Tab::Scp);
-            return None;
-        }
-        // The scan goes on to FCP in this boot.
-        self.input.settings.fcp_findings = None;
-        self.input.fcp_adapter = None;
-        if self.local_scan.is_some() {
-            self.set_local_scan(Some(LocalScan::Fcp));
-        } else {
-            self.input.settings.resume = Some(Screen::Fcp);
-        }
-        self.input.fcp_attempt = self.input.fcp_attempt.wrapping_add(1);
-        self.input.page = Page::Open(Open::Fcp);
+        self.clear_quick_charge_boot();
+        self.input.page = Page::Tabs(Tab::Scp);
         None
-    }
-
-    /// The scan's no-PD stages are done: show the charger page, restarting
-    /// into the PD part when this boot kept PD silent.
-    fn end_scan_without_pd(&mut self) -> Option<PdCommand> {
-        let then_cable_test = if self.local_scan.is_some() {
-            self.set_local_scan(None);
-            false
-        } else if let NextBoot::ScanQuickCharge { then_cable_test } = self.input.settings.next_boot
-        {
-            then_cable_test
-        } else {
-            return None;
-        };
-        self.input.page = Page::Tabs(Tab::detail(Detail::Charger));
-        // Without PD the scan ends in this boot, already on the charger
-        // page: a saved resume screen would open the next plug-in there.
-        if !self.silent {
-            self.input.settings.set_next_boot(NextBoot::Normal, None);
-            return None;
-        }
-        let boot = if then_cable_test {
-            NextBoot::CableTest
-        } else {
-            NextBoot::ScanPd
-        };
-        self.input
-            .settings
-            .set_next_boot(boot, Some(Screen::Charger));
-        Some(PdCommand::Restart)
     }
 
     /// The last row the shown detail list can start at; a list that got
@@ -1497,7 +1399,7 @@ impl Navigation {
 
     /// Feed one sample; returns the input state and any PD session request.
     pub fn update(&mut self, raw_pressed: u8) -> (Input, Option<PdCommand>) {
-        if matches!(self.input.trigger, Some(QcTarget::AfcCancel(_))) {
+        if self.input.scan.is_cancelling_afc() {
             return (self.input, None);
         }
         let page_before = self.input.page;
@@ -1566,23 +1468,24 @@ impl Navigation {
         if rising & BACK != 0 {
             if self.cable_test && self.input.page.is_charger() {
                 command = Some(PdCommand::Restart);
-            } else if self.afc_scanning() {
-                // A power loss during shutdown must not resume the cancelled scan.
-                self.input.settings.set_next_boot(NextBoot::Normal, None);
-                self.input.trigger = Some(QcTarget::AfcCancel(self.input.afc_attempt));
-                self.input.page = Page::Open(Open::Afc);
-                command = None;
-            } else if self.scanning() || self.local_scan.is_some() {
-                let persisted = self.scanning();
-                self.set_local_scan(None);
-                if persisted {
-                    self.input.settings.set_next_boot(NextBoot::Normal, None);
-                }
-                self.input.trigger = None;
-                self.input.page = Page::Tabs(Tab::detail(Detail::Charger));
-                command = (persisted && self.silent).then_some(PdCommand::Restart);
             } else {
-                self.back();
+                match self
+                    .input
+                    .scan
+                    .cancel(&mut self.input.settings, self.silent)
+                {
+                    CancelOutcome::NotScanning => self.back(),
+                    CancelOutcome::WaitingForAfcShutdown => {
+                        self.input.trigger = None;
+                        self.input.page = Page::Open(Open::Afc);
+                        command = None;
+                    }
+                    CancelOutcome::Cancelled { restart } => {
+                        self.input.trigger = None;
+                        self.input.page = Page::Tabs(Tab::detail(Detail::Charger));
+                        command = restart.then_some(PdCommand::Restart);
+                    }
+                }
             }
         }
         // The 5 A cable test tells the charger the path carries 5 A, so the
@@ -1594,15 +1497,9 @@ impl Navigation {
             }
             command = command.filter(|c| matches!(c, PdCommand::QueryEpr | PdCommand::Restart));
         }
-        // The scan's Quick Charge part keeps its probe on screen.
-        if self.scp_scanning() {
-            self.input.page = Page::Open(Open::Scp);
-        } else if self.fcp_scanning() {
-            self.input.page = Page::Open(Open::Fcp);
-        } else if self.afc_scanning() {
-            self.input.page = Page::Open(Open::Afc);
-        } else if self.scanning() {
-            self.input.page = Page::Open(Open::Probe(QcPage::Qc2));
+        // An active Charger scan locks its stage's probe on screen.
+        if let Some(scan_page) = self.input.scan.page() {
+            self.input.page = scan_page;
         }
         if let Some(tab) = self.input.page.tab() {
             self.last[tab.group() as usize] = tab;
@@ -1736,17 +1633,12 @@ impl Navigation {
             // ignores it under a PD contract), then PD again with its EPR
             // offer, ending here.
             Detail::Charger if self.selectable => {
-                self.input.settings.scp_ratings = None;
-                self.input.settings.set_next_boot(
-                    NextBoot::ScanQuickCharge {
-                        then_cable_test: self.plug_in_charger,
-                    },
-                    Some(Screen::Qc2),
-                );
+                ChargerScan::schedule_persisted(&mut self.input.settings, self.plug_in_charger);
                 Some(Some(PdCommand::Restart))
             }
             // Without PD, test directly and return to Charger info.
             Detail::Charger => {
+                self.input.scan.start_local();
                 self.input.page = Page::Open(Open::Probe(QcPage::Charger));
                 Some(None)
             }
