@@ -647,7 +647,13 @@ pub fn draw_qc3<D: Target>(target: &mut D, header: &Header<'_>, page: &Qc3) {
         Status::Entering => ("WAIT", ORANGE),
         Status::Failed(Failure::NotDcp) => ("NO DCP", MAGENTA),
         Status::Failed(Failure::NoEntry) => ("NO QC", MAGENTA),
-        Status::Stepping(mv) if Some(mv) == target_mv => ("ACTIVE", GREEN),
+        // Sent pulses are not acknowledgments. Only report the target as
+        // active when it is the nearest 200 mV step to measured VBUS.
+        Status::Stepping(mv) if Some(mv) == target_mv => match reading {
+            None => ("SENT", ORANGE),
+            Some(r) if r.mv.abs_diff(u32::from(mv)) < u32::from(STEP_MV) / 2 => ("ACTIVE", GREEN),
+            Some(_) => ("CHECK VBUS", MAGENTA),
+        },
         Status::Stepping(_) => ("STEPPING", ORANGE),
         _ => ("", MUTED),
     };
