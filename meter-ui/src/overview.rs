@@ -1,6 +1,6 @@
 use super::*;
-use crate::line_adc::LineVoltages;
 use firmware_core::energy::Totals;
+use firmware_core::lines::LineVoltages;
 use firmware_core::settings::EnergyMemory;
 
 /// Everything the overview page shows. `reading` is `None` before the first
@@ -189,7 +189,7 @@ pub fn draw_energy<D: Target>(
     header: &Header<'_>,
     totals: Totals,
     memory: EnergyMemory,
-    save_status: crate::energy_store::Status,
+    save_status: firmware_core::energy_store::Status,
     reset_hold: u8,
 ) {
     if let Some(snapshot) = target.snapshot() {
@@ -227,12 +227,12 @@ pub fn draw_energy<D: Target>(
     // How the totals are kept, as the hint's note: the cards fill the page.
     let note: &[u8] = match (memory, save_status) {
         (EnergyMemory::Off, _) => b"RAM only",
-        (_, crate::energy_store::Status::Occupied) => b"flash taken",
-        (_, crate::energy_store::Status::SaveFailed) => b"save failed",
-        (_, crate::energy_store::Status::Ready) => b"save ",
+        (_, firmware_core::energy_store::Status::Occupied) => b"flash taken",
+        (_, firmware_core::energy_store::Status::SaveFailed) => b"save failed",
+        (_, firmware_core::energy_store::Status::Ready) => b"save ",
     };
     let mut hint_text = Label::new().push(b"< > tabs  hold OK reset  ").push(note);
-    if memory != EnergyMemory::Off && save_status == crate::energy_store::Status::Ready {
+    if memory != EnergyMemory::Off && save_status == firmware_core::energy_store::Status::Ready {
         hint_text = hint_text.push(memory.label().as_bytes());
     }
     hint(target, header, hint_text.as_str());

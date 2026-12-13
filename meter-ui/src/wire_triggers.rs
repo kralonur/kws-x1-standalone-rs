@@ -2,9 +2,9 @@ use super::charger::{scp_range, single_wire_error, step_range, step_size};
 use super::overview::{line_volts, volts_or_blank};
 use super::pd_triggers::{output_card, range_card, selector_row, value_box};
 use super::*;
-use crate::line_adc::LineVoltages;
-use crate::qc_drive::Status;
 use firmware_core::buttons::{PpsFocus, Qc2Choice, QcOffer};
+use firmware_core::lines::LineVoltages;
+use firmware_core::qc::Status;
 use firmware_core::settings::ScpFindings;
 use qc_protocol::detect::{Outcome, Stage};
 use qc_protocol::qc2::{Failure, Voltage};
@@ -58,7 +58,7 @@ pub struct Scp {
     pub probing: bool,
     pub mode: QcMode,
     pub findings: Option<ScpFindings>,
-    pub status: Option<crate::single_wire_drive::Status>,
+    pub status: Option<firmware_core::single_wire::Status>,
     pub selection: Option<firmware_core::scp::Selection>,
     pub focus: Option<PpsFocus>,
     pub active: bool,
@@ -117,19 +117,21 @@ pub fn draw_scp<D: Target>(target: &mut D, header: &Header<'_>, scp: &Scp) {
                 .push(b"A")
         });
         let (caption, color) = match status {
-            Some(crate::single_wire_drive::Status::Output { applied: true, .. }) => {
+            Some(firmware_core::single_wire::Status::Output { applied: true, .. }) => {
                 ("ACTIVE", GREEN)
             }
-            Some(crate::single_wire_drive::Status::Output { applied: false, .. }) => {
+            Some(firmware_core::single_wire::Status::Output { applied: false, .. }) => {
                 ("SETTING", ORANGE)
             }
-            Some(crate::single_wire_drive::Status::Stopping) => ("STOPPING", ORANGE),
-            Some(crate::single_wire_drive::Status::Failed(_)) => ("FAILED", MAGENTA),
+            Some(firmware_core::single_wire::Status::Stopping) => ("STOPPING", ORANGE),
+            Some(firmware_core::single_wire::Status::Failed(_)) => ("FAILED", MAGENTA),
             _ if scp.active => ("ENTERING", ORANGE),
             _ => ("", MUTED),
         };
         let failure = match status {
-            Some(crate::single_wire_drive::Status::Failed(error)) => Some(single_wire_error(error)),
+            Some(firmware_core::single_wire::Status::Failed(error)) => {
+                Some(single_wire_error(error))
+            }
             _ => None,
         };
         output_card(
@@ -152,8 +154,8 @@ pub fn draw_scp<D: Target>(target: &mut D, header: &Header<'_>, scp: &Scp) {
     }
     if !probing
         && findings == Some(ScpFindings::Confirmed)
-        && let Some(crate::single_wire_drive::Status::Detected(
-            crate::single_wire_drive::Adapter::Scp(adapter),
+        && let Some(firmware_core::single_wire::Status::Detected(
+            firmware_core::single_wire::Adapter::Scp(adapter),
         )) = status
     {
         let lines = match adapter.capabilities {
@@ -190,7 +192,7 @@ pub fn draw_scp<D: Target>(target: &mut D, header: &Header<'_>, scp: &Scp) {
                 Some(ScpFindings::Absent) => "NO SCP",
                 None => "SCP NOT TESTED",
             },
-            if let Some(crate::single_wire_drive::Status::Failed(error)) = status {
+            if let Some(firmware_core::single_wire::Status::Failed(error)) = status {
                 single_wire_error(error)
             } else {
                 "no output requested"
@@ -219,7 +221,7 @@ pub struct Fcp {
     /// The voltage asked of the adapter in mV, kept while other tabs show.
     pub request: Option<u16>,
     /// The current attempt's latest status.
-    pub status: Option<crate::single_wire_drive::Status>,
+    pub status: Option<firmware_core::single_wire::Status>,
 }
 
 /// The FCP tab: the probe's result until it finds an adapter, then one row
@@ -267,7 +269,7 @@ pub struct Afc {
     pub preview: Option<usize>,
     pub levels: Option<&'static [u16]>,
     pub request: Option<u16>,
-    pub status: Option<crate::single_wire_drive::Status>,
+    pub status: Option<firmware_core::single_wire::Status>,
 }
 
 /// AFC's request choices in mV, in the same order as the voltage selector.
@@ -295,7 +297,7 @@ pub fn draw_afc<D: Target>(target: &mut D, header: &Header<'_>, page: &Afc) {
                 page.request
                     .and_then(single_wire_protocols::afc::Voltage::from_millivolts),
             ) {
-                (Some(crate::single_wire_drive::Status::Stopping), _) => "returning to 5V",
+                (Some(firmware_core::single_wire::Status::Stopping), _) => "returning to 5V",
                 (_, Some(single_wire_protocols::afc::Voltage::V9)) => "checking 9V on VBUS",
                 (_, Some(single_wire_protocols::afc::Voltage::V12)) => "checking 12V on VBUS",
                 _ => "adapter identification",
@@ -360,18 +362,18 @@ struct Levels<'a> {
     request: Option<u16>,
     /// The requested row's pill, and the current attempt's failure.
     pill: (&'static str, Rgb565),
-    failure: Option<crate::single_wire_drive::Failure>,
+    failure: Option<firmware_core::single_wire::Failure>,
 }
 
 /// The requested row's pill and the failure, from a single-wire trigger's
 /// latest status.
 fn wire_progress(
-    status: Option<crate::single_wire_drive::Status>,
+    status: Option<firmware_core::single_wire::Status>,
 ) -> (
     (&'static str, Rgb565),
-    Option<crate::single_wire_drive::Failure>,
+    Option<firmware_core::single_wire::Failure>,
 ) {
-    use crate::single_wire_drive::Status;
+    use firmware_core::single_wire::Status;
     match status {
         Some(Status::Output { applied: true, .. }) => (("ACTIVE", GREEN), None),
         Some(Status::Output { applied: false, .. }) => (("SETTING", ORANGE), None),

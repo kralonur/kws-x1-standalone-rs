@@ -3,78 +3,28 @@
 
 use std::sync::atomic::AtomicU32;
 
-/// The firmware's page code, compiled on host/WASM with non-hardware stand-ins.
+/// The firmware's page code, compiled on host/WASM with shared `firmware_core`
+/// domain types and the shared `meter_ui` renderer crate.
 #[path = "../../firmware/src"]
 #[allow(dead_code, unused_imports, clippy::new_without_default)]
 pub mod firmware {
+    pub use meter_ui as ui;
     pub mod pd;
     pub mod protocol;
     pub mod render;
-    pub mod ui;
 }
 
 #[allow(unused_imports)]
 use firmware::{pd, render, ui};
 
-/// Stand-ins for firmware modules named by `firmware/src/ui.rs` and
-/// `firmware/src/render.rs`, without hardware peripherals.
-pub mod line_adc {
-    /// Internal reference in mV, as `firmware/src/line_adc.rs` sets it.
-    pub const REFERENCE_MV: u16 = 1083;
-
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    pub struct LineVoltages {
-        pub dp_mv: u16,
-        pub dm_mv: u16,
-        pub cc1_mv: u16,
-        pub cc2_mv: u16,
-    }
-}
-
-#[path = "../../firmware/src/single_wire_drive/status.rs"]
-#[allow(dead_code)]
-pub mod single_wire_drive;
-
-pub mod qc_drive {
-    use qc_protocol::detect::{Outcome, Report, Stage};
-    use qc_protocol::qc2::{Failure, Voltage};
-
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    #[allow(dead_code)]
-    pub enum Status {
-        #[default]
-        Off,
-        Entering,
-        Failed(Failure),
-        Active(Voltage, Option<Outcome>),
-        Stepping(u16),
-        Detecting(Stage),
-        Detected(Report),
-        Scp(u8, crate::single_wire_drive::Status),
-        Fcp(u8, crate::single_wire_drive::Status),
-        Afc(u8, crate::single_wire_drive::Status),
-    }
-}
-
-pub mod energy_store {
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    #[allow(dead_code)]
-    pub enum Status {
-        Ready,
-        Occupied,
-        SaveFailed,
-    }
-}
+// Shared domain modules expected at the crate root by `firmware/src/{pd,protocol,render}.rs`.
+pub use firmware_core::energy_store;
+pub use firmware_core::lines as line_adc;
+pub use firmware_core::qc as qc_drive;
+pub use firmware_core::single_wire as single_wire_drive;
 
 pub mod settings_store {
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    #[allow(dead_code)]
-    pub enum Status {
-        #[default]
-        Saved,
-        NoSpace,
-        WriteFailed,
-    }
+    pub use firmware_core::settings::SaveStatus as Status;
 }
 
 /// Timing peak globals read by `firmware/src/render.rs`.

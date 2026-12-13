@@ -17,8 +17,7 @@ use crate::{
     qc_drive::{DataDrive, WireDp},
 };
 mod afc_scan;
-mod status;
-pub use status::{Adapter, DEFAULT_VBUS_MV, Failure, Output, Protocol, Status};
+pub use firmware_core::single_wire::{Adapter, DEFAULT_VBUS_MV, Failure, Output, Protocol, Status};
 
 /// Time in ms both lines stay released before entry. Application choice,
 /// well past the charger's 20 ms minimum glitch filter (CHY100

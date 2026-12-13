@@ -8,6 +8,7 @@ members = [
     "flasher",
     "fusb302-pd",
     "log-viewer",
+    "meter-ui",
     "web-wasm",
 ]
 default-members = ["firmware-core", "fusb302-pd"]
@@ -34,6 +35,7 @@ image-webp = "0.2.5"
 libm = "0.2.16"
 log-viewer = { path = "log-viewer" }
 lzma-rust2 = "0.26.0"
+meter-ui = { path = "meter-ui" }
 # Only the 1024-point FFT tables: members enable `size-1024`.
 microfft = { version = "0.6.0", default-features = false }
 object = "0.41.1"

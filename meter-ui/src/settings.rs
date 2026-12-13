@@ -26,7 +26,7 @@ pub fn draw_settings<D: Target>(
     header: &Header<'_>,
     settings: Settings,
     focus: SettingsFocus,
-    save_status: crate::settings_store::Status,
+    save_status: firmware_core::settings::SaveStatus,
     // The reset hold's progress over the calibration row, out of
     // [`RESET_STEPS`].
     reset_hold: u8,
@@ -160,9 +160,9 @@ pub fn draw_settings<D: Target>(
     }
     // A failed save stays visible instead of silently promising persistence.
     let warning = match save_status {
-        crate::settings_store::Status::Saved => None,
-        crate::settings_store::Status::NoSpace => Some("SETTINGS AREA FULL"),
-        crate::settings_store::Status::WriteFailed => Some("SETTINGS WRITE FAILED"),
+        firmware_core::settings::SaveStatus::Saved => None,
+        firmware_core::settings::SaveStatus::NoSpace => Some("SETTINGS AREA FULL"),
+        firmware_core::settings::SaveStatus::WriteFailed => Some("SETTINGS WRITE FAILED"),
     };
     if let Some(warning) = warning {
         text(

@@ -14,9 +14,11 @@ pub mod energy_store;
 /// Application base address in flash (`0x10000`), where the bootloader enters it.
 pub const APP_BASE: u32 = 0x10000;
 pub mod latch;
+pub mod lines;
 pub mod panel;
 pub mod pd_commands;
 pub mod power_history;
+pub mod qc;
 pub mod ripple;
 pub mod scp;
 pub mod selective_log;

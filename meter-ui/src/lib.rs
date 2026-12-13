@@ -3,6 +3,8 @@
 //! `embedded-graphics` primitives and `u8g2-fonts` text on any RGB565 target.
 //! The renderer gathers the values; nothing here touches hardware.
 
+#![no_std]
+
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, Rectangle};
@@ -123,7 +125,7 @@ const GROUP_DOT_PITCH: i32 = 10;
 /// The group dots' centre line, level with the tab labels' capitals.
 const GROUP_DOT_Y: i32 = TITLE_BASELINE - 5;
 /// Button hint baseline, along the bottom edge.
-pub(crate) const HINT_BASELINE: i32 = 131;
+pub const HINT_BASELINE: i32 = 131;
 /// Card corner radius.
 const CORNER: Size = Size::new(5, 5);
 /// Gap between a number and its unit, in pixels.
