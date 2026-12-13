@@ -26,7 +26,7 @@ enum Section {
     Ufp,
 }
 
-fn partner(observation: Observation) -> Option<PartnerInfo> {
+fn partner(observation: &Observation) -> Option<PartnerInfo> {
     observation
         .spr
         .filter(|_| {
@@ -38,7 +38,7 @@ fn partner(observation: Observation) -> Option<PartnerInfo> {
 
 /// The partner's first Source PDO when it is the Fixed 5V PDO it must be
 /// (Table 6.8).
-fn source_fixed(observation: Observation) -> Option<FixedSupply> {
+fn source_fixed(observation: &Observation) -> Option<FixedSupply> {
     let raw = observation.capabilities?.objects[0].raw;
     (raw >> PDO_TYPE_SHIFT == 0).then_some(FixedSupply(raw))
 }
@@ -87,11 +87,11 @@ fn sections(port: Option<PortInfo>) -> impl Iterator<Item = Section> {
     .filter_map(|(section, shown)| shown.then_some(section))
 }
 
-pub fn port_sections(observation: Observation) -> u32 {
+pub fn port_sections(observation: &Observation) -> u32 {
     partner(observation).map_or(0, |info| sections(info.port).count() as u32)
 }
 
-pub fn port_lines(observation: Observation, section: u32) -> Rows {
+pub fn port_lines(observation: &Observation, section: u32) -> Rows {
     let mut rows = [[b' '; SINK_PDO_COLUMNS]; 8];
     let Some(info) = partner(observation) else {
         return rows;

@@ -40,6 +40,8 @@ impl fusb302_pd::phy::Platform for BoardPlatform {
         EMARKER_PRODUCT,
         EMARKER_CABLE,
     ]);
+    const TRACE_STEPS: bool = cfg!(feature = "pd-boot-diagnostic");
+    const TRACE_CABLE: bool = cfg!(feature = "cable-log");
     const VBUS_ADDRESS: u8 = 0x40;
     const VBUS_REGISTER: u8 = 2;
     fn voltage_mv(raw: u16) -> u32 {

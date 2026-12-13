@@ -54,18 +54,18 @@ pub async fn run(
         spr.target_mv = 5_000;
         observation.spr = Some(spr);
     }
-    store_observation(observation);
+    store_observation(&observation);
     if sink_mode {
         // `pd-boot-diagnostic`: step 1 = boot, before the CC check.
         let steps = cfg!(feature = "pd-boot-diagnostic");
         if steps {
             observation.boot_step = 1;
-            store_observation(observation);
+            store_observation(&observation);
         }
         if let Some(report) = sink_session(&mut observation).await {
             if steps {
                 observation.boot_step = 2;
-                store_observation(observation);
+                store_observation(&observation);
             }
             if observation.quick_charge || cfg!(feature = "pd-hold-diagnostic") {
                 // CC check restored the power-on baseline: Rd on, AUTO_CRC off.
@@ -84,7 +84,7 @@ pub async fn run(
     loop {
         observation.irq_high = input.is_high();
         observation.irq_count = PD_IRQ_COUNT.load(Ordering::Relaxed);
-        store_observation(observation);
+        store_observation(&observation);
         // Already-low input is still published without depending on an edge.
         // Timer updates level even if the PHY holds INT_N low indefinitely.
         let _ = embassy_time::with_timeout(
@@ -116,7 +116,7 @@ async fn silent_hold(
         observation.irq_high = input.is_high();
         observation.irq_count = PD_IRQ_COUNT.load(Ordering::Relaxed);
         observation.silent_settled = Instant::now().as_millis() >= SILENT_SETTLED.as_millis();
-        store_observation(*observation);
+        store_observation(observation);
         let command =
             embassy_time::with_timeout(crate::METER_READ_PERIOD, crate::PD_COMMANDS.receive())
                 .await;
@@ -125,10 +125,10 @@ async fn silent_hold(
         }
     }
     while pd_trial::restart_unheard(observation, report).await {
-        store_observation(*observation);
+        store_observation(observation);
         Timer::after(crate::METER_READ_PERIOD).await;
     }
-    store_observation(*observation);
+    store_observation(observation);
 }
 
 /// Passthrough: release the FUSB302 Rd once; no GoodCRC or TX. Returns the
@@ -184,7 +184,7 @@ const SNIFF_FULL_POLL: embassy_time::Duration = embassy_time::Duration::from_mil
 async fn sniff(observation: &mut pd::Observation, released: pd::Snapshot) {
     let mut view = pd::SniffObservation::new();
     observation.sniff = Some(view);
-    publish_observation(*observation);
+    publish_observation(observation);
     let started = {
         let mut guard = I2C3.lock().await;
         if bus_failed() {
@@ -214,7 +214,7 @@ async fn sniff(observation: &mut pd::Observation, released: pd::Snapshot) {
         }
     };
     observation.sniff = Some(view);
-    publish_observation(*observation);
+    publish_observation(observation);
     let Some(mut sniffer) = started else {
         return;
     };
@@ -272,12 +272,12 @@ async fn sniff(observation: &mut pd::Observation, released: pd::Snapshot) {
         }
         if changed {
             observation.sniff = Some(view);
-            publish_observation(*observation);
+            publish_observation(observation);
         }
     }
     crate::logger::pd_stopped();
     observation.sniff = Some(view);
-    publish_observation(*observation);
+    publish_observation(observation);
 }
 
 /// Record why the sniffer stopped. Bus errors and configuration mismatches latch
@@ -367,7 +367,7 @@ async fn sink_session(observation: &mut pd::Observation) -> Option<pd_cc::Report
     };
     observation.snapshot = Some(snapshot);
     observation.phase = pd::Phase::Measuring;
-    store_observation(*observation);
+    store_observation(observation);
     let mut delay = embassy_time::Delay;
     // Deliberately retain sole bus ownership through the two nominal 10 ms
     // settles: one coherent, non-repeating session.
