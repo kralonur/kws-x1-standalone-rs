@@ -172,7 +172,7 @@ fn control(
     // (`pd_spr::Selection::request_cable`, `request_port_scan`): a PD 2.0
     // contract is not dropped to 5 V for a query that cannot follow.
     let pd3 = observation.spr.and_then(|spr| spr.peer_revision) == Some(3);
-    while let Ok(command) = crate::PD_COMMANDS.try_receive() {
+    while let Some(command) = crate::PD_COMMANDS.try_receive() {
         match command {
             PdCommand::Restart => RESTART.store(true, AtomicOrdering::Relaxed),
             PdCommand::QueryCable if plug_in_charger => {}
@@ -236,8 +236,8 @@ impl pd_spr::Timer for Clock {
 pub async fn run(observation: &mut pd::Observation, report: pd_cc::Report) {
     let selection = pd_spr::Selection::new();
     // Presses made before this session (e.g. an OK with no charger) must not
-    // request anything now: only commands sent during the session apply.
-    crate::PD_COMMANDS.clear();
+    // request anything now; a pending Restart is preserved.
+    crate::PD_COMMANDS.clear_stale();
     let mut bus = SharedBus;
     let clock = Clock;
     let mut delay = TimedDelay;
