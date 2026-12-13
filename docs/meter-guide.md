@@ -678,8 +678,10 @@ screen; see [Quick Charge](protocols.md#quick-charge).
   Left/Right move it.
 - **`VBUS`**: the live bus voltage.
 - **`LINES`**: D+ and D- as measured, to check the driven levels, then on
-  the right the state: `WAIT`, `STEPPING`, `ACTIVE` (the steps reached the
-  set voltage), `NO DCP` or `NO QC`.
+  the right the state: `WAIT`, `STEPPING`, `NO DCP` or `NO QC`. When all
+  requested steps have been sent, `ACTIVE` means VBUS is less than half a
+  step (0.1 V) from the target. `SENT` means no reading is available;
+  `CHECK VBUS` means the measured output differs by at least half a step.
 - **`PD MODE`** and **`TESTING THE CHARGER`**: as on the QC 2.0 screen.
 - **`NO QC 3.0` / `the charger ignored the steps`**: the test found no
   steps.
