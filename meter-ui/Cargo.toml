@@ -1,0 +1,18 @@
+[package]
+name = "meter-ui"
+version = "0.1.0"
+edition = "2024"
+description = "Shared no_std page renderers and snapshot value encoders for firmware and log-viewer."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+test = false
+bench = false
+
+[dependencies]
+embedded-graphics.workspace = true
+firmware-core.workspace = true
+qc-protocol.workspace = true
+single-wire-protocols.workspace = true
+u8g2-fonts.workspace = true

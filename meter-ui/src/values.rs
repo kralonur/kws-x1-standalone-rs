@@ -5,9 +5,9 @@
 //! in the same order.
 
 use super::*;
-use crate::line_adc::LineVoltages;
 use firmware_core::buttons::SettingsFocus;
 use firmware_core::energy::Totals;
+use firmware_core::lines::LineVoltages;
 use firmware_core::settings::{EnergyMemory, Settings};
 use firmware_core::snapshot::{Snapshot, Values};
 
@@ -108,7 +108,7 @@ pub fn record_energy(
     snapshot: &mut Snapshot,
     totals: Totals,
     memory: EnergyMemory,
-    save_status: crate::energy_store::Status,
+    save_status: firmware_core::energy_store::Status,
     reset_hold: u8,
 ) {
     snapshot.values(
@@ -173,7 +173,7 @@ pub fn record_settings(
     snapshot: &mut Snapshot,
     settings: Settings,
     focus: SettingsFocus,
-    save_status: crate::settings_store::Status,
+    save_status: firmware_core::settings::SaveStatus,
     reset_hold: u8,
 ) {
     let focus = match focus {

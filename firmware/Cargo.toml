@@ -48,6 +48,7 @@ firmware-image.workspace = true
 fusb302-pd.workspace = true
 git-version.workspace = true
 hc32f460-pac = { workspace = true, features = ["rt"] }
+meter-ui.workspace = true
 panic-halt.workspace = true
 qc-protocol.workspace = true
 single-wire-protocols.workspace = true

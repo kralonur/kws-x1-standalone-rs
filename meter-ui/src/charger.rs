@@ -4,8 +4,8 @@ use qc_protocol::detect::Report;
 use qc_protocol::qc2::{Failure, Voltage};
 use qc_protocol::qc3::{MIN_MV, STEP_MV};
 
-pub(super) fn single_wire_error(error: crate::single_wire_drive::Failure) -> &'static str {
-    use crate::single_wire_drive::Failure;
+pub(super) fn single_wire_error(error: firmware_core::single_wire::Failure) -> &'static str {
+    use firmware_core::single_wire::Failure;
     use single_wire_protocols::Error;
     match error {
         Failure::Entry => "LEGACY ENTRY FAILED",
@@ -59,7 +59,7 @@ pub(super) fn scp_range(cap: single_wire_protocols::scp::Capabilities) -> Label 
 pub fn scp_charger_lines(
     findings: Option<ScpFindings>,
     ratings: Option<single_wire_protocols::scp::Capabilities>,
-    status: Option<crate::single_wire_drive::Status>,
+    status: Option<firmware_core::single_wire::Status>,
 ) -> Lines {
     let mut rows = [[b' '; 24]; 8];
     let mut row = 0;
@@ -74,8 +74,8 @@ pub fn scp_charger_lines(
     line(b"SUPERCHARGE (SCP)");
     match findings {
         Some(ScpFindings::Confirmed) => {
-            let ratings = if let Some(crate::single_wire_drive::Status::Detected(
-                crate::single_wire_drive::Adapter::Scp(adapter),
+            let ratings = if let Some(firmware_core::single_wire::Status::Detected(
+                firmware_core::single_wire::Adapter::Scp(adapter),
             )) = status
             {
                 line(match adapter.modes {
@@ -126,14 +126,14 @@ pub fn scp_charger_lines(
         }
         Some(ScpFindings::Unverified) => {
             line(b"SCP NOT VERIFIED");
-            if let Some(crate::single_wire_drive::Status::Failed(error)) = status {
+            if let Some(firmware_core::single_wire::Status::Failed(error)) = status {
                 line(single_wire_error(error).as_bytes());
             }
             line(b"SUPPORT NOT DETERMINED");
         }
         Some(ScpFindings::Absent) => {
             line(b"NO SCP");
-            if let Some(crate::single_wire_drive::Status::Failed(error)) = status {
+            if let Some(firmware_core::single_wire::Status::Failed(error)) = status {
                 line(single_wire_error(error).as_bytes());
             }
         }
@@ -149,7 +149,7 @@ pub fn scp_charger_lines(
 pub fn fcp_charger_lines(
     findings: Option<FcpFindings>,
     adapter: Option<single_wire_protocols::fcp::Adapter>,
-    status: Option<crate::single_wire_drive::Status>,
+    status: Option<firmware_core::single_wire::Status>,
 ) -> Lines {
     let mut rows = [[b' '; 24]; 8];
     let mut row = 0;
@@ -163,7 +163,7 @@ pub fn fcp_charger_lines(
     };
     line(b"FAST CHARGE (FCP)");
     let failure = match status {
-        Some(crate::single_wire_drive::Status::Failed(error)) => Some(single_wire_error(error)),
+        Some(firmware_core::single_wire::Status::Failed(error)) => Some(single_wire_error(error)),
         _ => None,
     };
     match findings {
@@ -218,7 +218,7 @@ pub fn fcp_charger_lines(
 /// The charger page's AFC detection and any measured voltage checks.
 pub fn afc_charger_lines(
     findings: Option<AfcFindings>,
-    status: Option<crate::single_wire_drive::Status>,
+    status: Option<firmware_core::single_wire::Status>,
 ) -> Lines {
     let mut rows = [[b' '; 24]; 8];
     let mut row = 0;
@@ -232,7 +232,7 @@ pub fn afc_charger_lines(
     };
     line(b"SAMSUNG AFC");
     let failure = match status {
-        Some(crate::single_wire_drive::Status::Failed(error)) => Some(single_wire_error(error)),
+        Some(firmware_core::single_wire::Status::Failed(error)) => Some(single_wire_error(error)),
         _ => None,
     };
     match findings {

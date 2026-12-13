@@ -7,6 +7,14 @@
 
 use crate::energy::Totals;
 
+/// Result of preparing or saving the energy journal, shown on the energy page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Ready,
+    Occupied,
+    SaveFailed,
+}
+
 /// Backend sector size in bytes; checked against `firmware::flash::SECTOR`.
 pub const SECTOR_BYTES: usize = 8192;
 /// Pair ownership/version marker ("EN02"), followed by its complement.

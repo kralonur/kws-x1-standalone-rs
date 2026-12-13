@@ -13,6 +13,7 @@ firmware-core.workspace = true
 fusb302-pd.workspace = true
 git-version.workspace = true
 image-webp.workspace = true
+meter-ui.workspace = true
 pd-protocol.workspace = true
 qc-protocol.workspace = true
 serde = { workspace = true, features = ["derive"] }

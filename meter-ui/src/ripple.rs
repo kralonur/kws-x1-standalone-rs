@@ -22,7 +22,7 @@ const RIPPLE_STATUS_GAP: i32 = 6;
 /// Estimated voltage scale and nominal clock-derived timebase, not calibration.
 #[inline(never)]
 pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple<'_>) {
-    use crate::line_adc::REFERENCE_MV;
+    use firmware_core::lines::REFERENCE_MV;
     use firmware_core::ripple::{HORIZONTAL_DIVISIONS, Scale, VERTICAL_DIVISIONS};
     use firmware_core::spectrum::{self, FULL_HEIGHT};
     // Peak frequencies show tenths of a kHz below 100 kHz, whole kHz above.

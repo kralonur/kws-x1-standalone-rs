@@ -29,14 +29,7 @@ const SCP_CLEAR: usize = 0xff;
 /// Four range bounds, two steps, and rated power.
 const SCP_FIELDS: usize = 7;
 
-/// Result of the last changed-settings save attempt.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Status {
-    #[default]
-    Saved,
-    NoSpace,
-    WriteFailed,
-}
+pub use firmware_core::settings::SaveStatus as Status;
 
 /// Where the next record goes, and what was last attempted.
 pub struct Store {

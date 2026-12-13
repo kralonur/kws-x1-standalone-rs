@@ -5,10 +5,10 @@
 
 use super::values::{self, reading};
 use super::*;
-use crate::line_adc::LineVoltages;
-use crate::qc_drive::Status;
 use firmware_core::buttons::{Qc2Choice, QcOffer};
 use firmware_core::calibration::{Step, Wizard};
+use firmware_core::lines::LineVoltages;
+use firmware_core::qc::Status;
 use firmware_core::snapshot::{Snapshot, Values};
 use qc_protocol::detect::Stage;
 
@@ -72,8 +72,8 @@ fn wire_error(error: single_wire_protocols::Error<core::convert::Infallible>) ->
 
 /// A single-wire failure: its kind in the high nibble, a wire error in the
 /// low one. Request errors all read the same on screen.
-fn wire_failure(failure: crate::single_wire_drive::Failure) -> u8 {
-    use crate::single_wire_drive::Failure;
+fn wire_failure(failure: firmware_core::single_wire::Failure) -> u8 {
+    use firmware_core::single_wire::Failure;
     use single_wire_protocols::control::ControlError;
     match failure {
         Failure::Entry => 0,
@@ -91,8 +91,8 @@ fn wire_failure(failure: crate::single_wire_drive::Failure) -> u8 {
 
 /// A single-wire status as a tag and failure. The pages draw the output
 /// and adapter only from their own fields, so neither is kept.
-fn wire_status(values: &mut Values, status: Option<crate::single_wire_drive::Status>) {
-    use crate::single_wire_drive::Status;
+fn wire_status(values: &mut Values, status: Option<firmware_core::single_wire::Status>) {
+    use firmware_core::single_wire::Status;
     let (tag, failure) = match status {
         None => (0, 0),
         Some(Status::Entering) => (1, 0),
@@ -183,7 +183,7 @@ pub fn record_probe(snapshot: &mut Snapshot, header: &Header<'_>, status: Status
 
 #[inline(never)]
 pub fn record_scp(snapshot: &mut Snapshot, page: &Scp) {
-    use crate::single_wire_drive::{Adapter, Status};
+    use firmware_core::single_wire::{Adapter, Status};
     let mut values = Values::new(values::SCP);
     values
         .u8(page.probing as u8)
@@ -215,7 +215,7 @@ fn wire_page(
     probing: bool,
     preview: Option<usize>,
     request: Option<u16>,
-    status: Option<crate::single_wire_drive::Status>,
+    status: Option<firmware_core::single_wire::Status>,
 ) {
     values
         .u8(mode as u8)
