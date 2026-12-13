@@ -189,13 +189,13 @@ pub async fn button_task(
         } else {
             command
         };
-        // The PD session drains these between transactions; a full queue
-        // drops the press, as a missed tap would.
-        if let Some(command) = command {
-            if command == firmware_core::buttons::PdCommand::QueryCable {
-                CABLE_ASKED.store(true, Ordering::Relaxed);
-            }
-            PD_COMMANDS.try_send(command).ok();
+        // Coalesce preview steps, reserve room for Confirm/queries, and never
+        // drop Restart; only mark QueryCable once the queue accepts it.
+        if let Some(command) = command
+            && PD_COMMANDS.send(command)
+            && command == firmware_core::buttons::PdCommand::QueryCable
+        {
+            CABLE_ASKED.store(true, Ordering::Relaxed);
         }
         input_sender.send_if_modified(|current| {
             let changed = *current != Some(input);

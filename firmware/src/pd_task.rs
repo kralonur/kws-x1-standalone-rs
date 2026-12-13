@@ -5,7 +5,6 @@ use core::sync::atomic::Ordering;
 
 use embassy_hc32::gpio::InputPin;
 use embassy_time::{Duration, Instant, Timer};
-use firmware_core::buttons::PdCommand;
 use firmware_core::settings::NextBoot;
 
 use crate::bus::{BUS_LATCH, I2C3, bus_failed, note_bus_failure};
@@ -117,10 +116,10 @@ async fn silent_hold(
         observation.irq_count = PD_IRQ_COUNT.load(Ordering::Relaxed);
         observation.silent_settled = Instant::now().as_millis() >= SILENT_SETTLED.as_millis();
         store_observation(observation);
-        let command =
-            embassy_time::with_timeout(crate::METER_READ_PERIOD, crate::PD_COMMANDS.receive())
-                .await;
-        if command == Ok(PdCommand::Restart) {
+        if embassy_time::with_timeout(crate::METER_READ_PERIOD, crate::PD_COMMANDS.wait_restart())
+            .await
+            .is_ok()
+        {
             break;
         }
     }
