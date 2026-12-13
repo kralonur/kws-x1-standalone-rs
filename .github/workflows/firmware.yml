@@ -48,10 +48,11 @@ jobs:
       - name: Test packaging and firmware logic
         if: matrix.task == 'test'
         run: |
-          cargo test -p firmware-pack --test cli --locked
-          cargo test -p firmware-core --locked \
-            --test charging_logger --test logger_controls --test settings_store \
-            --test afc_controls --test charger_scan
+          cargo test --locked -p firmware-image --lib
+          cargo test --locked -p firmware-pack --test cli
+          cargo test --locked -p fusb302-pd --lib
+          cargo test --locked -p firmware-core --lib --tests
+          cargo test --locked -p log-viewer --lib --example screens
       - name: Build firmware and both unpackers
         if: matrix.task == 'firmware'
         run: |

@@ -27,17 +27,16 @@ cargo check --locked -p firmware --target thumbv7em-none-eabihf
 cargo clippy --locked --workspace --exclude firmware --all-targets -- -D warnings
 KWS_INSTALLER_MANUFACTURER=ci-only.invalid \
   cargo clippy --locked -p firmware --all-features --target thumbv7em-none-eabihf -- -D warnings
-cargo test --locked -p fusb302-pd --lib
-cargo test --locked -p firmware-core --lib
-cargo test --locked -p firmware-core --test settings_store --test temperature
-cargo test --locked -p firmware-core --test charging_logger --test logger_controls --test afc_controls --test charger_scan
-cargo test --locked -p log-viewer --lib --example screens
+cargo test --locked -p firmware-image --lib
 cargo test --locked -p firmware-pack --test cli
+cargo test --locked -p fusb302-pd --lib
+cargo test --locked -p firmware-core --lib --tests
+cargo test --locked -p log-viewer --lib --example screens
 ```
 
 Run the host test commands without an embedded `--target`.
 The libraries set `test = false`, so their unit tests need the explicit
-`--lib`; integration and screenshot tests are selected separately above. See
+`--lib`, and `--tests` picks up every integration test in `firmware-core`. See
 the [screen gallery](meter-guide.md#screens) for the regeneration command.
 
 The CLI regressions exercise standalone container generation and audit refusal paths
