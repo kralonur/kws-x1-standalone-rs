@@ -5,7 +5,12 @@
 
 use super::values::{self, reading};
 use super::*;
+use crate::line_adc::LineVoltages;
+use crate::qc_drive::Status;
+use firmware_core::buttons::{Qc2Choice, QcOffer};
+use firmware_core::calibration::{Step, Wizard};
 use firmware_core::snapshot::{Snapshot, Values};
+use qc_protocol::detect::Stage;
 
 /// A fieldless option as `1 +` its value, `None` as 0.
 fn option(code: Option<u8>) -> u8 {

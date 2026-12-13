@@ -5,6 +5,10 @@
 //! in the same order.
 
 use super::*;
+use crate::line_adc::LineVoltages;
+use firmware_core::buttons::SettingsFocus;
+use firmware_core::energy::Totals;
+use firmware_core::settings::{EnergyMemory, Settings};
 use firmware_core::snapshot::{Snapshot, Values};
 
 /// Value kinds: which renderer drew from the fields after them.
