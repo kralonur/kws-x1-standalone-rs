@@ -110,10 +110,14 @@ struct Application {
 struct Release {
     unpacker_bytes: usize,
     main_bytes: usize,
+    main_unused_bytes: usize,
     main_packed_bytes: usize,
     upper_bytes: usize,
     upper_packed_bytes: usize,
     upper_unused_bytes: usize,
+    /// Free bytes inside the stage-1 container between the unpacker and the
+    /// compressed stream(s).
+    container_unused_bytes: usize,
     /// The least distance between a main firmware sector the unpacker
     /// erases and the stream bytes it has yet to read.
     erase_margin_bytes: usize,
@@ -450,13 +454,20 @@ fn release(
         rehearse(&upper_packed, &upper, None)?;
     }
     let erase_margin_bytes = rehearse(&main_packed, &main, Some(&record))?;
+    let container_unused_bytes = if usb {
+        data - unpacker_bytes
+    } else {
+        APP_LIMIT - content.len()
+    };
     let release = Release {
         unpacker_bytes,
         main_bytes: main.len(),
+        main_unused_bytes: APP_LIMIT - main.len(),
         main_packed_bytes: main_packed.len(),
         upper_bytes: upper.len(),
         upper_packed_bytes: upper_packed.len(),
         upper_unused_bytes: upper_capacity - upper.len(),
+        container_unused_bytes,
         erase_margin_bytes,
         usb_upper_bytes: usb.then_some(upper.len()),
     };
