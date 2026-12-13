@@ -5,7 +5,7 @@ use super::{Observation, decimal3, decimal4, hex, hex8, put};
 /// Sections of the charger list: with a sink session the capabilities (two
 /// sections, the second often empty), the three answer sections and, for a
 /// Source that reports a Battery, a battery section; else one.
-pub fn partner_sections(observation: Observation) -> u32 {
+pub fn partner_sections(observation: &Observation) -> u32 {
     if !in_session(observation) {
         return 1;
     }
@@ -13,13 +13,13 @@ pub fn partner_sections(observation: Observation) -> u32 {
 }
 
 /// The meter runs its own sink session rather than listening.
-fn in_session(observation: Observation) -> bool {
+fn in_session(observation: &Observation) -> bool {
     observation.spr.is_some() && observation.sniff.is_none()
 }
 
 /// Startup creates a session placeholder even for a non-PD charger. Its
 /// pending information queries are not meaningful until a PD offer arrives.
-fn partner_info(observation: Observation) -> Option<firmware_core::pd_partner::PartnerInfo> {
+fn partner_info(observation: &Observation) -> Option<firmware_core::pd_partner::PartnerInfo> {
     observation
         .spr
         .filter(|_| {
@@ -38,7 +38,7 @@ fn reports_battery(partner: firmware_core::pd_partner::PartnerInfo) -> bool {
 /// Section `page` of [`partner_sections`]: what the Source offers, then what
 /// it said about itself in reply to the information requests (`pd_partner`).
 /// These are the Source's claims, not measurements.
-pub fn partner_lines(observation: Observation, page: u32) -> [[u8; 24]; 8] {
+pub fn partner_lines(observation: &Observation, page: u32) -> [[u8; 24]; 8] {
     use firmware_core::pd_partner::Answer;
     if page < CAPABILITY_SECTIONS {
         let rows = capability_rows(observation);
@@ -227,7 +227,7 @@ const TEST_RESET_COLUMN: usize = 13;
 /// seven positions repeat the SPR offer, section 6.5.15.1), else the latest
 /// Source_Capabilities. A `*` marks a fixed object the answer rates above the
 /// live offer: the charger gives that current only with a 5 A cable.
-fn capability_rows(observation: Observation) -> [[u8; 24]; 16] {
+fn capability_rows(observation: &Observation) -> [[u8; 24]; 16] {
     use firmware_core::pd_sniff::describe_pdo;
     use firmware_core::pd_spr::EprOffer;
     let mut rows = [[b' '; 24]; 16];

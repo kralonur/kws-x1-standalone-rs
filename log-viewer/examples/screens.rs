@@ -681,13 +681,13 @@ fn pd_detail(canvas: &mut Canvas, observation: Observation, passthrough: bool) {
         canvas,
         Detail::Pd,
         passthrough,
-        std::iter::once(pd::lines(observation))
-            .chain(pd::startup_lines(observation))
-            .chain(pd::caps_lines(observation))
+        std::iter::once(pd::lines(&observation))
+            .chain(pd::startup_lines(&observation))
+            .chain(pd::caps_lines(&observation))
             .map(pd::widen)
             .chain(
-                (0..pd::port_sections(observation))
-                    .map(|section| pd::port_lines(observation, section)),
+                (0..pd::port_sections(&observation))
+                    .map(|section| pd::port_lines(&observation, section)),
             ),
         0,
     );
@@ -746,8 +746,8 @@ fn scanned_port() -> Result<Observation> {
 /// `heading`.
 fn port_check(canvas: &mut Canvas, heading: &str) -> Result<()> {
     let observation = scanned_port()?;
-    let sections: Vec<_> = (0..pd::port_sections(observation))
-        .map(|section| pd::port_lines(observation, section))
+    let sections: Vec<_> = (0..pd::port_sections(&observation))
+        .map(|section| pd::port_lines(&observation, section))
         .collect();
     let top = shown_rows(&sections)
         .position(|row| row.starts_with(heading))
@@ -806,11 +806,11 @@ fn charger(canvas: &mut Canvas) -> Result<()> {
 
 /// The Charger page's sections in firmware order.
 fn charger_sections(observation: Observation, findings: Settings) -> Vec<[[u8; 24]; 8]> {
-    let partner = pd::partner_sections(observation);
+    let partner = pd::partner_sections(&observation);
     let offer = partner.min(pd::CAPABILITY_SECTIONS);
     let qc = findings.qc_findings;
     (0..offer)
-        .map(|section| pd::partner_lines(observation, section))
+        .map(|section| pd::partner_lines(&observation, section))
         .chain(
             (0..ui::qc_charger_sections(qc))
                 .map(|section| ui::qc_charger_lines(qc, QcMode::Pd, section)),
@@ -820,7 +820,7 @@ fn charger_sections(observation: Observation, findings: Settings) -> Vec<[[u8; 2
             ui::fcp_charger_lines(findings.fcp_findings, None, None),
             ui::afc_charger_lines(findings.afc_findings, None),
         ])
-        .chain((offer..partner).map(|section| pd::partner_lines(observation, section)))
+        .chain((offer..partner).map(|section| pd::partner_lines(&observation, section)))
         .collect()
 }
 
@@ -901,9 +901,9 @@ fn cable_sections(
     observation: Observation,
     svids: &dyn Store,
 ) -> impl Iterator<Item = [[u8; ui::WIDE_COLUMNS]; 8]> {
-    (0..pd::cable_sections(observation)).map(move |section| {
-        let svid = pd::cable_svid_index(observation, section).and_then(|index| svids.at(index));
-        pd::cable_lines(observation, section, svid, svids, true)
+    (0..pd::cable_sections(&observation)).map(move |section| {
+        let svid = pd::cable_svid_index(&observation, section).and_then(|index| svids.at(index));
+        pd::cable_lines(&observation, section, svid, svids, true)
     })
 }
 
@@ -1612,8 +1612,8 @@ mod tests {
 
     fn port_text(observation: Observation) -> String {
         String::from_utf8(
-            (0..pd::port_sections(observation))
-                .flat_map(|section| pd::port_lines(observation, section).into_iter().flatten())
+            (0..pd::port_sections(&observation))
+                .flat_map(|section| pd::port_lines(&observation, section).into_iter().flatten())
                 .collect(),
         )
         .unwrap()
@@ -1655,7 +1655,7 @@ mod tests {
         ] {
             assert!(text.contains(expected), "missing: {expected}");
         }
-        assert_eq!(pd::port_sections(observation), 5);
+        assert_eq!(pd::port_sections(&observation), 5);
         for (objects, sections, ufp) in [
             (vec![0xff00_a041, 0xd040_04e8, 0, 0x6860_0201], 4, false),
             (
@@ -1671,7 +1671,7 @@ mod tests {
                 Answer::Value(Identity::decode(&bytes).unwrap()),
             );
             let text = port_text(observation);
-            assert_eq!(pd::port_sections(observation), sections);
+            assert_eq!(pd::port_sections(&observation), sections);
             assert_eq!(text.contains("SPEED:USB4 GEN3"), ufp);
             if ufp {
                 assert!(text.contains("USB2:Y BB:N 3.2:Y 4:Y"));
@@ -1691,7 +1691,7 @@ mod tests {
         let text = port_text(observation);
         assert!(text.contains("SINK PDOS:NOT DRP"));
         assert!(text.contains("IDENTITY:NAK"));
-        assert_eq!(pd::port_sections(observation), 4);
+        assert_eq!(pd::port_sections(&observation), 4);
         set_identity(&mut observation, Answer::Timeout);
         assert!(port_text(observation).contains("IDENTITY:NO REPLY"));
     }
@@ -1701,15 +1701,15 @@ mod tests {
         let mut observation = Observation::new();
         observation.spr = Some(SprObservation::pending());
         observation.phase = Phase::NoCapabilities;
-        assert_eq!(pd::partner_sections(observation), 5);
+        assert_eq!(pd::partner_sections(&observation), 5);
         for section in pd::CAPABILITY_SECTIONS..pd::CAPABILITY_SECTIONS + 3 {
-            let rows = pd::partner_lines(observation, section);
+            let rows = pd::partner_lines(&observation, section);
             let text = String::from_utf8(rows.into_iter().flatten().collect()).unwrap();
             assert!(text.contains("CHARGER MUST SUPPORT PD"));
             assert!(!text.contains("WAITING"));
         }
         // A real PD offer must still expose its identity/status sections.
-        assert_eq!(pd::partner_sections(five_volt_session()), 5);
+        assert_eq!(pd::partner_sections(&five_volt_session()), 5);
     }
 
     // A successful exchange is not an applied output: the overview must

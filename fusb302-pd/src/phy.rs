@@ -49,6 +49,11 @@ pub trait Platform {
     /// Header, Cert Stat, Product and Passive Cable VDOs (USB PD section
     /// 6.4.4.3.1). `None` never answers SOP'.
     const EMARKER: Option<[u32; 4]> = None;
+    /// Whether `Config::trace_steps` is compiled in; setting this to `false`
+    /// drops diagnostic-only paths (such as `probe_rp`) from release builds.
+    const TRACE_STEPS: bool = true;
+    /// Whether `Config::trace_cable` is compiled in.
+    const TRACE_CABLE: bool = true;
     const VBUS_ADDRESS: u8;
     const VBUS_REGISTER: u8;
     fn voltage_mv(raw: u16) -> u32;
@@ -752,7 +757,8 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
             self.trace().epr_offer = selection.epr_offer();
             self.trace().epr_state = selection.epr_state();
         }
-        if self.config.trace_steps
+        if P::TRACE_STEPS
+            && self.config.trace_steps
             && self.observation.rp_probe.is_none()
             && !self.rp_probing
             && self.trace().contract_seen
@@ -770,7 +776,7 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
             return Err(Error::Budget);
         }
         let now = self.clock.now_ms();
-        if self.config.trace_steps {
+        if P::TRACE_STEPS && self.config.trace_steps {
             if let Some(last) = self.last_poll_ms {
                 let gap = now.saturating_sub(last).min(255) as u8;
                 if gap > self.observation.poll_gap_ms {
@@ -1766,7 +1772,7 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
     /// Record a session step (only with `trace_steps`); a new furthest step is
     /// published at once so it is on screen before a possible VBUS loss.
     fn step(&mut self, step: u8) {
-        if !self.config.trace_steps || step <= self.observation.boot_step {
+        if !P::TRACE_STEPS || !self.config.trace_steps || step <= self.observation.boot_step {
             return;
         }
         self.observation.boot_step = step;
@@ -1783,7 +1789,8 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
     /// Cable breadcrumb (`cable_step`), published at once so the flash log
     /// holds the last one reached even if the tester stops right after it.
     fn cable_mark(&mut self, step: u8) {
-        if !(self.config.trace_steps || self.config.trace_cable)
+        if !((P::TRACE_STEPS && self.config.trace_steps)
+            || (P::TRACE_CABLE && self.config.trace_cable))
             || step <= self.observation.cable_step
         {
             return;
@@ -2506,7 +2513,9 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
         report.last_rx_id = last_id;
         self.trace().cable_report = Some(report);
         self.cable_mark(28);
-        if self.config.trace_steps || self.config.trace_cable {
+        if (P::TRACE_STEPS && self.config.trace_steps)
+            || (P::TRACE_CABLE && self.config.trace_cable)
+        {
             self.cable_done_ms = Some(self.clock.now_ms());
         }
         Ok(report)
