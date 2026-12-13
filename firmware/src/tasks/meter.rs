@@ -838,12 +838,17 @@ fn draw_view(
             None
         }
         View::Settings(button_logic::SettingsFocus::Logs(focus)) => {
+            let blocker = if focus == button_logic::LogFocus::Clear {
+                button_logic::log_clear_blocker(input.settings.log_enabled, input.passthrough)
+            } else {
+                None
+            };
             ui::logger::draw_menu(
                 canvas,
                 header,
                 focus,
                 input.settings.log_enabled,
-                state.journal.message(),
+                blocker.unwrap_or(state.journal.message()),
                 SETTINGS_SAVE.try_get().unwrap_or_default(),
                 input.reset_hold,
             );

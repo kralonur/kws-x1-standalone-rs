@@ -220,12 +220,9 @@ impl Writer {
     }
 
     pub async fn clear(&mut self, enabled: bool, passthrough_boot: bool) {
-        self.message = if enabled {
-            "STOP RECORDING FIRST"
-        } else if !passthrough_boot {
-            "RESTART IN OFF/PASS AT 5V"
-        } else {
-            clear_owned().await
+        self.message = match firmware_core::buttons::log_clear_blocker(enabled, passthrough_boot) {
+            Some(reason) => reason,
+            None => clear_owned().await,
         };
     }
 

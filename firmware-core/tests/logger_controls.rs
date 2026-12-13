@@ -10,6 +10,7 @@ fn recording_and_erase_are_separate_and_erase_requires_a_fresh_hold() {
         Page::Settings(SettingsFocus::Row(Item::ChargingLogs)),
         Settings::default(),
     );
+    nav.set_passthrough(true);
     let mut sample = |mask, n| {
         let mut input = nav.update(mask).0;
         for _ in 1..n {
@@ -61,6 +62,26 @@ fn recording_and_erase_are_separate_and_erase_requires_a_fresh_hold() {
         sample(0, tap).page,
         Page::Settings(SettingsFocus::Logs(LogFocus::Clear))
     );
+}
+
+#[test]
+fn blocked_log_erase_does_not_offer_confirmation() {
+    let page = Page::Settings(SettingsFocus::Logs(LogFocus::Clear));
+    for (recording, passthrough) in [(true, true), (false, false)] {
+        let mut nav = Navigation::new(
+            page,
+            Settings {
+                log_enabled: recording,
+                ..Settings::default()
+            },
+        );
+        nav.set_passthrough(passthrough);
+        for mask in [OK, 0] {
+            for _ in 0..DEFAULT_THRESHOLD {
+                assert_eq!(nav.update(mask).0.page, page);
+            }
+        }
+    }
 }
 
 // The snapshot chord must not also act as OK (scan, scroll) or Right (next tab).
