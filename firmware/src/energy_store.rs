@@ -6,12 +6,7 @@ use crate::flash::{self, ENERGY_SECTORS};
 
 const _: () = assert!(SECTOR_BYTES == flash::SECTOR);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Status {
-    Ready,
-    Occupied,
-    SaveFailed,
-}
+pub use firmware_core::energy_store::Status;
 
 pub struct Flash;
 pub type Store = firmware_core::energy_store::Store<Flash>;

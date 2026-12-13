@@ -24,7 +24,7 @@ pub fn draw_menu<D: Target>(
     focus: LogFocus,
     recording: bool,
     message: &str,
-    save: crate::settings_store::Status,
+    save: firmware_core::settings::SaveStatus,
     hold: u8,
 ) {
     draw_header(target, header);
@@ -111,7 +111,7 @@ pub fn draw_menu<D: Target>(
     text(
         target,
         &PLAIN,
-        if save == crate::settings_store::Status::Saved {
+        if save == firmware_core::settings::SaveStatus::Saved {
             "Hold LEFT + RIGHT to start/stop"
         } else {
             "SETTINGS NOT SAVED"

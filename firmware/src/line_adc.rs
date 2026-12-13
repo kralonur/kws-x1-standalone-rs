@@ -14,15 +14,7 @@ use embassy_time::{Duration, Timer};
 
 use crate::dm_sniff;
 
-/// The four line voltages in mV, scaled by the measured reference
-/// ([`REFERENCE_MV`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LineVoltages {
-    pub dp_mv: u16,
-    pub dm_mv: u16,
-    pub cc1_mv: u16,
-    pub cc2_mv: u16,
-}
+pub use firmware_core::lines::{LineVoltages, REFERENCE_MV};
 
 /// The line pins, as the source firmware reads them.
 const CC1_PIN: (Port, u8) = (Port::A, 6);
@@ -56,13 +48,6 @@ const SCAN_TIMEOUT: Duration = Duration::from_millis(3);
 const QUIET_POLL: Duration = Duration::from_millis(1);
 const QUIET_POLLS: u32 = 50;
 
-/// Internal reference in mV. The manual gives about 1100 mV (RM 16.3.2),
-/// with no tolerance and no per-chip calibration value. The stock firmware
-/// uses 1083 mV, which a multimeter check on one unit matched: D+ and D−
-/// driven at 0.55-3.23 V fit a gain-only scale (no offset) of 1083.7 mV,
-/// every point then within 5 mV. Other units' references may differ by a
-/// few percent.
-pub const REFERENCE_MV: u16 = 1083;
 /// Software scale of each line: the CC inputs read half the line voltage
 /// (the source firmware doubles them), D+/D− are direct.
 const CC_SCALE: u32 = 2;

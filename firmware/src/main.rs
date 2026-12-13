@@ -42,7 +42,7 @@ mod ripple;
 mod settings_store;
 mod storage_diag;
 mod tasks;
-mod ui;
+use meter_ui as ui;
 mod upper;
 
 use core::ptr::addr_of_mut;

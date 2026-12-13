@@ -11,45 +11,13 @@
 use embassy_hc32::gpio::{Level as GpioLevel, OutputGroup, Port};
 use embassy_time::Duration;
 use firmware_core::buttons::QcTarget;
-use qc_protocol::detect::{Action, Follow, Outcome, Probe, Report, Stage};
+use qc_protocol::detect::{Action, Follow, Outcome, Probe, Report};
 use qc_protocol::qc2::{Failure, Handshake, Level, Progress, REQUEST_SETTLE_MS, Session, Voltage};
 use qc_protocol::qc3::{Continuous, PULSE_US};
 
 use crate::single_wire_drive::{self, Protocol};
 
-/// What the Quick Charge trigger is doing, for the page.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Status {
-    /// D+ and D− undriven.
-    #[default]
-    Off,
-    /// D+ held at 0.6 V, waiting for the charger to release D−.
-    Entering,
-    Failed(Failure),
-    /// This voltage is requested; whether the output followed, `None`
-    /// without an output measurement to judge from.
-    Active(Voltage, Option<Outcome>),
-    /// Quick Charge 3.0 continuous mode; the output the steps sent so far
-    /// set, in mV.
-    Stepping(u16),
-    Detecting(Stage),
-    /// The probe's findings; 5 V is requested again.
-    Detected(Report),
-    Scp(u8, single_wire_drive::Status),
-    Fcp(u8, single_wire_drive::Status),
-    Afc(u8, single_wire_drive::Status),
-}
-
-impl Status {
-    /// `protocol`'s status for this attempt.
-    fn wire(protocol: Protocol, attempt: u8, status: single_wire_drive::Status) -> Self {
-        match protocol {
-            Protocol::Scp => Self::Scp(attempt, status),
-            Protocol::Fcp => Self::Fcp(attempt, status),
-            Protocol::Afc => Self::Afc(attempt, status),
-        }
-    }
-}
+pub use firmware_core::qc::Status;
 
 /// Port B pins driving D+ and D−, each line through a pair, first then
 /// second, as the source firmware drives them.

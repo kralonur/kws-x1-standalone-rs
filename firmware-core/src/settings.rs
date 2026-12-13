@@ -15,6 +15,15 @@ pub const BRIGHTNESS_PERCENT: [u8; 5] = [20, 40, 60, 80, 95];
 /// Index of the 60% level in [`BRIGHTNESS_PERCENT`].
 const DEFAULT_BRIGHTNESS: u8 = 2;
 
+/// Result of the last changed-settings save attempt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SaveStatus {
+    #[default]
+    Saved,
+    NoSpace,
+    WriteFailed,
+}
+
 /// Energy checkpoint interval. Off never writes totals and starts each boot
 /// from zero; the other choices trade flash endurance for less power-loss lag.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
