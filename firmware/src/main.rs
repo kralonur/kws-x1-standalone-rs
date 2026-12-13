@@ -51,7 +51,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use embassy_executor::{InterruptExecutor, Spawner};
 use embassy_hc32::gpio::{self, AlternateMode, AlternatePin, InputPin, Port};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::channel::Channel;
+use embassy_sync::signal::Signal;
 use embassy_sync::watch::Watch;
 // The `#[cortex_m_rt::interrupt]` expansion checks `interrupt::INT0xx`, and the
 // PAC exposes the generated `Interrupt` enum through that path.
@@ -169,9 +169,55 @@ static PULSES: AtomicU32 = AtomicU32::new(0);
 static BUTTON_STATE: Watch<CriticalSectionRawMutex, button_logic::Input, 1> = Watch::new();
 /// Last settings-save result, published by the input task for its status line.
 static SETTINGS_SAVE: Watch<CriticalSectionRawMutex, settings_store::Status, 1> = Watch::new();
-/// PD requests from `button_task` (profile previews, confirmations, the cable
-/// query), applied by the PD session in order.
-static PD_COMMANDS: Channel<CriticalSectionRawMutex, button_logic::PdCommand, 8> = Channel::new();
+/// Non-blocking PD command bus: coalesces preview steps, reserves space for
+/// Confirm/queries, and guarantees `PdCommand::Restart` delivery.
+struct PdCommandBus {
+    queue: embassy_sync::blocking_mutex::Mutex<
+        CriticalSectionRawMutex,
+        core::cell::RefCell<firmware_core::pd_commands::PdCommandQueue>,
+    >,
+    restart_wake: Signal<CriticalSectionRawMutex, ()>,
+}
+
+impl PdCommandBus {
+    const fn new() -> Self {
+        Self {
+            queue: embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new(
+                firmware_core::pd_commands::PdCommandQueue::new(),
+            )),
+            restart_wake: Signal::new(),
+        }
+    }
+
+    fn send(&self, command: button_logic::PdCommand) -> bool {
+        let accepted = self.queue.lock(|q| q.borrow_mut().push(command));
+        if command == button_logic::PdCommand::Restart {
+            self.restart_wake.signal(());
+        }
+        accepted
+    }
+
+    fn try_receive(&self) -> Option<button_logic::PdCommand> {
+        self.queue.lock(|q| q.borrow_mut().pop())
+    }
+
+    fn clear_stale(&self) {
+        self.queue.lock(|q| q.borrow_mut().clear_stale());
+    }
+
+    async fn wait_restart(&self) {
+        loop {
+            if self.queue.lock(|q| q.borrow_mut().take_restart()) {
+                return;
+            }
+            self.restart_wake.wait().await;
+        }
+    }
+}
+
+/// PD requests from `button_task` (profile previews, confirmations, queries and
+/// restart), applied by the PD session in order.
+static PD_COMMANDS: PdCommandBus = PdCommandBus::new();
 /// OK was held on the Cable page since boot, so a refused query can say why.
 static CABLE_ASKED: AtomicBool = AtomicBool::new(false);
 /// How the renderer laid out the shown detail list: `button_task` limits

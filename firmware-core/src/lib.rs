@@ -15,6 +15,7 @@ pub mod energy_store;
 pub const APP_BASE: u32 = 0x10000;
 pub mod latch;
 pub mod panel;
+pub mod pd_commands;
 pub mod power_history;
 pub mod ripple;
 pub mod scp;
