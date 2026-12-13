@@ -722,6 +722,18 @@ pub enum LogFocus {
     Confirm,
 }
 
+/// Requirements known before confirmation. The logger still checks the
+/// physical switch and VBUS immediately before each sector erase.
+pub fn log_clear_blocker(recording: bool, passthrough_boot: bool) -> Option<&'static str> {
+    if recording {
+        Some("STOP RECORDING FIRST")
+    } else if !passthrough_boot {
+        Some("RESTART IN OFF/PASS AT 5V")
+    } else {
+        None
+    }
+}
+
 impl Default for SettingsFocus {
     fn default() -> Self {
         Self::Row(Item::default())
@@ -1995,8 +2007,12 @@ impl Navigation {
                 input.settings.log_enabled = !input.settings.log_enabled;
                 (page, None)
             }
-            Page::Settings(SettingsFocus::Logs(LogFocus::Clear)) => {
-                (Page::Settings(SettingsFocus::Logs(LogFocus::Confirm)), None)
+            page @ Page::Settings(SettingsFocus::Logs(LogFocus::Clear)) => {
+                if log_clear_blocker(input.settings.log_enabled, input.passthrough).is_some() {
+                    (page, None)
+                } else {
+                    (Page::Settings(SettingsFocus::Logs(LogFocus::Confirm)), None)
+                }
             }
             // The last step's OK applies the calibration.
             Page::Settings(SettingsFocus::Calibrate(mut wizard)) => {

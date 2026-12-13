@@ -330,9 +330,12 @@ Opened from **Settings → Charging Logs** (Back on Overview).
 - **`START RECORDING` / `STOP RECORDING`**: toggles recording and saves the
   switch to flash so recording resumes in a new session after a reboot until
   stopped.
-- **`CLEAR LOGS`**: opens the `ERASE ALL CHARGING LOGS?` confirmation screen
-  when recording is stopped; hold **OK** alone for 2 s to erase recognized log
-  sectors, or press **Back** to cancel.
+- **`CLEAR LOGS`**: selecting the row shows `STOP RECORDING FIRST` or
+  `RESTART IN OFF/PASS AT 5V` if clearing is blocked. Erasing flash pauses
+  the processor, so the meter must boot without an active PD sink. Moving
+  the switch after boot is not enough. Once ready, press **OK** to open
+  `ERASE ALL CHARGING LOGS?`, then hold **OK** alone for 2 s to erase
+  recognized log sectors, or press **Back** to cancel.
 - **Status line** (cyan): current logger state, such as `READY`, `RECORDING`,
   `RECORDING STOPPED`, `PD FULL - VI RECORDING`, `VI STOPPED - PD FULL`,
   `LOGGER FULL - EXPORT`, or a storage error.
