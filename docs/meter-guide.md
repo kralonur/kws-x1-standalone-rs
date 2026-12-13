@@ -375,9 +375,10 @@ use in the `PROTOCOL` strip along the bottom. The meter starts on it.
   them.
 - **Protocol** (left in the `PROTOCOL` strip, which takes its colour): the
   first of these that applies.
-  - `QC 2.0` / `QC 3.0`: this meter's Quick Charge request, while the
-    charger follows it. Status: the request (`9V`) or the output the steps
-    set (`7.40V`).
+  - `QC 2.0`: this meter's fixed request after VBUS moved halfway to the
+    target. A steady 5 V alone does not establish QC 2.0.
+  - `QC 3.0`: this meter's requested step voltage (`7.40V`), not a
+    measurement. Check VBUS on the QC 3.0 page.
   - `PD`: the charger sent an offer, no contract known yet.
   - `PD 2.0` / `PD 3.0`: fixed PD contract and its PD revision.
   - `PPS`: a PPS contract.
@@ -647,7 +648,10 @@ the requests.
   chosen. The choice is framed. The charger page lists the test's full
   result.
 - **Status pill** on the row it concerns: `WAIT` (handshake), `SETTING`
-  (waiting for VBUS), `ACTIVE`, `IGNORED`, `NO DCP` or `NO QC`.
+  (waiting for VBUS), `ACTIVE` (output moved toward the request), `IGNORED`,
+  `NO DCP` or `NO QC`. `IN RANGE` means the measured voltage matches without
+  evidence of a transition, as when requesting 5 V at 5.09 V. `SENT` means
+  the measurement is inconclusive. Select the same row again to recheck.
 - **`PD MODE` / `the charger ignores QC under PD`**: a PD contract holds the
   charger.
 - **`TESTING THE CHARGER`**: the test runs, with the step it is on

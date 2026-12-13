@@ -343,6 +343,7 @@ mod values {
             6 => QcStatus::Detecting(Stage::StepUp(x)),
             7 => QcStatus::Detecting(Stage::Back),
             8 => QcStatus::Detecting(Stage::Fixed(voltage(x)?)),
+            9 => QcStatus::AtTarget(voltage(x)?),
             _ => return None,
         })
     }
