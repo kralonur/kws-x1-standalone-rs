@@ -219,7 +219,7 @@ holding **Left + Right**. Moving the slider alone does not retry export.
   are omitted.
 - `STATUS.TXT` shows storage use. `No clean-stop marker` describes the log
   format; it does not mean that recording stopped with an error.
-- `STORAGE.BIN` is a copy of the log journal (40 KiB in v0.14.0). It contains
+- `STORAGE.BIN` is a copy of the log journal (40 KiB). It contains
   the saved sessions and snapshots. `firmware.X1C` is a different file used
   for flashing.
 
@@ -238,9 +238,10 @@ You can start a new recording without unplugging.
 
 ### Upgrading from older firmware
 
-Firmware v0.14.0 cannot export PD logs recorded before the format change, and
-older firmware cannot export the compressed logs. v0.14.0 also uses the first
-of the previous six log sectors for code, so updating can overwrite log data.
+Firmware v0.14.0 and newer cannot export PD logs recorded before the format
+change, and older firmware cannot export the compressed logs. If you're
+upgrading from v0.13.x or earlier, the update can overwrite log data because
+the first of the previous six log sectors now holds code.
 Copy the whole drive **before updating**. If legacy PD sectors remain,
 **Info → System → Charging Logs** shows `OLD LOG FORMAT - CLEAR` and
 `STATUS.TXT` lists them as `PD OLD`. Clear logs only after verifying your backup;
@@ -592,7 +593,9 @@ charger's fixed profiles, to request one.
 <img src="../pictures/pps_screen.webp" width="480" alt="PPS screen">
 
 This is the **PPS** screen (tab `PPS` in Trigger): the charger's
-programmable ranges, to request a voltage and current limit.
+programmable ranges, to request a voltage and current limit. If the charger
+offers an SPR PPS range up to 21 V, requests above 20 V in that range stay
+in SPR; they do not require EPR mode.
 
 - **`PPS RANGE`**: each PPS range the charger offers, a line each (the card
   takes one or two), for example `3.30-21.00V  5.00A`: the voltage range and
@@ -704,6 +707,11 @@ screen; see [Quick Charge](protocols.md#quick-charge).
 This is the **SCP** screen (tab `SCP` in Trigger): SuperCharge, to identify
 the charger and set its output voltage and current limit. It is laid out as
 the PPS screen; [SCP](protocols.md#scp) explains the test and the output control.
+
+**Known limitation:** on one tested charger, applying even a 5 V SCP
+request restarted the meter with `ENTERING` still on screen. If this happens,
+leave the load disconnected, check VBUS and use read-only identification
+instead. A restart does not confirm that the request succeeded.
 
 - **`SCP RANGE`**: the voltage range and highest current the charger
   reports, and its rated power when it reports one, for example
