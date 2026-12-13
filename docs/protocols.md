@@ -171,6 +171,11 @@ to 12 V (20 V on a Class B charger), one step per 100 ms scan. OK or Back
 stops adjusting; the output stays where the steps put it while other screens
 show. OK reopens it there, and `OFF` on the QC 2.0 screen ends the steps.
 
+The set voltage counts requested steps, not confirmed changes. VBUS may
+lag while settling or drift by several steps. If `CHECK VBUS` persists,
+stop with `OFF` on QC 2.0 and verify the return to 5 V before starting
+again. The meter never sends extra pulses to compensate for a mismatch.
+
 **Checking the output.** Quick Charge never confirms a request, so the meter
 watches VBUS: a request whose output has not moved halfway after 610 ms (the
 charger's 60 ms filter plus PD's 550 ms supply transition limit) shows

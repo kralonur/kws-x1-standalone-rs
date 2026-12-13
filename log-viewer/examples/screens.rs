@@ -1384,6 +1384,43 @@ mod tests {
         )
     }
 
+    // A completed pulse count must not hide missed steps or an absent reading.
+    #[test]
+    fn qc3_checks_vbus_before_showing_active() {
+        for (mv, expected) in [
+            (Some(6_590), "CHECK VBUS"),
+            (Some(7_100), "CHECK VBUS"),
+            (Some(7_299), "ACTIVE"),
+            (None, "SENT"),
+        ] {
+            let mut canvas = Canvas::new();
+            let mut snapshot = Box::new(Snapshot::EMPTY);
+            snapshot.start(NOT_DETAIL, 0, 0, 1, "test");
+            snapshot.keep_text();
+            canvas.1 = Some(snapshot);
+            ui::draw_qc3(
+                &mut canvas,
+                &tabs(Tab::Qc3, Level::Tabs, false, &mut Vec::new()),
+                &Qc3 {
+                    target_mv: Some(7_200),
+                    adjusting: false,
+                    mode: QcMode::Plain,
+                    status: QcStatus::Stepping(7_200),
+                    qc: probed(),
+                    lines: None,
+                    reading: mv.map(|mv| Reading { mv, ma: 0 }),
+                },
+            );
+            let snapshot = canvas.1.unwrap();
+            let raw = snapshot.chunks(usize::MAX).next().unwrap();
+            let saved = Saved::parse(raw).unwrap();
+            assert!(
+                saved.texts().any(|t| t.text == expected.as_bytes()),
+                "{mv:?}"
+            );
+        }
+    }
+
     fn qc3_untested(canvas: &mut Canvas) -> Result<()> {
         let mut strip = Vec::new();
         ui::draw_qc3(
