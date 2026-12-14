@@ -8,8 +8,8 @@
 
 Standalone SCP, FCP and AFC tests resume across charger restarts while
 leaving PD. Once the handshake succeeds, the meter clears the saved restart
-without waiting for identification to finish. Full scans keep their own
-restart state.
+without waiting for identification to finish. Standalone results stay in RAM.
+Full scans save their stage and findings across required restarts.
 
 ## SCP
 

@@ -2,8 +2,8 @@
 //! (`docs/SAFETY.md`), shared by the settings store and the diagnostic log:
 //! - only the sectors in `SECTORS`; the last sector (0x7e000) is never used,
 //!   it holds the FSWP boot-swap word at 0x7ffdc (HC32F460 RM section 7.9.8);
-//! - program blank words only; only the energy journal may reclaim its pair;
-//!   settings and diagnostic sectors remain append-only;
+//! - program blank words only; only journal rotation or migration can
+//!   reclaim a sector after checking ownership;
 //! - the EFM window (FPMTSW/FPMTEW, RM section 7.6.7) is narrowed to the sector
 //!   for each write and restored afterwards; any error flag fails the write.
 
@@ -31,8 +31,10 @@ pub fn last_failure() -> (u32, u32) {
 pub const SECTOR: usize = 0x2000;
 /// The original settings/statistics sectors this firmware may claim.
 pub const SECTORS: [usize; 6] = [0x7c000, 0x7a000, 0x78000, 0x76000, 0x74000, 0x72000];
-/// Ownership tag shared with the legacy diagnostic log ("KWLG"). Boot
-/// migration recognizes only this tag, never arbitrary occupied sectors.
+/// Normal builds can reclaim retired diagnostic logs; logging builds may
+/// still have an active writer with a cached cursor.
+pub const RECLAIM_LOG: bool = !cfg!(any(feature = "pd-boot-diagnostic", feature = "cable-log"));
+/// Ownership tag shared with the legacy diagnostic log ("KWLG").
 pub const LOG_CLAIM: u32 = 0x4b57_4c47;
 /// Dedicated energy pair, outside code, boot-swap and the first settings
 /// sector. New settings/log allocations skip these even while memory is Off.
@@ -153,6 +155,52 @@ pub unsafe extern "C" fn erase_sector(base: u32) -> u32 {
         faprt.write_volatile(0);
         errors
     }
+}
+
+/// Journal callers must establish ownership and retain a committed copy in
+/// the other sector. Run at boot or with I2C and the panel idle.
+pub fn erase_journal_sector(base: usize) -> bool {
+    if !SECTORS.contains(&base) {
+        return false;
+    }
+    let erase: unsafe extern "C" fn(u32) -> u32 = core::hint::black_box(erase_sector);
+    // SysTick coalesces masked interrupts. Measure erase time with the
+    // independent core cycle counter so integration and protocol
+    // timers do not silently lose roughly 20 ms on every sector rollover.
+    // SAFETY: no task owns DCB/DWT; enabling trace/cycle counting does not
+    // change the SysTick driver or reset an existing debugger counter.
+    let mut core = unsafe { cortex_m::Peripherals::steal() };
+    core.DCB.enable_trace();
+    core.DWT.enable_cycle_counter();
+    let errors = cortex_m::interrupt::free(|_| {
+        use cortex_m::peripheral::{DWT, SCB, SYST};
+        if SCB::is_pendst_pending() {
+            SCB::clear_pendst();
+            embassy_hc32::time_driver::systick_tick();
+        }
+        let period = SYST::get_reload() + 1;
+        let phase = SYST::get_reload() - SYST::get_current();
+        let start = DWT::cycle_count();
+        // SAFETY: the address fence and RAM/interrupt requirements above hold.
+        let errors = unsafe { erase(base as u32) };
+        let elapsed = DWT::cycle_count().wrapping_sub(start);
+        let ticks = (elapsed + phase) / period;
+        // One tick remains pending in hardware and runs on unmask; replay
+        // the others. Driver wakes only set executor flags, never run tasks.
+        for _ in 1..ticks {
+            embassy_hc32::time_driver::systick_tick();
+        }
+        errors
+    });
+    if errors != 0 {
+        note_failure(base, errors);
+        return false;
+    }
+    let blank = blank(base);
+    if !blank {
+        note_failure(base, VERIFY_FAILED);
+    }
+    blank
 }
 
 pub fn write(base: usize, address: usize, words: &[u32]) -> bool {

@@ -19,8 +19,8 @@ use crate::{
     single_wire_drive,
 };
 
-/// This task never awaits display/I2C work. Navigation is retained even when a
-/// press and release both finish during a frame; only the renderer owns pixels.
+/// Navigation is retained even when a press and release both finish during
+/// a frame. Only a potential settings rollover waits for display/I2C idle.
 #[embassy_executor::task]
 pub async fn button_task(
     inputs: [InputPin; 4],
@@ -171,11 +171,20 @@ pub async fn button_task(
         restart_pending |= command == Some(firmware_core::buttons::PdCommand::Restart);
         let save_settings = !input.page.editing() || restart_pending;
         if save_settings || log_changed {
-            if save_settings {
-                store.save(input.settings);
+            let settings = if save_settings {
+                input.settings
             } else {
-                store.save_log_enabled(log_enabled);
-            }
+                store.with_log_enabled(log_enabled)
+            };
+            // Take the display first so a slow frame never holds the I2C
+            // lease. Ordinary appends don't wait for either peripheral.
+            let idle = if store.may_erase(settings) {
+                Some((crate::panel::pause().await, crate::bus::I2C3.lock().await))
+            } else {
+                None
+            };
+            store.save(settings);
+            drop(idle);
             SETTINGS_SAVE.sender().send_if_modified(|current| {
                 let status = store.status();
                 let changed = *current != Some(status);

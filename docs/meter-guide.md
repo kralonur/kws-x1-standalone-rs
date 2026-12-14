@@ -116,16 +116,21 @@ power-up, as does the mode the meter restarts the
 charger into (full scan, cable test, Quick Charge). The chosen profile is not:
 every boot starts at 5 V. `MAX` values live until reset or power-off.
 
-Saving appends an 8-byte record to the meter's original settings area and
-never erases settings sectors. Each 8 KiB sector holds 1023 records; up to four
-are available for new settings/log allocations (about 4000 settings saves without
-diagnostic logs). A calibration takes three records of its own, and a sector
-newly taken into use starts with them. Older builds skip these records, so
-going back to one keeps the other settings. Existing records from older builds are still read. After this
-area fills, settings keep working until power-off but are no longer saved.
-Switching out of PD requires room to save the restart request and clear it
-later. If an older firmware left a request in the last slot, the meter
-ignores it and starts normally. This does not free any settings space.
+Settings reuse two 8 KiB sectors automatically. Most changes append one
+8-byte record. When there isn't room, the meter copies the current settings
+and calibration to the other sector and verifies the copy before switching.
+The previous copy stays intact until the next rollover. No manual clearing is
+needed. Standalone detection results stay in RAM; only scans that continue
+across a restart save their results.
+
+The meter reads older settings. For the second sector it prefers blank space,
+then redundant settings, then an old **firmware diagnostic log** in a normal
+build. This does not clear Charging Logs, page snapshots or energy totals.
+If no safe second sector is available, a full store keeps changes only until
+power-off. A PD-silent restart requires space to clear it later. If older
+firmware left a request without that space, the meter starts normally and
+tries to save the clear. Older firmware does not understand which copy is
+newest after rollover, so downgrading can restore stale settings.
 
 **Energy memory** defaults to **Off**: Ah/Wh and the time reset at every restart and no totals
 are written. Choose **5s, 10s, 30s or 60s** to restore the latest checkpoint and
@@ -1476,7 +1481,7 @@ What this firmware does **not** do, for now:
     pull-up (330 µA for 3 A), CC = 330 µA × R, so R ≈ 5.1 kΩ × 0.92 / 1.68 ≈
     2.8 kΩ.
 - **The chosen profile is not remembered:** every boot starts at 5 V.
-- **About 4000 settings saves** in the device's lifetime (see
-  [What is saved](#what-is-saved)).
+- **Flash wear:** [Settings and energy memory](#what-is-saved) recycle space
+  automatically, but flash has a finite erase life.
 - **Not certified.** Compiling and hand-testing are not USB-IF or safety
   qualification.
