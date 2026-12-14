@@ -40,13 +40,13 @@ meter-ui = { path = "meter-ui" }
 microfft = { version = "0.6.0", default-features = false }
 object = "0.41.1"
 panic-halt = "1.0.0"
-pd-protocol = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "3d5c06833bd63385b6e2d6b42cc7d0e655c63f12" }
-qc-protocol = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "3d5c06833bd63385b6e2d6b42cc7d0e655c63f12" }
+pd-protocol = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "fd8fb7e1b3b0df6a461da8a781a72b94431568c7" }
+qc-protocol = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "fd8fb7e1b3b0df6a461da8a781a72b94431568c7" }
 serde = "1.0.230"
 serde-wasm-bindgen = "0.6.5"
 serde_json = "1.0.157"
 sha2 = "0.11.3"
-single-wire-protocols = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "3d5c06833bd63385b6e2d6b42cc7d0e655c63f12" }
+single-wire-protocols = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "fd8fb7e1b3b0df6a461da8a781a72b94431568c7" }
 tempfile = "3.27.0"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
