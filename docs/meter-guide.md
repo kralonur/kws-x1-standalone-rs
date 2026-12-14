@@ -123,6 +123,9 @@ diagnostic logs). A calibration takes three records of its own, and a sector
 newly taken into use starts with them. Older builds skip these records, so
 going back to one keeps the other settings. Existing records from older builds are still read. After this
 area fills, settings keep working until power-off but are no longer saved.
+Switching out of PD requires room to save the restart request and clear it
+later. If an older firmware left a request in the last slot, the meter
+ignores it and starts normally. This does not free any settings space.
 
 **Energy memory** defaults to **Off**: Ah/Wh and the time reset at every restart and no totals
 are written. Choose **5s, 10s, 30s or 60s** to restore the latest checkpoint and

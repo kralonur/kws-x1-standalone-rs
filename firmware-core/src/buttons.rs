@@ -134,12 +134,13 @@ impl Default for Page {
 }
 
 impl Page {
-    /// Where a boot opens for its saved `screen`: that tab, or, for a Quick
-    /// Charge or AFC tab in a PD-silent boot, its probe, which runs at once.
+    /// A PD-silent restart resumes the requested probe. Otherwise show the saved tab.
     pub fn resume(screen: Screen, silent: bool) -> Self {
         match Tab::from(screen) {
             Tab::Qc2 if silent => Self::Open(Open::Probe(QcPage::Qc2)),
             Tab::Qc3 if silent => Self::Open(Open::Probe(QcPage::Qc3)),
+            Tab::Scp if silent => Self::Open(Open::Scp),
+            Tab::Fcp if silent => Self::Open(Open::Fcp),
             Tab::Afc if silent => Self::Open(Open::Afc),
             tab => Self::Tabs(tab),
         }
