@@ -21,6 +21,7 @@ use crate::snapshot::{self, Snapshot};
 use crate::{config as pd_cc, observation as pd, service as pd_service};
 use embedded_hal_async::{delay::DelayNs, i2c::I2c};
 use pd_cc::ConfigRegister;
+use pd_protocol::pd_partner::{PartnerQuery, Reply, query_answer, query_request};
 use pd_protocol::pd_rx::Sop;
 use pd_protocol::pd_spr::{
     EPR_ENTER_FAILED, EPR_ENTER_SUCCEEDED, EPR_EXIT, EPR_KEEP_ALIVE_BODY, EPR_KEEP_ALIVE_HEADER,
@@ -30,6 +31,42 @@ use usbpd_traits::{Driver, DriverRxError, DriverTxError};
 
 mod tx;
 use tx::PendingTx;
+
+// SOP Source/DFP roles (Table 6.2). This sink never swaps either role.
+const SOURCE_DFP: u16 = header::POWER_ROLE | header::DATA_ROLE;
+
+/// Get_Battery_Cap, exactly one object (Tables 6.47, 6.53). Check the roles
+/// before adapting a copy to the shared Sink/UFP request validator.
+fn source_battery_request(message: &[u8]) -> bool {
+    let Ok(mut request) = <[u8; 6]>::try_from(message) else {
+        return false;
+    };
+    let h = u16::from_le_bytes([request[0], request[1]]);
+    if h & SOURCE_DFP != SOURCE_DFP {
+        return false;
+    }
+    request[..2].copy_from_slice(&(h & !SOURCE_DFP).to_le_bytes());
+    // The outgoing validator requires zero padding. For this received
+    // request only, byte 5 lies beyond the single battery reference; the
+    // validator still checks Data Size = 1 and the reference itself.
+    request[5] = 0;
+    matches!(
+        query_request(&request),
+        Some(PartnerQuery::BatteryCapabilities(_))
+    )
+}
+
+/// Only the immediately following MessageID (including wrap) can close the
+/// interrupted exchange. No retransmission, Not_Supported or partial Chunk.
+fn interrupted_source_answer(request: u16, message: &[u8]) -> bool {
+    let [low, high, ..] = *message else {
+        return false;
+    };
+    let h = u16::from_le_bytes([low, high]);
+    let next = header::message_id(PendingTx::header_id(request) + 1) & header::MESSAGE_ID;
+    h & (SOURCE_DFP | header::MESSAGE_ID) == SOURCE_DFP | next
+        && query_answer(PartnerQuery::SourceCapabilitiesExtended, message) == Reply::Answer
+}
 
 /// Board policy and physical observations supplied by the caller. No sensor,
 /// power-on baseline, pin topology or nonstandard AMS override is assumed.
@@ -100,6 +137,8 @@ const PPS_STATUS_ANSWER_MS: u64 = usbpd_traits::SENDER_RESPONSE_MS;
 /// The same window for the answer to an information request (`pd_partner`)
 /// and to EPR_Get_Source_Cap.
 const QUERY_ANSWER_MS: u64 = usbpd_traits::SENDER_RESPONSE_MS;
+/// Maximum tReceiverResponse in ms (USB PD Table 7.9), from our query's GoodCRC.
+const RECEIVER_RESPONSE_MS: u64 = 15;
 /// Window after a Chunk request's GoodCRC for that Chunk: tChunkSenderResponse
 /// is 24-30 ms (Table 6.68); the engine's SenderResponseTimer bounds the whole
 /// answer, so the same selected value is used.
@@ -368,7 +407,7 @@ pub struct Session<'a, B: I2c, D, C, P: Platform> {
     // Get_PPS_Status acknowledged: its answer window ends at this time.
     pps_status_until: Option<u64>,
     // An information request acknowledged: its answer window and which request.
-    query_until: Option<(u64, pd_protocol::pd_partner::PartnerQuery)>,
+    query_until: Option<(u64, PartnerQuery)>,
     // EPR_Get_Source_Cap or a Chunk request acknowledged: the answer window
     // ends at this time, and the Chunk of EPR_Source_Capabilities due next.
     epr_until: Option<u64>,
@@ -1267,7 +1306,7 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
                 .selection
                 .is_some_and(|s| !s.request_in_flight() && s.established_target().is_some());
         let query = query_ready
-            .then(|| pd_protocol::pd_partner::query_request(bytes))
+            .then(|| query_request(bytes))
             .flatten()
             .filter(|&query| {
                 !pd_protocol::pd_partner::is_port_query(query)
@@ -1719,6 +1758,30 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
             || self.pps_status_until.is_some_and(|until| now < until)
             || self.epr_until.is_some_and(|until| now < until)
     }
+    /// Get_Battery_Cap can cross Get_Source_Cap_Extended. With GoodCRC alone
+    /// both packets may already be queued. With I_TXSENT, service RX through
+    /// tReceiverResponse so the reply doesn't race our Soft_Reset.
+    async fn finish_interrupted_query(&mut self, request: u16) -> Result<(), Error<B::Error>> {
+        let ack = self.t_ack.ok_or(Error::UnexpectedAck)?;
+        while self.queue[0].is_none()
+            && self.clock.now_ms().saturating_sub(ack) < RECEIVER_RESPONSE_MS
+        {
+            self.delay.delay_ms(1).await;
+            if let Some(packet) = self.poll().await? {
+                self.enqueue(packet)?;
+            }
+        }
+        if let Some(reply) = &self.queue[0]
+            && reply.frame().sop() == Sop::Partner
+            && interrupted_source_answer(request, reply.message())
+        {
+            // This is the interrupted query's terminal response, not a new
+            // AMS. Policy still sees the interrupt, not this data. Soft_Reset
+            // still requires both gates and the normal clean boundary.
+            self.dequeue();
+        }
+        Ok(())
+    }
     /// Abandon the AMS in progress for a Soft Reset (sections 7.1.1, 9.2.5.2).
     fn begin_reset(&mut self) {
         self.contract_object = None;
@@ -1954,11 +2017,11 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
                 if self.bist_test_data {
                     continue;
                 }
-                let length = packet.bytes().len() - 5; // exclude SOP token and CRC
+                let length = packet.message().len();
                 if buffer.len() < length {
                     return Err(Error::Peer);
                 }
-                buffer[..length].copy_from_slice(&packet.bytes()[1..1 + length]);
+                buffer[..length].copy_from_slice(packet.message());
                 let header = packet.frame().header();
                 // Normalize only the policy-engine copy, after CRC validation.
                 // Packet/observation headers retain the actual wire bits.
@@ -2166,10 +2229,19 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
                     // Not_Supported (`pd_partner::query_answer`); it is never
                     // answered. Another well-formed Message at this revision is a
                     // Protocol Error; a malformed answer fails closed.
-                    use pd_protocol::pd_partner::{Reply, query_answer};
                     match query_answer(query, &buffer[..length]) {
                         Reply::Answer | Reply::NotSupported | Reply::Nak | Reply::Busy => {}
                         Reply::Other if same_revision => {
+                            // Only the first fixed 5 V PDO in SPR, never a power
+                            // transition or an EPR session.
+                            if query == PartnerQuery::SourceCapabilitiesExtended
+                                && self.contract_object == Some(1)
+                                && !self.epr_wire.active()
+                                && packet.frame().sop() == Sop::Partner
+                                && source_battery_request(packet.message())
+                            {
+                                self.finish_interrupted_query(header).await?;
+                            }
                             self.protocol_error()?;
                             return Ok(length);
                         }
@@ -3124,7 +3196,37 @@ impl<B: GatedBus, D: Waiter, C: Clock, P: Platform> Driver for Session<'_, B, D,
 
 #[cfg(test)]
 mod tests {
-    use super::{STOP_HOLD_MS, stop_hold_elapsed};
+    use super::{
+        STOP_HOLD_MS, interrupted_source_answer, source_battery_request, stop_hold_elapsed,
+    };
+
+    // Only the exact interrupted exchange may free a queued packet before reset.
+    #[test]
+    fn crossed_battery_request_requires_the_next_complete_source_answer() {
+        // Captured PD3 headers: Get_Battery_Cap ID 6, Source_Capabilities_Extended
+        // ID 7. Representative Chunk 0 bodies: battery 0 and a 24-byte SCEDB.
+        let request = [0xa3, 0x9d, 1, 0x80, 0, 0];
+        let mut reply = [0; 30];
+        reply[..4].copy_from_slice(&[0xa1, 0xff, 24, 0x80]);
+        let header = u16::from_le_bytes([request[0], request[1]]);
+        assert!(source_battery_request(&request));
+        // A nonzero pad must not strand the reply in the queue before reset.
+        assert!(source_battery_request(&[0xa3, 0x9d, 1, 0x80, 0, 1]));
+        assert!(!source_battery_request(&[0xa3, 0x9d, 1, 0x80, 0xff, 1]));
+        assert!(interrupted_source_answer(header, &reply));
+
+        assert!(!source_battery_request(&[0xa3, 0x9d, 2, 0x80, 0, 1]));
+        assert!(!interrupted_source_answer(header, &request));
+        assert!(!interrupted_source_answer(header, &[0xb0, 0x0f])); // Not_Supported
+        reply[2] = 23; // short SCEDB
+        assert!(!interrupted_source_answer(header, &reply));
+        reply[2] = 24;
+        reply[1] = 0xfd; // ID 6 repeated
+        assert!(!interrupted_source_answer(header, &reply));
+        reply[1] = 0xf1; // ID 0 only follows ID 7
+        assert!(!interrupted_source_answer(header, &reply));
+        assert!(interrupted_source_answer(0x9fa3, &reply));
+    }
 
     // A navigation tap must not reach the stop path, which exits EPR to 5 V.
     #[test]

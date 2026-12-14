@@ -3,6 +3,8 @@
 
 /// Message Type, bits 4:0.
 pub const MESSAGE_TYPE: u16 = 0x001f;
+/// Port Data Role (SOP), bit 5.
+pub const DATA_ROLE: u16 = 0x0020;
 /// Specification Revision, bits 7:6.
 pub const SPEC_REVISION: u16 = 0x00c0;
 /// Port Power Role (SOP) or Cable Plug (SOP'/SOP''), bit 8.
