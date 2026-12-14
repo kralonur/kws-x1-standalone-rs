@@ -6,6 +6,10 @@
 - [Quick Charge](#quick-charge)
 - [Full charger offer and 5 A without a cable](#full-charger-offer-and-5-a-without-a-cable)
 
+Standalone SCP, FCP and AFC tests consume the restart request at startup.
+Unplugging during detection or after it returns the next connection to normal
+PD operation. A full charger scan still resumes its interrupted stage.
+
 ## SCP
 
 The [SCP screen](meter-guide.md#11-scp) shows each field. Open **Trigger → SCP** and press OK. Under PD, the first OK switches to a

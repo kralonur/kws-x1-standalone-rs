@@ -133,7 +133,7 @@ pub enum NextBoot {
     CableTest,
     /// PD silent: the sink holds Rd but never acknowledges the charger, so a
     /// USB-C charger falls back to its non-PD mode, where it takes Quick
-    /// Charge requests. Kept until OK on a PD tab leaves it.
+    /// Charge requests. Only QC probes persist across charger restarts.
     QuickCharge,
     /// The full charger scan's first part: PD silent, the Quick Charge probe
     /// runs. Kept until it ends (a charger may restart the meter meanwhile),
@@ -168,8 +168,10 @@ impl NextBoot {
     }
 
     /// The mode lasts one boot, which clears it before any task starts.
-    fn one_boot(self) -> bool {
+    fn one_boot(self, resume: Option<Screen>) -> bool {
         matches!(self, Self::CableTest | Self::ScanPd)
+            || (self == Self::QuickCharge
+                && matches!(resume, Some(Screen::Scp | Screen::Fcp | Screen::Afc)))
     }
 }
 
@@ -565,7 +567,7 @@ impl Settings {
     /// Consume one-boot requests and clear the resume screen unless the mode
     /// outlasts the charger's restarts.
     pub fn finish_boot(&mut self) {
-        if self.next_boot.one_boot() {
+        if self.next_boot.one_boot(self.resume) {
             self.next_boot = NextBoot::Normal;
         }
         if self.next_boot == NextBoot::Normal {

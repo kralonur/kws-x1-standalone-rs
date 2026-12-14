@@ -148,6 +148,32 @@ fn failed_claim_failed_record_and_full_storage_never_report_saved() {
 }
 
 #[test]
+fn standalone_wire_probe_is_consumed_before_detection_can_lose_power() {
+    use firmware_core::settings::{NextBoot, Screen};
+    use settings_store::Store;
+
+    let _turn = flash_turn();
+    for screen in [Screen::Scp, Screen::Fcp, Screen::Afc] {
+        flash::reset(flash::BLANK, usize::MAX);
+        let (mut store, saved) = Store::open();
+        let mut settings = saved.unwrap_or_default();
+        settings.set_next_boot(NextBoot::QuickCharge, Some(screen));
+        assert!(store.save(settings));
+
+        let (mut store, saved) = Store::open();
+        let mut settings = saved.unwrap();
+        assert_eq!(settings.resume, Some(screen));
+        settings.finish_boot();
+        assert!(store.save(settings));
+
+        // Unplug before any probe result or button update is saved.
+        let reconnected = Store::open().1.unwrap();
+        assert_eq!(reconnected.next_boot, NextBoot::Normal);
+        assert_eq!(reconnected.resume, None);
+    }
+}
+
+#[test]
 fn recording_stays_enabled_after_boot_until_stopped() {
     use firmware_core::settings::NextBoot;
     use settings_store::Store;
