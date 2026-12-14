@@ -194,6 +194,17 @@ talking line and the listen is skipped, as the source firmware decided from
 its CC voltages, so the session can acknowledge the charger's early SOP'
 Discover Identity requests.
 
+At the default SPR 5 V contract, a Source can interrupt Get_Source_Cap_Extended
+with Get_Battery_Cap and then immediately send Source_Capabilities_Extended.
+This is still a Protocol Error (Table 7.1). Before Soft_Reset the PHY checks
+the next queued packet, or polls through tReceiverResponse from the query's
+GoodCRC. Only a complete PD3 Source/DFP answer with the next MessageID after
+a validated battery request is accounted for as the interrupted query's reply.
+Only this overlap check ignores the request's final padding byte. It still
+requires a one-byte payload and a valid battery reference. The reply contents
+are not used. Other queued traffic still blocks reset, and the contract must
+be renegotiated through the usual checks.
+
 SOP Soft_Reset is independently gated in policy and PHY. Hard Reset is allowed
 only in validated mandatory cases, the user-started cable test restart below
 and leaving a silent boot (above), never the optional SinkWaitCapTimer case

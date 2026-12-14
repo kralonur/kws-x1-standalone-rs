@@ -30,6 +30,10 @@ impl Packet {
     pub fn bytes(&self) -> &[u8] {
         &self.bytes[..self.length]
     }
+    /// PD header and body without the FIFO's SOP token or four-byte CRC.
+    pub(crate) fn message(&self) -> &[u8] {
+        &self.bytes[1..self.length - 4]
+    }
     /// Invariant: a `Packet` is only built after its bytes decoded. Admitting
     /// extended frames on every address cannot reject them again: the flags
     /// only gate frames whose Extended bit was already admitted.
