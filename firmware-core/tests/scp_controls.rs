@@ -65,6 +65,30 @@ fn scp_is_explicit_and_repeated_attempts_ignore_old_results() {
 }
 
 #[test]
+fn only_pd_silent_resume_starts_scp_or_fcp_detection() {
+    for (screen, tab) in [(Screen::Scp, Tab::Scp), (Screen::Fcp, Tab::Fcp)] {
+        assert_eq!(Page::resume(screen, false), Page::Tabs(tab));
+        let saved = Settings {
+            next_boot: NextBoot::QuickCharge,
+            resume: Some(screen),
+            ..Settings::default()
+        };
+        let mut nav = Navigation::new(Page::resume(screen, true), saved);
+        nav.set_silent(true, false);
+        let input = nav.update(0).0;
+        let probe = if screen == Screen::Scp {
+            QcTarget::Scp(input.scp_attempt)
+        } else {
+            QcTarget::Fcp(input.fcp_attempt)
+        };
+        assert_eq!(input.qc_request(), Some(probe));
+        let cancelled = tap(&mut nav, BACK);
+        assert_eq!(cancelled.qc_request(), None);
+        assert_eq!(cancelled.settings.next_boot, NextBoot::Normal);
+    }
+}
+
+#[test]
 fn live_pd_and_passthrough_exclude_digital_detection() {
     let mut nav = Navigation::new(Page::Tabs(Tab::Scp), Settings::default());
     tap(&mut nav, OK);

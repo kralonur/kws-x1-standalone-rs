@@ -9,7 +9,7 @@
 ## SCP
 
 The [SCP screen](meter-guide.md#11-scp) shows each field. Open **Trigger → SCP** and press OK. Under PD, the first OK switches to a
-PD-silent boot; press OK on SCP again to test. The probe performs BC1.2 entry,
+PD-silent boot and starts SCP detection automatically. The probe performs BC1.2 entry,
 checks its D+ drive against 2.6–3.0 V, then reads adapter type 0x7E, with
 0x80/0x81 fallback when appropriate, and the read-only rating registers
 (voltage and current ranges, steps and rated power). Each read gets up to
@@ -58,7 +58,7 @@ in the charging-protocols workspace. Its source is selected in the root
 ## FCP
 
 The [FCP screen](meter-guide.md#12-fcp) shows each field. Open **Trigger → FCP** and press OK. Under PD, the first OK switches to a
-PD-silent boot; press OK on FCP again to test. The probe uses the same entry
+PD-silent boot and starts FCP detection automatically. The probe uses the same entry
 and line checks as SCP, then reads the charger's FCP capability (0x21), each
 output voltage it lists (0x30 onwards) and its rated power (0x22). A charger
 that rejects those registers or lists voltages out of order shows `NO FCP`
