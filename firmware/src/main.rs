@@ -765,12 +765,12 @@ async fn main(spawner: Spawner) {
     // cycle), with its request verifiably cleared first. A reset during that
     // clear, or any other reset without power loss, cannot repeat it: that
     // boot runs normally and the button task clears the request once up.
-    // Standalone SCP/FCP/AFC probes also require a verified one-shot clear.
-    // QC probes and full scans keep their request across charger restarts.
+    // The silent modes stay until left: a charger may restart the meter
+    // before it gives up on PD.
     let powered_up = reset_flags() & RESET_WITHOUT_POWER_LOSS == 0;
     let boot = match requested {
         NextBoot::CableTest if !(powered_up && cleared) => NextBoot::Normal,
-        _ if requested != settings.next_boot && !cleared => NextBoot::Normal,
+        NextBoot::ScanPd if !cleared => NextBoot::Normal,
         requested => requested,
     };
     let cable_test_skipped = requested == NextBoot::CableTest && boot != NextBoot::CableTest;
@@ -965,6 +965,7 @@ async fn main(spawner: Spawner) {
     spawner.spawn(tasks::lines::line_task(line_adc, qc_trigger).expect(ONE_SPAWN));
     spawner.spawn(ripple::run(ripple_adc, clocks.pclk[2]).expect(ONE_SPAWN));
     spawner.spawn(
-        tasks::buttons::button_task(button_inputs, store, settings, boot, resume).expect(ONE_SPAWN),
+        tasks::buttons::button_task(button_inputs, store, settings, requested, resume)
+            .expect(ONE_SPAWN),
     );
 }

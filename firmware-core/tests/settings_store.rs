@@ -148,7 +148,8 @@ fn failed_claim_failed_record_and_full_storage_never_report_saved() {
 }
 
 #[test]
-fn standalone_wire_probe_is_consumed_before_detection_can_lose_power() {
+fn wire_probe_survives_pd_restarts_but_not_unplug_after_entry() {
+    use firmware_core::buttons::{Navigation, Page};
     use firmware_core::settings::{NextBoot, Screen};
     use settings_store::Store;
 
@@ -160,13 +161,22 @@ fn standalone_wire_probe_is_consumed_before_detection_can_lose_power() {
         settings.set_next_boot(NextBoot::QuickCharge, Some(screen));
         assert!(store.save(settings));
 
-        let (mut store, saved) = Store::open();
-        let mut settings = saved.unwrap();
-        assert_eq!(settings.resume, Some(screen));
-        settings.finish_boot();
-        assert!(store.save(settings));
+        // The charger cycles power once before it accepts the handshake.
+        for settled in [false, true] {
+            let (mut store, saved) = Store::open();
+            let mut settings = saved.unwrap();
+            assert_eq!(settings.next_boot, NextBoot::QuickCharge);
+            assert_eq!(settings.resume, Some(screen));
+            settings.finish_boot();
+            assert!(store.save(settings));
+            let mut nav = Navigation::new(Page::resume(screen, true), settings);
+            nav.set_silent(true, settled);
+            let input = nav.update(0).0;
+            assert!(input.qc_request().is_some());
+            assert!(store.save(input.settings));
+        }
 
-        // Unplug before any probe result or button update is saved.
+        // Unplug during identification, before the result is saved.
         let reconnected = Store::open().1.unwrap();
         assert_eq!(reconnected.next_boot, NextBoot::Normal);
         assert_eq!(reconnected.resume, None);

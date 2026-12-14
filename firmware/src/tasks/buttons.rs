@@ -78,13 +78,27 @@ pub async fn button_task(
         navigation.set_selectable(observation.spr.is_some() && observation.capabilities.is_some());
         navigation.set_passthrough(observation.pc13_high == Some(true));
         navigation.set_cable_test(observation.listen.is_some(), observation.cable_test);
-        navigation.set_silent(observation.quick_charge, observation.silent_settled);
+        let status = qc_updates.try_get();
+        // Keep the request across the charger's PD retries. Once D− entry
+        // succeeds, a new attachment must not repeat this standalone probe.
+        let reading = matches!(
+            status,
+            Some(
+                qc_drive::Status::Scp(_, single_wire_drive::Status::Reading)
+                    | qc_drive::Status::Fcp(_, single_wire_drive::Status::Reading)
+                    | qc_drive::Status::Afc(_, single_wire_drive::Status::Reading)
+            )
+        );
+        navigation.set_silent(
+            observation.quick_charge,
+            observation.silent_settled || reading,
+        );
         if let Some((_, view)) = DETAIL_VIEW.try_get() {
             navigation.set_list_end(view.end);
         }
         navigation.set_mean(METER_MEAN.try_get().flatten());
         // The scan's Quick Charge part ends with the probe's result.
-        let scan_end = match qc_updates.try_get() {
+        let scan_end = match status {
             Some(qc_drive::Status::Detected(report)) => {
                 navigation.finish_probe(report);
                 navigation.finish_scan(QcFindings::Detected(report))
