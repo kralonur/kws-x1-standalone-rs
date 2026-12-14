@@ -732,8 +732,7 @@ async fn main(spawner: Spawner) {
     // and the carried Quick Charge result are cleared here, before any task:
     // the flash write masks interrupts, which must not happen in the PD
     // session's start window, when the charger asks the cable question.
-    let (mut store, saved) = settings_store::Store::open();
-    let mut settings = saved.unwrap_or_default();
+    let (mut store, mut settings) = settings_store::Store::open_for_boot();
     let requested = settings.next_boot;
     let resume = settings.resume;
     // A normal new attachment must not inherit another charger's results.

@@ -6,7 +6,9 @@
 //! never depends on older ones. Older builds skip records they do not know.
 
 use firmware_core::calibration::{FIELDS, Found};
-use firmware_core::settings::{AfcFindings, FcpFindings, ScpFindings, Settings, TimerMode};
+use firmware_core::settings::{
+    AfcFindings, FcpFindings, NextBoot, ScpFindings, Settings, TimerMode,
+};
 use single_wire_protocols::scp::Capabilities;
 
 use crate::flash::{BLANK, ENERGY_SECTORS, SECTOR, SECTORS, blank, read, write};
@@ -133,6 +135,21 @@ fn candidates() -> impl Iterator<Item = usize> {
     SECTORS.iter().rev().copied()
 }
 
+/// Only claim sectors after the newest claim in boot scan order. An earlier
+/// blank sector would be shadowed by the records that follow it.
+fn next_sector() -> Option<usize> {
+    let end = SECTORS
+        .iter()
+        .position(|&base| read(base) == CLAIM)
+        .unwrap_or(SECTORS.len());
+    SECTORS[..end]
+        .iter()
+        .rev()
+        .copied()
+        .filter(|base| !ENERGY_SECTORS.contains(base))
+        .find(|&base| blank(base))
+}
+
 impl Store {
     /// Find the saved settings. Sectors are claimed in `candidates` order, so
     /// reading them in that order leaves the newest records, and only the last
@@ -167,6 +184,24 @@ impl Store {
             status: Status::Saved,
         };
         (store, loaded)
+    }
+
+    /// A silent request left by older firmware cannot be consumed on a full
+    /// journal. Start normally without discarding any user settings. Keep the
+    /// actual record in the store so the failed clear remains visible.
+    pub fn open_for_boot() -> (Self, Settings) {
+        let (store, saved) = Self::open();
+        let mut settings = saved.unwrap_or_default();
+        if settings.next_boot.silent() && !store.has_space(1) {
+            settings.set_next_boot(NextBoot::Normal, None);
+        }
+        (store, settings)
+    }
+
+    fn has_space(&self, records: usize) -> bool {
+        self.next
+            .is_some_and(|(base, slot)| slot + RECORD * records <= base + SECTOR)
+            || next_sector().is_some()
     }
 
     pub fn status(&self) -> Status {
@@ -229,6 +264,12 @@ impl Store {
         let all = &all[..all_count];
         let changed = &changed[..changed_count];
         self.attempted = settings;
+        // Reserve a settings record to leave silent mode, even if the
+        // requested mode already matches a stale record on flash.
+        if settings.next_boot.silent() && !self.has_space(changed.len() + 1) {
+            self.status = Status::NoSpace;
+            return false;
+        }
         if changed.is_empty() {
             self.status = Status::Saved;
             return true;
@@ -250,13 +291,10 @@ impl Store {
                     }
                     self.next = None;
                 }
-                let claimed = candidates()
-                    .filter(|base| !ENERGY_SECTORS.contains(base))
-                    .find(|&base| blank(base))
-                    .and_then(|base| {
-                        self.status = Status::WriteFailed;
-                        write(base, base, &[CLAIM]).then_some(base)
-                    });
+                let claimed = next_sector().and_then(|base| {
+                    self.status = Status::WriteFailed;
+                    write(base, base, &[CLAIM]).then_some(base)
+                });
                 let Some(base) = claimed else {
                     self.next = None;
                     return false;

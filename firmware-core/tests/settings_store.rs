@@ -147,6 +147,57 @@ fn failed_claim_failed_record_and_full_storage_never_report_saved() {
     assert_eq!(Store::open().1, Some(changed));
 }
 
+// A silent restart must leave room to clear itself. Older firmware could
+// put a probe in the final slot, replaying it on every attachment.
+#[test]
+fn full_settings_cannot_trap_a_meter_in_scp() {
+    use firmware_core::settings::{NextBoot, Screen, Settings};
+    use settings_store::{Status, Store};
+
+    let _turn = flash_turn();
+    // Start with a single usable sector and fill all but its final record.
+    flash::reset(flash::BLANK, usize::MAX);
+    for &base in &flash::SECTORS[1..] {
+        assert!(flash::write(base, base, &[0]));
+    }
+    let (mut store, _) = Store::open();
+    let mut settings = Settings {
+        brightness: 3,
+        ..Settings::default()
+    };
+    assert!(store.save(settings));
+    // Stop when the second-to-last 8-byte record has been written.
+    while flash::read(flash::SECTOR - 16) == flash::BLANK {
+        settings.brightness ^= 1;
+        assert!(store.save(settings));
+    }
+    let mut probe = settings;
+    probe.set_next_boot(NextBoot::QuickCharge, Some(Screen::Scp));
+    assert!(!store.save(probe));
+    assert_eq!(store.status(), Status::NoSpace);
+    assert_eq!(Store::open().1, Some(settings));
+
+    // Reproduce a legacy request already committed in that slot.
+    let word = probe.encode();
+    assert!(flash::write(0, flash::SECTOR - 8, &[word, !word]));
+    let (mut store, boot) = Store::open_for_boot();
+    assert_eq!(boot, settings);
+    assert!(!store.save(boot));
+    assert_eq!(store.status(), Status::NoSpace);
+    assert!(!store.save(probe));
+    assert_eq!(Store::open_for_boot().1, settings);
+
+    // Even blank sectors cannot hold a clear if the boot reader visits
+    // them before the full sector. Never report such a write as saved.
+    let full: Vec<_> = (0..flash::SECTOR).step_by(4).map(flash::read).collect();
+    flash::reset(flash::BLANK, usize::MAX);
+    assert!(flash::write(0, 0, &full));
+    let (mut store, boot) = Store::open_for_boot();
+    assert_eq!(boot, settings);
+    assert!(!store.save(boot));
+    assert_eq!(store.status(), Status::NoSpace);
+}
+
 #[test]
 fn wire_probe_survives_pd_restarts_but_not_unplug_after_entry() {
     use firmware_core::buttons::{Navigation, Page};
