@@ -36,6 +36,12 @@ static DISPLAY: embassy_sync::mutex::Mutex<
     embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex,
     Option<Spi>,
 > = embassy_sync::mutex::Mutex::new(None);
+
+/// Prevent a new display DMA while a journal erase masks interrupts.
+pub async fn pause() -> impl Drop {
+    DISPLAY.lock().await
+}
+
 impl Bus for Spi {
     async fn idle(&mut self) -> bool {
         self.driver.flush().await.is_ok()

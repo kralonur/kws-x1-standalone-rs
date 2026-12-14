@@ -13,7 +13,7 @@ pub fn lines() -> Lines {
     hex(&mut lines[1], 10, 5, address);
     for (row, base) in lines[2..].iter_mut().zip(SECTORS.iter().rev().copied()) {
         // Sector base, first word, then number of erased words (hex).
-        // A sector is claimable only when all 0x0800 words are erased.
+        // This counts blank words, not the journal's reusable capacity.
         put(row, b"00000 00000000 FREE 0000");
         hex(row, 0, 5, base as u32);
         hex(row, 6, 8, flash::read(base));

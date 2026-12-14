@@ -1,7 +1,7 @@
 //! `pd-boot-diagnostic` only (`docs/SAFETY.md`). A restart loses the
 //! screen and RAM (RSTF0 = PORF), so PD progress is appended to flash and the
 //! next boot shows the previous boot's last entry. It writes through
-//! `crate::flash` (append-only, never erased), only into a sector of `SECTORS`
+//! `crate::flash` (append-only while logging), only into a sector of `SECTORS`
 //! that is entirely blank or already claimed by this log; any error flag
 //! stops the log.
 
@@ -91,7 +91,7 @@ fn used_end(base: usize) -> usize {
 /// Once, early in `main`: report the newest boot's last entry from all
 /// claimed sectors, number this boot, and pick where it writes: the sector
 /// holding the newest boot if it has room, else another claimed sector with
-/// room, else a blank one, claimed now (never erased).
+/// room, else a blank one, claimed now. Logging never erases a sector.
 pub fn start() {
     let boot_of = |words: &[u32; 8]| (words[0] >> 8) as u16;
     let claimed = |base: usize| read(base) == CLAIM;
@@ -147,22 +147,27 @@ pub fn start() {
         transfer_ms: if fatal { 0 } else { w[3] as u8 },
         delay_over_ms: if fatal { 0 } else { (w[3] >> 8) as u8 },
     });
+    // A reset during settings rotation can leave its reserved partner
+    // looking blank or still carrying a diagnostic claim.
+    let spare = crate::settings_store::Pair::newest().map(|pair| pair.spare);
+    let available = |base: &usize| !ENERGY_SECTORS.contains(base) && Some(*base) != spare;
     let room = |base: usize| used_end(base) + ENTRY_LEN <= base + SECTOR;
     let base = last_boot
         .map(|(_, base)| base)
-        .filter(|&base| !ENERGY_SECTORS.contains(&base) && room(base))
+        .filter(available)
+        .filter(|&base| room(base))
         .or_else(|| {
             SECTORS
                 .iter()
                 .copied()
-                .filter(|base| !ENERGY_SECTORS.contains(base))
+                .filter(available)
                 .find(|&base| claimed(base) && room(base))
         })
         .or_else(|| {
             SECTORS
                 .iter()
                 .copied()
-                .filter(|base| !ENERGY_SECTORS.contains(base))
+                .filter(available)
                 .find(|&base| blank(base) && write(base, base, &[CLAIM]))
         });
     let boot = last_boot.map_or(1, |(b, _)| b.wrapping_add(1));

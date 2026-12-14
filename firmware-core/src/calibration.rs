@@ -239,6 +239,11 @@ impl Found {
         self.0.iter().any(Option::is_some)
     }
 
+    /// Every field has a record here, without relying on an earlier sector.
+    pub fn complete(self) -> bool {
+        self.0.iter().all(Option::is_some)
+    }
+
     pub fn calibration(self) -> Calibration {
         let [zero_ua, current_ppm, voltage_ppm] = self.0.map(|field| field.unwrap_or(0));
         Calibration {

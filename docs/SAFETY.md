@@ -332,25 +332,44 @@ its expected hash before using it and shows a missing-code screen if it does
 not match. See [update recovery](flashing.md#recover-from-an-interrupted-update).
 Matching hashes do not establish runtime safety or authorize flashing.
 
-Normal firmware saves settings (brightness, rotation, energy-memory interval)
-and does not program the diagnostic log. Settings and logs use the same
-append-only writer: blank words only in blank or already-claimed sectors from
-`0x72000` through `0x7c000`, never erase settings or active diagnostic sectors,
-and never use the final `0x7e000` boot-swap sector. New allocations reserve
-`0x78000` and `0x7a000` for the energy journal. Legacy diagnostic sectors inside
-that pair are migrated at boot as described below; settings or unknown contents
-block initialization instead of being erased. Diagnostic writes exclude the
-pair even when a legacy log remains there; existing logs may be read before
-migration. Settings search from `0x72000` up, the log from `0x7c000` down, each
-with its own claim.
-A settings save appends one 8-byte record once a changed value stops being
-edited. Four sectors remain for new settings/log allocations; exhausted settings
-stay in RAM. Failed attempts are cached as failures, never subsequently reported
-as successful just because the attempted value is unchanged. The settings page
-shows storage-full versus write-failure status. Old settings decode with energy
-memory Off. Startup applies the saved brightness to PWM immediately, rather
-than initializing PWM to 60% while the renderer assumes the saved level is
-already applied.
+Settings, diagnostic logs and energy memory use only the sectors from
+`0x72000` through `0x7c000`, never the final `0x7e000` boot-swap sector.
+New settings and diagnostic allocations exclude the energy pair at `0x78000`
+and `0x7a000`. A legacy settings claim there is read-only. Diagnostic builds
+append from the high end and skip the reserved settings partner, even after
+an interrupted move. Normal builds do not append diagnostics.
+
+Settings append changed 8-byte records (a word and its complement) after
+editing. Boot reads legacy `KWST` sectors in ascending address order, ignoring
+incomplete records. Writes go after the last occupied record, never into a
+hole. Only scan continuations persist protocol findings. A silent restart
+reserves room for its cancellation, including companion records. A stale
+request without that room is ignored at boot.
+
+On rollover, prefer a blank sector, then a legacy settings sector whose
+removal leaves the same decoded settings and calibration, and finally, only
+in non-logging builds, a retired `KWLG` diagnostic sector. These are separate
+from Charging Logs and snapshots. The unused second header word holds the
+partner index and generation with their complements. Generation zero on a
+surviving legacy claim reserves the destination before erase; boot still
+merges the legacy records, excluding that destination. If no header can
+hold this intent (e.g. a torn word), recycling an older settings sector also
+requires a complete independent source. If an interrupted erase or seal leaves
+no proof of ownership, that sector is left untouched, even if it costs capacity.
+
+The writer seals the destination before copying, so an interrupted first
+snapshot can be identified even without a source intent. It writes and
+verifies the complete snapshot, then commits `KWST` last. Only adjacent
+generations coexist (1 through 255, then 1 again). The newer copy wins
+regardless of address. An interrupted rotation leaves the previous copy
+and its authorization to reuse the partner intact. Only that inactive
+partner is erased. This protects rollover, not
+atomicity across several independent record appends. With no safe destination,
+changes stay in RAM. Failed attempts remain failures until a change triggers
+another save. The settings page distinguishes full storage from write failure.
+Old settings decode with energy memory Off. Startup applies the saved brightness
+to PWM immediately rather than initializing PWM to 60% while the renderer
+assumes the saved level is already applied.
 
 Energy memory defaults Off, with no totals writes or restoration on boot.
 Enabled intervals are 5, 10, 30 and 60 seconds. Charge/energy integrate fresh
@@ -415,12 +434,14 @@ access the meter's USB interface, modify storage or flash firmware.
 Both programming and erase narrow and restore the EFM window, run from RAM with
 interrupts disabled and read back their result. The sector erase routine is
 shared with the unpacker; the energy runtime adapter exposes only the energy
-pair. The meter holds the I2C lease and waits for panel DMA completion before
-saving, so no active I2C transaction or framebuffer transfer is suspended by
-erase. SysTick coalesces masked interrupts; energy erase uses DWT core-cycle counting
-and the SysTick phase to replay missed millisecond driver ticks, leaving one
-pending hardware tick to the handler. This preserves nominal integration time
-but does not remove the interrupt pause. Datasheet rev 1.61 table 3-55 specifies
+pair. Boot-time journal erases require verified upper code and precede I2C,
+panel DMA and protocol tasks. At runtime the meter task holds the I2C lease
+after its panel transfer ends for energy saves; settings rollover takes the
+display lock and then the I2C lease. SysTick coalesces masked interrupts;
+both journals use DWT core-cycle counting and the SysTick phase to replay
+missed millisecond driver ticks, leaving one pending hardware tick to the
+handler. This preserves nominal integration time but does not remove the
+interrupt pause. Datasheet rev 1.61 table 3-55 specifies
 up to 20 ms plus six HCLK cycles for sector erase. Live PD response timing, the
 cycle-counter compensation and power-cut recovery require explicitly approved
 hardware validation; host fault-injection tests and a build do not qualify them.

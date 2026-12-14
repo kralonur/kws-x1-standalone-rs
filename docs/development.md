@@ -326,6 +326,12 @@ Sink (slider at sink, then power up from a PD charger through a cable):
    the accumulated time. Change brightness, rotation and timer mode, then
    unplug and plug in again: all three are kept. With energy memory on,
    wait for a checkpoint before unplugging; the saved totals and time return.
+   On a meter with a full legacy settings sector and a stale SCP request,
+   check that it starts in normal PD mode. Compare Flash Storage snapshots
+   from the USB log export before and after: a second `4B575354` sector should
+   have room, even if the count of completely blank sectors is still zero.
+   Check calibration and existing logs, then enter SCP, let detection finish
+   and reconnect. It should start normally again.
 5. PD Profiles page (Trigger group, OK to reach its tabs): step through the
    profiles, confirm one, check the overview voltage, then go back to 5 V.
 6. PPS page (PPS charger): step voltage and current, confirm, check the

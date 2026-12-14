@@ -562,6 +562,23 @@ impl Settings {
         self.resume = resume;
     }
 
+    /// Standalone and local results belong to this attachment's UI. Only
+    /// scan continuations consume findings after power loss.
+    pub fn persistent(mut self) -> Self {
+        if matches!(self.next_boot, NextBoot::Normal | NextBoot::QuickCharge) {
+            self.clear_findings();
+        }
+        self
+    }
+
+    pub fn clear_findings(&mut self) {
+        self.qc_findings = None;
+        self.scp_findings = None;
+        self.scp_ratings = None;
+        self.fcp_findings = None;
+        self.afc_findings = None;
+    }
+
     /// Consume one-boot requests and clear the resume screen unless the mode
     /// outlasts the charger's restarts.
     pub fn finish_boot(&mut self) {

@@ -185,7 +185,8 @@ impl ChargerScan {
 
     /// Schedule a persisted Charger scan for the next PD-silent boot.
     pub fn schedule_persisted(settings: &mut Settings, then_cable_test: bool) {
-        settings.scp_ratings = None;
+        // Don't carry this attachment's earlier probes into a new scan.
+        settings.clear_findings();
         settings.set_next_boot(
             NextBoot::ScanQuickCharge { then_cable_test },
             Some(Screen::Qc2),
@@ -207,11 +208,8 @@ impl ChargerScan {
         else {
             return false;
         };
+        settings.clear_findings();
         settings.qc_findings = Some(findings);
-        settings.scp_findings = None;
-        settings.scp_ratings = None;
-        settings.fcp_findings = None;
-        settings.afc_findings = None;
         if matches!(mode, ScanMode::Persisted { .. }) {
             settings.resume = Some(Screen::Scp);
         }
@@ -406,11 +404,7 @@ impl ChargerScan {
     /// Abort any active or persisted scan when entering passthrough mode.
     pub fn abort_for_passthrough(&mut self, settings: &mut Settings) {
         if self.is_persisted() || matches!(settings.next_boot, NextBoot::ScanQuickCharge { .. }) {
-            settings.qc_findings = None;
-            settings.scp_findings = None;
-            settings.scp_ratings = None;
-            settings.fcp_findings = None;
-            settings.afc_findings = None;
+            settings.clear_findings();
         }
         *self = Self::Idle;
     }

@@ -1,9 +1,6 @@
-//! Saved settings: 8-byte records appended to one claimed sector of the
-//! original settings area through `crate::flash` (never erased). The newest
-//! valid record wins; a full sector moves to the next blank one. The
-//! calibration and SCP ratings have a record per field; FCP, AFC and timer
-//! mode have one each. A newly claimed sector starts with all of them, so it
-//! never depends on older ones. Older builds skip records they do not know.
+//! Append changed 8-byte records. When full, commit a self-contained copy
+//! in a second sector before reusing the old one. Legacy sectors have no
+//! generation: keep their scan order until a pair is established.
 
 use firmware_core::calibration::{FIELDS, Found};
 use firmware_core::settings::{
@@ -11,18 +8,24 @@ use firmware_core::settings::{
 };
 use single_wire_protocols::scp::Capabilities;
 
-use crate::flash::{BLANK, ENERGY_SECTORS, SECTOR, SECTORS, blank, read, write};
+use crate::flash::{
+    BLANK, ENERGY_SECTORS, LOG_CLAIM, RECLAIM_LOG, SECTOR, SECTORS, blank, erase_journal_sector,
+    read, write,
+};
 
 /// First word of a sector claimed for settings ("KWST"). The diagnostic log
 /// claims its own sectors with a different word and never takes this one.
 const CLAIM: u32 = 0x4b57_5354;
 /// Record: the encoded settings word, then its complement.
 const RECORD: usize = 8;
-/// First record, after the claim word, keeping records 8-byte aligned.
+/// First record, after the claim and seal, keeping records 8-byte aligned.
 const FIRST: usize = 8;
-/// Fills a sector too short for the next records: a word whose check is
-/// not its complement, which every scan, older builds' too, skips.
-const FILLER: u32 = 0;
+/// The formerly unused second header word holds a 16-bit seal and its
+/// complement. High byte: format tag plus the partner's SECTORS index;
+/// low byte: generation. Zero reserves a migration destination while the
+/// legacy scan still supplies the settings. Committed copies cycle 1..=255.
+const SEAL_TAG: u8 = 0xa0;
+const SEAL_OFFSET: usize = 4;
 /// SCP rating record: tag in bits 31..24, field index in 23..16, and
 /// the reported u16 value in 15..0 (zero for an absent optional rating).
 const SCP_TAG: u32 = 0x53;
@@ -50,7 +53,7 @@ fn single_records(settings: Settings) -> [u32; SINGLES] {
 
 /// Where the next record goes, and what was last attempted versus verified.
 pub struct Store {
-    /// Sector base and the next free record, `None` when no claimed sector has room.
+    /// Sector base and next record (the sector end when full).
     next: Option<(usize, usize)>,
     attempted: Settings,
     /// Last verified single-word records on flash, matching [`single_records`].
@@ -70,17 +73,46 @@ struct Records {
     timer: Option<TimerMode>,
 }
 
-/// Read a claimed sector's valid records into `found`, later ones winning,
-/// and return its first free record.
-fn scan(base: usize, found: &mut Records) -> Option<usize> {
-    let mut slot = base + FIRST;
+impl Records {
+    fn complete(self) -> bool {
+        self.settings.is_some_and(|s| {
+            s.scp_findings != Some(ScpFindings::Confirmed) || self.scp_ratings.is_some()
+        }) && self.calibration.complete()
+            && self.fcp.is_some()
+            && self.afc.is_some()
+            && self.timer.is_some()
+    }
+
+    fn loaded(self) -> Option<Settings> {
+        (self.settings.is_some()
+            || self.calibration.any()
+            || self.fcp.is_some()
+            || self.afc.is_some()
+            || self.timer.is_some())
+        .then(|| Settings {
+            calibration: self.calibration.calibration(),
+            scp_ratings: self.scp_ratings,
+            fcp_findings: self.fcp.flatten(),
+            afc_findings: self.afc.flatten(),
+            timer_mode: self.timer.unwrap_or_default(),
+            ..self.settings.unwrap_or_default()
+        })
+    }
+}
+
+/// Read a claimed sector's valid records into `found`, later ones winning.
+fn scan(base: usize, found: &mut Records) -> usize {
+    let mut next = base + FIRST;
     let mut ratings = [0; SCP_FIELDS];
     let mut next_rating = 0;
-    while slot + RECORD <= base + SECTOR {
+    for slot in (base + FIRST..base + SECTOR).step_by(RECORD) {
         let (word, check) = (read(slot), read(slot + 4));
         if word == BLANK && check == BLANK {
-            return Some(slot);
+            next_rating = 0;
+            continue;
         }
+        // Never append in a hole before a later, possibly stale record.
+        next = slot + RECORD;
         if word >> 24 == SCP_TAG {
             let field = (word >> 16 & 0xff) as usize;
             if field == 0 || field == SCP_CLEAR {
@@ -124,57 +156,118 @@ fn scan(base: usize, found: &mut Records) -> Option<usize> {
                 }
             }
         }
-        slot += RECORD;
     }
-    None
+    next
 }
 
-/// Settings sectors are claimed from the opposite end of `SECTORS` to the
-/// diagnostic log.
+fn eligible(base: usize) -> bool {
+    SECTORS.contains(&base) && !ENERGY_SECTORS.contains(&base)
+}
+
+#[derive(Clone, Copy)]
+pub struct Pair {
+    active: usize,
+    pub spare: usize,
+    generation: u8,
+}
+
+impl Pair {
+    fn read(active: usize) -> Option<Self> {
+        Self::header(active).filter(|_| read(active) == CLAIM)
+    }
+
+    /// Before the first commit, a verified seal can be the only proof
+    /// that a partly written destination belongs to this journal.
+    fn staged(base: usize) -> bool {
+        let claim = read(base);
+        claim != CLAIM
+            && claim & CLAIM == CLAIM
+            && Self::header(base).is_some_and(|pair| pair.generation == 1)
+    }
+
+    fn header(active: usize) -> Option<Self> {
+        if !eligible(active) {
+            return None;
+        }
+        let word = read(active + SEAL_OFFSET);
+        let [generation, tag, check_generation, check_tag] = word.to_le_bytes();
+        if generation != !check_generation || tag != !check_tag {
+            return None;
+        }
+        let spare = *SECTORS.get(tag.checked_sub(SEAL_TAG)? as usize)?;
+        (spare != active).then_some(Self {
+            active,
+            spare,
+            generation,
+        })
+    }
+
+    fn seal(self) -> bool {
+        let Some(index) = SECTORS.iter().position(|&base| base == self.spare) else {
+            return false;
+        };
+        let tag = SEAL_TAG + index as u8;
+        let word = u32::from_le_bytes([self.generation, tag, !self.generation, !tag]);
+        write(self.active, self.active + SEAL_OFFSET, &[word])
+    }
+
+    fn successor(self) -> u8 {
+        self.generation.wrapping_add(1).max(1)
+    }
+
+    pub fn newest() -> Option<Self> {
+        let first = SECTORS.into_iter().find_map(Self::read)?;
+        Some(match Self::read(first.spare) {
+            Some(other) if other.spare == first.active && other.generation == first.successor() => {
+                other
+            }
+            _ => first,
+        })
+    }
+}
+
+/// Legacy allocation order, excluding the dedicated energy pair.
 fn candidates() -> impl Iterator<Item = usize> {
-    SECTORS.iter().rev().copied()
+    SECTORS.into_iter().rev().filter(|&base| eligible(base))
 }
 
-/// Only claim sectors after the newest claim in boot scan order. An earlier
-/// blank sector would be shadowed by the records that follow it.
-fn next_sector() -> Option<usize> {
-    let end = SECTORS
-        .iter()
-        .position(|&base| read(base) == CLAIM)
-        .unwrap_or(SECTORS.len());
-    SECTORS[..end]
-        .iter()
-        .rev()
-        .copied()
-        .filter(|base| !ENERGY_SECTORS.contains(base))
-        .find(|&base| blank(base))
+/// Old claims were merged in address order, including any that predate
+/// the energy reservation. Skip a destination once its reuse is authorized,
+/// even if a power cut left part of its old header or records intact.
+fn legacy(skip: Option<usize>) -> (Records, Option<(usize, usize)>) {
+    let mut found = Records::default();
+    let mut next = None;
+    for base in SECTORS.into_iter().rev() {
+        if Some(base) != skip && read(base) == CLAIM {
+            next = Some((base, scan(base, &mut found)));
+        }
+    }
+    (found, next)
+}
+
+/// Clearing a silent scan may also clear FCP, AFC and the ratings group.
+/// Leave room for all those records, not just the boot-mode word.
+fn clear_slots(settings: Settings) -> usize {
+    if !settings.next_boot.silent() {
+        return 0;
+    }
+    1 + usize::from(settings.fcp_findings.is_some())
+        + usize::from(settings.afc_findings.is_some())
+        + usize::from(settings.scp_ratings.is_some())
 }
 
 impl Store {
-    /// Find the saved settings. Sectors are claimed in `candidates` order, so
-    /// reading them in that order leaves the newest records, and only the last
-    /// claimed sector may accept new appends; an older sector left with blank
-    /// slots after a failed rollover or torn claim must never receive writes
-    /// that a newer sector would shadow on the next boot.
     pub fn open() -> (Self, Option<Settings>) {
-        let mut next = None;
-        let mut found = Records::default();
-        for base in candidates().filter(|&base| read(base) == CLAIM) {
-            next = scan(base, &mut found).map(|slot| (base, slot));
-        }
-        let loaded = (found.settings.is_some()
-            || found.calibration.any()
-            || found.fcp.is_some()
-            || found.afc.is_some()
-            || found.timer.is_some())
-        .then(|| Settings {
-            calibration: found.calibration.calibration(),
-            scp_ratings: found.scp_ratings,
-            fcp_findings: found.fcp.flatten(),
-            afc_findings: found.afc.flatten(),
-            timer_mode: found.timer.unwrap_or_default(),
-            ..found.settings.unwrap_or_default()
-        });
+        let (found, next) = match Pair::newest() {
+            None => legacy(None),
+            Some(pair) if pair.generation == 0 => legacy(Some(pair.spare)),
+            Some(pair) => {
+                let mut found = Records::default();
+                let slot = scan(pair.active, &mut found);
+                (found, Some((pair.active, slot)))
+            }
+        };
+        let loaded = found.loaded();
         let attempted = loaded.unwrap_or_default();
         let store = Self {
             next,
@@ -186,39 +279,135 @@ impl Store {
         (store, loaded)
     }
 
-    /// A silent request left by older firmware cannot be consumed on a full
-    /// journal. Start normally without discarding any user settings. Keep the
-    /// actual record in the store so the failed clear remains visible.
+    /// A legacy request in the very last slot may already have run many
+    /// times. Start normally even if compaction can now persist its clear.
     pub fn open_for_boot() -> (Self, Settings) {
         let (store, saved) = Self::open();
         let mut settings = saved.unwrap_or_default();
-        if settings.next_boot.silent() && !store.has_space(1) {
+        if settings.next_boot.silent() && !store.fits(clear_slots(settings)) {
             settings.set_next_boot(NextBoot::Normal, None);
         }
         (store, settings)
     }
 
-    fn has_space(&self, records: usize) -> bool {
+    fn fits(&self, records: usize) -> bool {
         self.next
-            .is_some_and(|(base, slot)| slot + RECORD * records <= base + SECTOR)
-            || next_sector().is_some()
+            .is_some_and(|(base, slot)| eligible(base) && slot + RECORD * records <= base + SECTOR)
+    }
+
+    /// Acquire the bus and display only on the slow path. Allow for a
+    /// complete ratings group and any reserved silent-mode clear.
+    pub fn may_erase(&self, settings: Settings) -> bool {
+        let settings = settings.persistent();
+        settings != self.attempted && !self.fits(SINGLES + SCP_FIELDS + clear_slots(settings))
+    }
+
+    /// Do not discard a sector supplying calibration or other records the
+    /// latest legacy claim still depends on.
+    fn obsolete(&self, base: usize) -> bool {
+        let saved = legacy(Some(base)).0.loaded().unwrap_or_default();
+        single_records(saved) == self.saved_records && saved.scp_ratings == self.saved_scp_ratings
+    }
+
+    fn pair(&self, active: usize) -> Result<Pair, Status> {
+        if let Some(pair) = Pair::newest() {
+            return Ok(pair);
+        }
+        let spare = candidates()
+            .find(|&base| Pair::staged(base))
+            .or_else(|| candidates().find(|&base| blank(base)))
+            .or_else(|| {
+                candidates()
+                    .find(|&base| base != active && read(base) == CLAIM && self.obsolete(base))
+            })
+            .or_else(|| candidates().find(|&base| RECLAIM_LOG && read(base) == LOG_CLAIM))
+            .ok_or(Status::NoSpace)?;
+
+        // Any surviving legacy claim can hold migration intent, even if
+        // the latest header tore or is in the read-only energy pair.
+        let owner = candidates().find(|&base| {
+            base != spare && read(base) == CLAIM && read(base + SEAL_OFFSET) == BLANK
+        });
+        let pair = Pair {
+            active: owner.unwrap_or(active),
+            spare,
+            generation: 0,
+        };
+        if owner.is_some() {
+            if !pair.seal() {
+                return Err(Status::WriteFailed);
+            }
+        } else if read(spare) == CLAIM {
+            // Without an intent word, a torn erase might expose older
+            // records in the spare. The source must override all of them.
+            let mut found = Records::default();
+            scan(active, &mut found);
+            if !found.complete() {
+                return Err(Status::NoSpace);
+            }
+        }
+        Ok(pair)
+    }
+
+    /// The claim is the commit point. A torn copy has no claim, so neither
+    /// generation selection nor a legacy scan can accept partial settings.
+    fn rotate(&self, active: usize, records: &[u32]) -> Result<(usize, usize), Status> {
+        let pair = self.pair(active)?;
+        let base = pair.spare;
+        // A predecessor from before the energy reservation is read-only,
+        // even when referenced by a valid seal.
+        if !eligible(base) {
+            return Err(Status::NoSpace);
+        }
+        if !blank(base) && !erase_journal_sector(base) {
+            return Err(Status::WriteFailed);
+        }
+        // An energy-resident legacy source cannot become our next spare.
+        // Reserve another eligible sector if possible; otherwise keep its
+        // read-only address and refuse any future erase of it above.
+        let spare = if eligible(pair.active) {
+            pair.active
+        } else {
+            candidates()
+                .find(|&other| {
+                    other != base
+                        && (blank(other)
+                            || read(other) == CLAIM
+                            || (RECLAIM_LOG && read(other) == LOG_CLAIM))
+                })
+                .unwrap_or(active)
+        };
+        let next = Pair {
+            active: base,
+            spare,
+            generation: pair.successor(),
+        };
+        if !next.seal() {
+            return Err(Status::WriteFailed);
+        }
+        let slot = append(base, base + FIRST, records)?;
+        if !write(base, base, &[CLAIM]) {
+            return Err(Status::WriteFailed);
+        }
+        Ok((base, slot))
     }
 
     pub fn status(&self) -> Status {
         self.status
     }
 
-    /// Save the recording switch without committing settings still being edited.
-    pub fn save_log_enabled(&mut self, enabled: bool) {
-        self.save(Settings {
+    /// Change just the recording switch, without committing edits in progress.
+    pub fn with_log_enabled(&self, enabled: bool) -> Settings {
+        Settings {
             log_enabled: enabled,
             ..self.attempted
-        });
+        }
     }
 
     /// Append changed records. Polling the same settings never retries a
     /// failure, but the next change retries any uncommitted records.
     pub fn save(&mut self, settings: Settings) -> bool {
+        let settings = settings.persistent();
         if settings == self.attempted {
             return self.status == Status::Saved;
         }
@@ -264,60 +453,48 @@ impl Store {
         let all = &all[..all_count];
         let changed = &changed[..changed_count];
         self.attempted = settings;
-        // Reserve a settings record to leave silent mode, even if the
-        // requested mode already matches a stale record on flash.
-        if settings.next_boot.silent() && !self.has_space(changed.len() + 1) {
-            self.status = Status::NoSpace;
-            return false;
-        }
-        if changed.is_empty() {
-            self.status = Status::Saved;
-            return true;
-        }
-        self.status = Status::NoSpace;
-        let (base, mut slot, entries) = match self.next {
-            Some((base, slot)) if slot + RECORD * changed.len() <= base + SECTOR => {
-                (base, slot, changed)
+        // A silent request must never consume the slot needed to clear it.
+        let reserve = clear_slots(settings);
+        let result = match self.next {
+            Some((base, slot)) if self.fits(changed.len() + reserve) => {
+                append(base, slot, changed).map(|end| (base, end))
             }
-            // A new sector starts with everything.
-            next => {
-                // Fill leftover slots before claiming a new sector so older
-                // builds (which stop at the first claimed sector with space)
-                // also append to the newest sector.
-                if let Some((base, mut slot)) = next {
-                    while slot + RECORD <= base + SECTOR {
-                        write(base, slot, &[FILLER, FILLER]);
-                        slot += RECORD;
+            Some((base, _)) => self.rotate(base, all),
+            None => candidates()
+                .find(|&base| blank(base))
+                .ok_or(Status::NoSpace)
+                .and_then(|base| {
+                    if !write(base, base, &[CLAIM]) {
+                        return Err(Status::WriteFailed);
                     }
-                    self.next = None;
-                }
-                let claimed = next_sector().and_then(|base| {
-                    self.status = Status::WriteFailed;
-                    write(base, base, &[CLAIM]).then_some(base)
-                });
-                let Some(base) = claimed else {
-                    self.next = None;
-                    return false;
-                };
-                (base, base + FIRST, all)
-            }
+                    append(base, base + FIRST, all).map(|end| (base, end))
+                }),
         };
-        for &record in entries {
-            if !write(base, slot, &[record, !record]) {
-                // Even a failed write may have committed both words. Use the
-                // boot reader for complete, torn and blank records alike.
-                // Keep the failed attempt sticky until settings change.
-                *self = Self::open().0;
-                self.attempted = settings;
-                self.status = Status::WriteFailed;
+        match result {
+            Ok(next) => self.next = Some(next),
+            Err(status) => {
+                // An error may arrive after programming the last word.
+                if status == Status::WriteFailed {
+                    *self = Self::open().0;
+                    self.attempted = settings;
+                }
+                self.status = status;
                 return false;
             }
-            slot += RECORD;
         }
         self.saved_records = singles;
         self.saved_scp_ratings = settings.scp_ratings;
         self.status = Status::Saved;
-        self.next = (slot + RECORD <= base + SECTOR).then_some((base, slot));
         true
     }
+}
+
+fn append(base: usize, mut slot: usize, records: &[u32]) -> Result<usize, Status> {
+    for &record in records {
+        if !write(base, slot, &[record, !record]) {
+            return Err(Status::WriteFailed);
+        }
+        slot += RECORD;
+    }
+    Ok(slot)
 }

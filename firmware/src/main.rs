@@ -751,14 +751,12 @@ async fn main(spawner: Spawner) {
     // Retain QC across source restarts during the SCP, FCP and AFC stages. The
     // final PD/cable boot consumes the results and displays them from RAM.
     if !matches!(requested, NextBoot::ScanQuickCharge { .. }) {
-        settings.qc_findings = None;
-        settings.scp_findings = None;
-        settings.scp_ratings = None;
-        settings.fcp_findings = None;
-        settings.afc_findings = None;
+        settings.clear_findings();
     }
     settings.finish_boot();
-    let cleared = !logger_boot && store.save(settings);
+    // Compaction may erase the inactive sector. Never start it in the
+    // read-only export or before the upper image has been verified.
+    let cleared = upper_installed && store.save(settings);
     SETTINGS_SAVE.sender().send(store.status());
     // The cable test runs only on a boot after a power-up (the restart's power
     // cycle), with its request verifiably cleared first. A reset during that
