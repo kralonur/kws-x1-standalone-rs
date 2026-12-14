@@ -111,8 +111,9 @@ SCP detection is read-only: only the type registers (0x7E, legacy 0x80/0x81)
 and the rating registers (0x90–0x97, 0x9C) are read. Register writes exist
 only in the explicit output session, started by a confirmed request on the
 SCP page and never by a scan. It writes only the control, watchdog,
-boundary and setpoint registers, keeps D+ and temperature protection on,
-reads every write back, never retries a write, and ends on any mismatch,
+boundary and setpoint registers, keeps the charger's D+ protection bit and
+temperature protection on, reads every write back, retries only damaged or
+unanswered absolute writes (never a NACK), and ends on any mismatch,
 fault or missed setpoint by releasing the lines to the charger's D+
 protection and 2 s watchdog. A stop restores ordinary output mode and holds
 the lines from Quick Charge until VBUS is back at 5 V, for at most 4 s.

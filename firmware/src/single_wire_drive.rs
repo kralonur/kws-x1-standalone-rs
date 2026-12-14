@@ -589,12 +589,29 @@ fn communicate<R>(
     operation(&mut phy).map_err(Failure::Control)
 }
 
+/// BASEPRI while a transaction runs: masks every NVIC line (priorities 1
+/// and above, `NVIC_PRIO_BITS` = 4) so no handler stretches a bit; SysTick
+/// (priority 0) still runs. Unmasked, handlers delayed single samples by
+/// 33 µs against the 8 µs budget on hardware. Masked lines stay pending and
+/// run on restore; thread-mode tasks already wait for this busy loop, and
+/// one poll is at most three attempts of about 25 ms each.
+const TRANSACTION_BASEPRI: u8 = 1 << (8 - hc32f460_pac::NVIC_PRIO_BITS);
+
 struct Phy<'a> {
     drive: &'a mut DataDrive,
     dp: WireDp,
     receiver: DmInput<'a>,
     start: u32,
     cycles_per_us: u32,
+    basepri: u8,
+}
+
+impl Drop for Phy<'_> {
+    fn drop(&mut self) {
+        // SAFETY: restores the BASEPRI read in `Phy::new`; this thread-mode
+        // owner raised it and no critical section relies on its value.
+        unsafe { cortex_m::register::basepri::write(self.basepri) };
+    }
 }
 
 /// Start the DWT cycle counter and return HCLK cycles per µs, or `None`
@@ -623,6 +640,8 @@ pub fn cycle_clock() -> Option<u32> {
 impl<'a> Phy<'a> {
     fn new(drive: &'a mut DataDrive, receiver: DmInput<'a>, dp: WireDp) -> Option<Self> {
         let cycles_per_us = cycle_clock()?;
+        let basepri = cortex_m::register::basepri::read();
+        cortex_m::register::basepri_max::write(TRANSACTION_BASEPRI);
         let start = DWT::cycle_count();
         Some(Self {
             drive,
@@ -630,6 +649,7 @@ impl<'a> Phy<'a> {
             receiver,
             start,
             cycles_per_us,
+            basepri,
         })
     }
 }

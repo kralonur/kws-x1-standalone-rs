@@ -25,9 +25,10 @@ reported steps), OK moves to the current limit (50 mA, 250 mA held), and a
 final OK applies it. Nothing is written before that
 OK. The meter then re-enters SCP, re-reads the ratings, checks the request
 against them, the rated power and its own 4–30 V / 5 A envelope, and enables
-protocol output mode with D+ and temperature protection left on and a 2 s
+protocol output mode with the charger's D+ protection bit and temperature protection left on and a 2 s
 watchdog. Current is lowered before a voltage change and raised only after
-it. Every write is read back and never retried. The session is refreshed
+it. Every write is read back; a damaged or unanswered reply is retried up to
+three attempts, as for reads, and a NACK ends the request. The session is refreshed
 every 500 ms.
 
 The output counts as `ACTIVE` once VBUS is within 5% of the setpoint; it
