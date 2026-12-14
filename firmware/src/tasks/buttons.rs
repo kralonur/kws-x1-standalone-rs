@@ -49,11 +49,11 @@ pub async fn button_task(
         button_logic::Navigation::new(Page::default(), saved)
     };
     let input_sender = BUTTON_STATE.sender();
-    let mut qc_updates = QC_STATUS.anon_receiver();
+    let mut release = QC_STATUS.anon_receiver();
     let mut orientation_updates = ORIENTATION.anon_receiver();
     let mut sensed_rotation = Orientation::Normal;
     let mut rotation = saved.rotation;
-    // A PD restart must not race an SCP control transaction or shutdown.
+    // A PD restart must not race a legacy transaction or line shutdown.
     let mut restart_pending = false;
     let mut log_enabled = saved.log_enabled;
     let mut previous = Instant::now();
@@ -78,7 +78,7 @@ pub async fn button_task(
         navigation.set_selectable(observation.spr.is_some() && observation.capabilities.is_some());
         navigation.set_passthrough(observation.pc13_high == Some(true));
         navigation.set_cable_test(observation.listen.is_some(), observation.cable_test);
-        let status = qc_updates.try_get();
+        let status = QC_STATUS.try_get();
         // Keep the request across the charger's PD retries. Once D− entry
         // succeeds, a new attachment must not repeat this standalone probe.
         let reading = matches!(
@@ -90,7 +90,7 @@ pub async fn button_task(
             )
         );
         navigation.set_silent(
-            observation.quick_charge,
+            observation.quick_charge && observation.phase == crate::pd::Phase::Hold,
             observation.silent_settled || reading,
         );
         if let Some((_, view)) = DETAIL_VIEW.try_get() {
@@ -161,14 +161,20 @@ pub async fn button_task(
             }
             _ => None,
         };
-        let (input, command) = navigation.update(if restart_pending { 0 } else { raw });
+        // Once handed off, don't start another trigger during the voltage
+        // checks. A failed restart leaves navigation and snapshots available.
+        let switching =
+            observation.quick_charge && observation.phase == crate::pd::Phase::Negotiating;
+        let (input, command) =
+            navigation.update(if restart_pending || switching { 0 } else { raw });
         let command = scan_end.or(command);
         rotation = input.settings.rotation;
         let log_changed = log_enabled != input.settings.log_enabled;
         log_enabled = input.settings.log_enabled;
         // Save once editing finishes, or before a restart. The recording
         // shortcut saves its own switch even while another value is being edited.
-        restart_pending |= command == Some(firmware_core::buttons::PdCommand::Restart);
+        let restart = command == Some(firmware_core::buttons::PdCommand::Restart);
+        restart_pending |= restart;
         let save_settings = !input.page.editing() || restart_pending;
         if save_settings || log_changed {
             let settings = if save_settings {
@@ -192,20 +198,23 @@ pub async fn button_task(
                 changed
             });
         }
+        input_sender.send_if_modified(|current| {
+            let changed = *current != Some(input);
+            *current = Some(input);
+            changed
+        });
+        if restart {
+            // Discard any status from before withdrawing the trigger, even
+            // one sent while saving settings. A cached Off may be stale.
+            release.try_get();
+        }
         let command = if restart_pending {
             // Recheck even while waiting for line shutdown. A failed save
             // cancels the restart rather than booting into stale settings.
             if store.status() != settings_store::Status::Saved {
                 restart_pending = false;
                 None
-            } else if matches!(
-                qc_updates.try_get(),
-                Some(
-                    qc_drive::Status::Scp(..)
-                        | qc_drive::Status::Fcp(..)
-                        | qc_drive::Status::Afc(..)
-                )
-            ) {
+            } else if release.try_changed() != Some(qc_drive::Status::Off) {
                 None
             } else {
                 restart_pending = false;
@@ -222,11 +231,6 @@ pub async fn button_task(
         {
             CABLE_ASKED.store(true, Ordering::Relaxed);
         }
-        input_sender.send_if_modified(|current| {
-            let changed = *current != Some(input);
-            *current = Some(input);
-            changed
-        });
         Timer::after_millis(u64::from(button_logic::POLL_MS)).await;
     }
 }

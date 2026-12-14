@@ -30,6 +30,11 @@ const CNVR: u16 = 1 << 10;
 /// (`firmware_core::calibration::CURRENT_LSB_UA`).
 const CALIBRATION_VALUE: u16 = 2048;
 
+/// Wait after a line release before relying on a fresh VBUS average, in ms.
+/// Allow the current conversion group to finish and a full one to follow:
+/// two periods of 64 × (1.1 ms bus + 1.1 ms shunt), rounded up.
+pub const DEFAULT_SETTLE_MS: u64 = 300;
+
 /// Start-up writes, in order: configuration, alert source, then calibration.
 pub const INIT: [(u8, u16); 3] = [
     (

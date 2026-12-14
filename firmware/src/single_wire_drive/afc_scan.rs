@@ -5,11 +5,7 @@ use firmware_core::afc::{ScanReport, VoltageCheck};
 use single_wire_protocols::afc::Voltage;
 
 use super::{DEFAULT_VBUS_MV, DataDrive, LineAdc, LineVoltages, Run, State, Status};
-
-/// Wait in ms after releasing the lines before accepting default VBUS. Two
-/// INA226 averaging periods (64 × (1.1 ms bus + 1.1 ms shunt)) rounded up,
-/// so a reading from before the reset cannot authorize the next request.
-const DEFAULT_SETTLE_MS: u64 = 300;
+use crate::ina226::DEFAULT_SETTLE_MS;
 
 pub(super) struct Scan {
     step: Step,

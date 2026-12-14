@@ -102,10 +102,12 @@ pub async fn run(
 /// time since boot is shorter than time since then.
 const SILENT_SETTLED: Duration = Duration::from_secs(10);
 
-/// A silent boot: hold until the input task asks for the restart, then
-/// restart the charger into PD. A supply still falling from a Quick Charge
-/// request is outside the session's start window; that start is retried each
-/// read period, nothing having been written.
+/// Bound the wait for a legacy supply to return to 5 V before any PHY
+/// writes. Same application budget as the single-wire shutdown.
+const DEFAULT_WAIT: Duration = Duration::from_millis(crate::single_wire_drive::STOP_TIMEOUT_MS);
+
+/// Leave a silent boot only after the input task has saved the request
+/// and the line task has acknowledged that D+ and D− are released.
 async fn silent_hold(
     input: &mut embassy_hc32::exti::ExtiInput,
     observation: &mut pd::Observation,
@@ -123,8 +125,17 @@ async fn silent_hold(
             break;
         }
     }
+    observation.phase = pd::Phase::Negotiating;
+    publish_observation(observation);
+    let deadline = Instant::now() + DEFAULT_WAIT;
+    // An in-range reading left over from SCP isn't a post-release sample.
+    Timer::after_millis(crate::ina226::DEFAULT_SETTLE_MS).await;
     while pd_trial::restart_unheard(observation, report).await {
-        store_observation(observation);
+        // Only the pre-write input voltage guard can ask us to wait.
+        if Instant::now() + crate::METER_READ_PERIOD >= deadline {
+            break;
+        }
+        observation.phase = pd::Phase::Negotiating;
         Timer::after(crate::METER_READ_PERIOD).await;
     }
     store_observation(observation);

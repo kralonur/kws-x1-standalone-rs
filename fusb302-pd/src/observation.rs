@@ -37,8 +37,16 @@ pub struct TxTimeout {
     pub cause: u8,
 }
 
+/// Which VBUS check timed out after Hard Reset, with the relevant sample.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResetTimeout {
+    NoDrop { lowest_mv: u16 },
+    NoReturn { last_mv: u16 },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SprObservation {
+    pub reset_timeout: Option<ResetTimeout>,
     pub vbus_pre_mv: Option<u16>,
     pub vbus_rdy_mv: Option<u16>,
     pub vbus_post_mv: Option<u16>,
@@ -96,6 +104,7 @@ pub struct SprObservation {
 impl SprObservation {
     pub const fn pending() -> Self {
         Self {
+            reset_timeout: None,
             vbus_pre_mv: None,
             vbus_rdy_mv: None,
             vbus_post_mv: None,
