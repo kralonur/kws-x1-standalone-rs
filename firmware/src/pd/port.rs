@@ -181,9 +181,8 @@ pub fn port_lines(observation: &Observation, section: u32) -> Rows {
                     // SVDM 1.0 (major 00b, Table 6.33) has no DFP Product Type.
                     let legacy =
                         VdmHeaderStructured(identity.objects()[0]).vdm_version_major() == 0;
-                    let raw = identity.id_header();
                     let mut row = Row::new();
-                    row.text(b"UFP:").text(match (raw >> UFP_TYPE_SHIFT) & 7 {
+                    row.text(b"UFP:").text(match header.product_type_ufp() {
                         0 => b"NONE",
                         1 => b"HUB",
                         2 => b"PERIPHERAL",
@@ -193,7 +192,7 @@ pub fn port_lines(observation: &Observation, section: u32) -> Rows {
                     });
                     put(&mut rows[3], &row.bytes);
                     let mut row = Row::new();
-                    row.text(b"DFP:").text(match (raw >> DFP_TYPE_SHIFT) & 7 {
+                    row.text(b"DFP:").text(match header.product_type_dfp() {
                         _ if legacy => b"N/A (SVDM 1.0)",
                         0 => b"NONE",
                         1 => b"HUB",
@@ -213,7 +212,7 @@ pub fn port_lines(observation: &Observation, section: u32) -> Rows {
                     row.text(b"MODAL:")
                         .text(yes_no(header.modal_supported()))
                         .text(b" CONN:")
-                        .text(match (raw >> CONNECTOR_TYPE_SHIFT) & 3 {
+                        .text(match header.connector_type() {
                             2 => b"RECEPTACLE",
                             3 => b"PLUG",
                             _ => b"UNKNOWN",
@@ -289,14 +288,6 @@ pub fn port_lines(observation: &Observation, section: u32) -> Rows {
     }
     rows
 }
-
-/// ID Header fields decoded here rather than through usbpd's enum conversions,
-/// which panic on the Invalid values a partner may send (Table 6.34): Product
-/// Type (UFP) bits 29..27, Product Type (DFP) bits 25..23, Connector Type bits
-/// 22..21.
-const UFP_TYPE_SHIFT: u32 = 27;
-const DFP_TYPE_SHIFT: u32 = 23;
-const CONNECTOR_TYPE_SHIFT: u32 = 21;
 
 /// PDO Type, bits 31..30: 00b is a Fixed PDO (Table 6.6).
 const PDO_TYPE_SHIFT: u32 = 30;

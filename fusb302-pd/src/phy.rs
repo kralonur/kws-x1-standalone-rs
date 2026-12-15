@@ -14,8 +14,8 @@
 //! Errors/cancellation halt without hardware cleanup; only normal completion restores.
 use crate::header::{self, vdm};
 use crate::register::{
-    self, control0, control1, control3, interrupt, interrupta, interruptb, power, reset, status0,
-    status1, switches0, switches1, tx_token,
+    self, control1, control3, interrupt, interrupta, interruptb, power, status0, status1,
+    switches0, switches1, tx_token,
 };
 use crate::snapshot::{self, Snapshot};
 use crate::{config as pd_cc, observation as pd, service as pd_service};
@@ -29,6 +29,8 @@ use pd_protocol::pd_spr::{
 };
 use usbpd_traits::{Driver, DriverRxError, DriverTxError};
 
+mod cable;
+mod recovery;
 mod tx;
 use tx::PendingTx;
 
@@ -125,11 +127,6 @@ const POLL_BUDGET: u16 = 16_384 / IDLE_POLL_MS as u16;
 // than tSinkTx max (20 ms, Table 7.9): a Source that asserts SinkTxNG to start
 // its own AMS is normally seen as a received Message first. Not a spec timer.
 const SINK_TX_WAIT_MS: u64 = 100;
-// BIST Carrier Mode length: nominal tBISTContMode (30-60 ms, Table 7.9); the
-// carrier must stop within tBISTContMode of starting (section 7.31.6.2).
-const BIST_CARRIER_MS: u32 = 45;
-// tVCONNStable wait before the first cable Message.
-const VCONN_SETTLE_MS: u64 = 50;
 /// Window after the Get_PPS_Status GoodCRC in which a PPS_Status or
 /// Not_Supported is its answer: the same selected tSenderResponse (Table 7.9)
 /// and GoodCRC origin as the engine's SenderResponseTimer.
@@ -146,29 +143,10 @@ const CHUNK_ANSWER_MS: u64 = usbpd_traits::SENDER_RESPONSE_MS;
 /// Discover Identity ACK from a passive cable: header, VDM Header and four
 /// VDOs (USB PD section 6.4.4.3.1).
 const EMARKER_REPLY_BYTES: usize = 2 + 5 * 4;
-/// Hard Reset timer cases are re-checked against the minimum of each timer
-/// (Table 7.9): tSenderResponse 27 ms, tPSTransition (SPR) 450 ms.
-const SENDER_RESPONSE_MIN_MS: u64 = 27;
-const PS_TRANSITION_MIN_MS: u64 = 450;
-/// EPR tPSTransition minimum and tTypeCSinkWaitCap minimum (USB PD Table 6.71).
-const EPR_PS_TRANSITION_MIN_MS: u64 = 830;
-const EPR_WAIT_CAP_MIN_MS: u64 = 310;
 /// Earliest valid tEnterEPR expiry (USB PD Table 6.71), measured from Enter GoodCRC.
 const EPR_ENTER_MIN_MS: u64 = 450;
 /// Earliest tChunkSenderRequest expiry for a sent capability Chunk (Table 6.71).
 const CHUNK_SENDER_REQUEST_MIN_MS: u64 = 24;
-/// tHardResetComplete max (Table 7.9): without I_HARDSENT by then, the
-/// Hard Reset counts as sent (section 7.31.10.1).
-const HARD_RESET_COMPLETE_MS: u64 = 5;
-/// Section 4.4.1: observed VBUS below vSafe0V (0.8 V) within tPSHardReset
-/// max + tSafe0V (35 + 650 ms), then back in 4.5–5.5 V within tSrcRecover max +
-/// tSrcTurnOn (1000 + 275 ms); each with margin.
-const VBUS_SAFE0_MV: u32 = 800;
-const VBUS_OFF_MS: u64 = 1_000;
-/// EPR tPSHardReset max 35 ms plus tPSSourceOff max 1400 ms, rounded up
-/// to allow the sensor/poll boundary (USB PD Table 6.71).
-const EPR_VBUS_OFF_MS: u64 = 1_500;
-const VBUS_ON_MS: u64 = 1_500;
 
 /// Bus access for the first Message of a Sink-initiated AMS (section 7.2): read
 /// `registers`, then write `bytes` only if `allow` accepts the two samples. The
@@ -309,7 +287,7 @@ pub enum Error<E> {
     BistCarrierVbus,
 }
 
-use pd_protocol::pd_discovery::{self, Phase as CablePhase};
+use pd_protocol::pd_discovery::Phase as CablePhase;
 
 pub type Control<'a> = &'a dyn Fn(&mut pd::Observation, Option<&dyn pd_protocol::pd_svids::Store>);
 
@@ -1849,22 +1827,6 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
             publish(observation);
         }
     }
-    /// Cable breadcrumb (`cable_step`), published at once so the flash log
-    /// holds the last one reached even if the tester stops right after it.
-    fn cable_mark(&mut self, step: u8) {
-        if !((P::TRACE_STEPS && self.config.trace_steps)
-            || (P::TRACE_CABLE && self.config.trace_cable))
-            || step <= self.observation.cable_step
-        {
-            return;
-        }
-        self.observation.cable_step = step;
-        if let Some(publish) = self.config.publish {
-            let mut observation = self.observation;
-            observation.restore_unverified = self.unverified;
-            publish(observation);
-        }
-    }
     /// `pd-boot-diagnostic` only, once, idle after the first contract
     /// (`docs/SAFETY.md`): STATUS0 with Rd on both CCs, then with Rd on the
     /// active CC only, then the original SWITCHES0,
@@ -1960,22 +1922,6 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
                 }
             }
         }
-    }
-    /// tVCONNStable wait that keeps servicing RX: Port Partner traffic has
-    /// priority over the cable AMS (section 7.3), so it ends the inspection.
-    async fn vconn_settle(&mut self) -> Result<(), Error<B::Error>> {
-        let began = self.clock.now_ms();
-        while self.clock.now_ms().saturating_sub(began) < VCONN_SETTLE_MS {
-            self.delay.delay_ms(1).await;
-            if let Some(packet) = self.poll().await? {
-                if packet.frame().sop() != Sop::Partner {
-                    return Err(Error::Peer);
-                }
-                self.enqueue(packet)?;
-                return self.defer(b'M');
-            }
-        }
-        Ok(())
     }
     async fn receive_packet(&mut self, buffer: &mut [u8]) -> Result<usize, Error<B::Error>> {
         if self.hard_reset_armed {
@@ -2439,159 +2385,6 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
             }
         }
     }
-    async fn cable_wait(
-        &mut self,
-        timeout_ms: u64,
-    ) -> Result<Option<pd_service::Packet>, Error<B::Error>> {
-        let began = self.clock.now_ms();
-        for _ in 0..512 {
-            let packet = match self.dequeue() {
-                Some(packet) => Some(packet),
-                None => self.poll().await?,
-            };
-            if self.clock.now_ms().saturating_sub(began) >= timeout_ms {
-                return if packet.is_some() {
-                    Err(Error::Peer)
-                } else {
-                    Ok(None)
-                };
-            }
-            if let Some(packet) = packet {
-                // Section 7.3: the Port Partner's AMS takes priority.
-                if packet.frame().sop() == Sop::Partner {
-                    self.enqueue(packet)?;
-                    return self.defer(b'M');
-                }
-                return Ok(Some(packet));
-            }
-            self.delay.delay_ms(1).await;
-        }
-        Err(Error::Budget)
-    }
-    async fn cable_safe5(&mut self) -> Result<(), Error<B::Error>> {
-        let raw = self.vbus_raw().await?;
-        if !(4750..=5500).contains(&(P::voltage_mv(raw))) {
-            return Err(Error::InputVoltage { raw });
-        }
-        Ok(())
-    }
-    async fn cable_operation(
-        &mut self,
-        next_id: u8,
-        last_id: Option<u8>,
-    ) -> Result<usbpd_traits::CableReport, Error<B::Error>> {
-        use usbpd_traits::{CableReport, CableStatus};
-        if self.cable_phase != CablePhase::Idle
-            || self.emarker.is_some()
-            || next_id > 7
-            || last_id.is_some_and(|id| id > 7)
-            || !self.trace().contract_seen
-            || self.trace().target_mv != 5000
-            || self.trace().supply != Supply::Fixed
-            || !self.config.selection.is_some_and(|s| {
-                s.cable_active() && s.target_mv() == 5000 && s.target_supply() == Supply::Fixed
-            })
-            || self.trace().peer_revision != Some(3)
-            || self.pending_tx.is_some()
-            || self.reset_in_progress()
-            || self.queue.iter().any(Option::is_some)
-        {
-            return Err(Error::Request);
-        }
-        let original_switch = match self.observation.selected_cc {
-            Some(1) => switches0::PDWN1 | switches0::PDWN2 | switches0::MEAS_CC1,
-            Some(2) => switches0::PDWN1 | switches0::PDWN2 | switches0::MEAS_CC2,
-            _ => return Err(Error::Orientation),
-        };
-        let mut report = CableReport {
-            status: CableStatus::Timeout,
-            objects: [0; 7],
-            count: 0,
-            revision: 0,
-            next_tx_id: next_id,
-            last_rx_id: last_id,
-        };
-        // Inspection topology is authorized by the board profile, not inferred.
-        if self.observation.selected_cc != Some(P::INSPECTION_CC) {
-            // Nothing was sent: no stale reason from an earlier inspection.
-            self.trace().cable_modes.sync = pd_protocol::pd_cable_modes::Sync::NotSent;
-            self.trace().cable_active = false;
-            self.trace().cable_report = Some(report);
-            return Ok(report);
-        }
-        self.cable_safe5().await?;
-        if self.byte(register::SWITCHES0).await? != original_switch
-            || self.byte(register::CONTROL1).await? != 0
-        {
-            return Err(Error::Request);
-        }
-        let requested_mode = self.config.selection.and_then(|s| s.cable_mode());
-        let previous_report = self.trace().cable_report;
-        pd_discovery::begin(self, requested_mode, previous_report)?;
-        if requested_mode.is_none()
-            && let Some(notify) = self.config.identity_started
-        {
-            notify();
-        }
-        self.trace().cable_active = true;
-        self.trace().cable_report = None;
-        self.cable_phase = CablePhase::Identity;
-        // Breadcrumbs restart for every query; the count tells them apart.
-        self.observation.cable_step = 0;
-        self.cable_done_ms = None;
-        self.observation.cable_queries = self.observation.cable_queries.saturating_add(1);
-        self.cable_mark(10);
-
-        // Apply the board-authorized inspection routing; no role negotiation is
-        // added by this transport. Any direct-VCONN deviation belongs to its profile.
-        self.checked(ConfigRegister::Switches0, P::INSPECTION_SWITCHES0)
-            .await?;
-        self.trace().vconn_on = true;
-        // Wait 50 ms for cable controller to power up and stabilize (tVCONNStable)
-        let inspected = match self.vconn_settle().await {
-            Ok(()) => {
-                self.checked(ConfigRegister::Control1, control1::ENSOP1)
-                    .await?;
-                pd_discovery::inspect(self, next_id, last_id, requested_mode, previous_report).await
-            }
-            Err(error) => Err(error),
-        };
-        self.cable_mark(27);
-        report = match inspected {
-            Ok(report) => report,
-            // Nothing pending on the wire: end through the normal restore, with
-            // no partial results kept, and let Ready receive the queued Message.
-            Err(Error::Deferred) => {
-                self.receiver.allow_cable_extended(false);
-                self.trace().cable_modes = pd_protocol::pd_cable_modes::Discovery::EMPTY;
-                if let Some(store) = self.config.svids {
-                    store.clear();
-                }
-                CableReport {
-                    status: CableStatus::Deferred,
-                    ..report
-                }
-            }
-            Err(error) => return Err(error),
-        };
-
-        self.checked(ConfigRegister::Control1, 0).await?;
-        self.checked(ConfigRegister::Switches0, original_switch)
-            .await?;
-        self.trace().vconn_on = false;
-        self.cable_phase = CablePhase::Idle;
-        self.trace().cable_active = false;
-        report.next_tx_id = next_id;
-        report.last_rx_id = last_id;
-        self.trace().cable_report = Some(report);
-        self.cable_mark(28);
-        if (P::TRACE_STEPS && self.config.trace_steps)
-            || (P::TRACE_CABLE && self.config.trace_cable)
-        {
-            self.cable_done_ms = Some(self.clock.now_ms());
-        }
-        Ok(report)
-    }
     pub async fn finish(
         &mut self,
         contract: &pd_protocol::pd_spr::Contract,
@@ -2708,253 +2501,6 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
         }
         Ok(after)
     }
-    /// PE_SNK_Hard_Reset (section 9.2.4.8), only in a mandatory case
-    /// (`docs/SAFETY.md`) re-checked here: one armed by a Protocol
-    /// Error, or a response timer past its minimum (SenderResponseTimer after the
-    /// GoodCRC of our Request or Soft_Reset, PSTransitionTimer after Accept).
-    /// Never for SinkWaitCapTimer, never through the SinkTxOK gate (section 7.1.3).
-    async fn send_hard_reset(&mut self) -> Result<(), Error<B::Error>> {
-        P::set_rx_idle(false);
-        let now = self.clock.now_ms();
-        let since = |at: Option<u64>, min: u64| at.is_some_and(|at| now.saturating_sub(at) >= min);
-        let timed_out = ((self.request == Some(RequestStage::AwaitReply)
-            || self.reset == Some(ResetStep::AwaitAccept))
-            && since(self.t_ack, SENDER_RESPONSE_MIN_MS))
-            || (self.request == Some(RequestStage::TransitionSink)
-                && since(
-                    self.t_accept,
-                    if self.epr_wire.active() {
-                        EPR_PS_TRANSITION_MIN_MS
-                    } else {
-                        PS_TRANSITION_MIN_MS
-                    },
-                ))
-            || self.epr_wire.awaiting_keep_alive()
-                && since(self.epr_ack_ms, SENDER_RESPONSE_MIN_MS)
-            || (self.epr_wire.awaiting_capabilities() || self.epr_wire.awaiting_exit())
-                && since(self.epr_ack_ms, EPR_WAIT_CAP_MIN_MS);
-        let startup_reset = matches!(
-            self.reset,
-            Some(ResetStep::AcceptPartner | ResetStep::WaitCapsAfterReset)
-        );
-        if !(self.config.persistent || self.unheard_restart)
-            || (self.trace().peer_revision.is_none() && !startup_reset && !self.unheard_restart)
-            || self.pending_tx.is_some()
-            || self.cable_phase != CablePhase::Idle
-            || !(self.hard_reset_armed || timed_out)
-        {
-            return Err(Error::Request);
-        }
-        // Only seen if the tester stays powered through the VBUS drop.
-        if let Some(publish) = self.config.publish {
-            let mut observation = self.observation;
-            observation.restore_unverified = self.unverified;
-            publish(observation);
-        }
-        let control3 = self.byte(register::CONTROL3).await?;
-        // SEND_HARD_RESET clears itself, so this write cannot be read back.
-        self.unverified = true;
-        self.hard_reset_sent = true; // before the await: it may have gone out
-        self.register = Some(register::CONTROL3);
-        self.bus
-            .write(
-                snapshot::ADDRESS,
-                &[register::CONTROL3, control3 | control3::SEND_HARD_RESET],
-            )
-            .await
-            .map_err(|source| Error::Bus {
-                address: snapshot::ADDRESS,
-                register: register::CONTROL3,
-                source,
-            })?;
-        // Section 7.31.10.1: without I_HARDSENT within tHardResetComplete, the
-        // Hard Reset counts as sent.
-        let began = self.clock.now_ms();
-        loop {
-            let flags = self.byte(register::INTERRUPTA).await?; // read-clear
-            self.observation.rx_flags[0] |= flags;
-            if flags & interrupta::I_HARDRST != 0 {
-                self.hard_reset_received = true; // the Source's crossed ours
-            }
-            if flags & interrupta::I_HARDSENT != 0 {
-                return Ok(());
-            }
-            if self.clock.now_ms().saturating_sub(began) >= HARD_RESET_COMPLETE_MS {
-                return Ok(());
-            }
-            self.delay.delay_ms(1).await;
-        }
-    }
-    /// The caller's restart from the idle contract the stop path reached
-    /// (`Error::StopRequested`, `docs/SAFETY.md`): Hard Reset Signaling, after
-    /// which the Source cycles VBUS and VCONN and starts over as at attach
-    /// (section 6.8.3). `transition_to_default` follows, as for any sent one.
-    pub async fn restart(&mut self) -> Result<(), Error<B::Error>> {
-        if self.stopped() {
-            return Err(Error::Stopped);
-        }
-        self.lifecycle = Lifecycle::Halted;
-        self.arm_hard_reset();
-        self.send_hard_reset().await
-    }
-    /// The caller's restart of a Source it never answered, right after
-    /// `start` (`docs/SAFETY.md`): a Source whose Source_Capabilities went
-    /// unacknowledged stops PD and then answers only Hard Reset Signaling,
-    /// after which it starts over as at attach (section 6.8.3). Refused once
-    /// anything was received. `transition_to_default` follows.
-    pub async fn restart_unheard(&mut self) -> Result<(), Error<B::Error>> {
-        if self.stopped() {
-            return Err(Error::Stopped);
-        }
-        if self.observation.rx_packets != 0 || self.trace().peer_revision.is_some() {
-            return Err(Error::Request);
-        }
-        self.lifecycle = Lifecycle::Halted;
-        self.unheard_restart = true;
-        self.arm_hard_reset();
-        self.send_hard_reset().await
-    }
-    /// PE_SNK_Transition_to_default (section 9.2.4.9) after Hard Reset Signaling
-    /// was sent or received: reset the FUSB302 PD logic (section 7.1.3, the
-    /// protocol layer), restore the boot baseline without touching Rd, then see
-    /// VBUS fall to vSafe0V and return to vSafe5V (section 4.4.1). The caller then
-    /// resets the MCU, so the next session starts like a power-up at 5 V. On VBUS
-    /// power the tester loses power during the wait instead.
-    /// BIST Carrier Mode (sections 5.4.1, 9.2.26.4.1.1), once per classified
-    /// request: CONTROL1 BIST_MODE2 then CONTROL0 TX_START (as Chromium EC's
-    /// FUSB302 driver), BIST_CARRIER_MS, BIST_MODE2 cleared (checked). Then
-    /// PE_SNK_Transition_to_default without Hard Reset: PD_RESET, read-clear the
-    /// flags (I_HARDRST or a fault ends here), a fresh receiver, VBUS still at
-    /// vSafe5V, and only fresh Source_Capabilities may follow.
-    async fn send_bist_carrier(&mut self) -> Result<(), Error<B::Error>> {
-        if !core::mem::take(&mut self.bist_carrier_armed)
-            || self.pending_tx.is_some()
-            || self.reset_in_progress()
-            || self.cable_phase != CablePhase::Idle
-            || self.queue.iter().any(Option::is_some)
-            || self.contract_object != Some(1)
-            || self.bist_test_data
-        {
-            return Err(Error::Request);
-        }
-        let control1 = self.byte(register::CONTROL1).await?;
-        self.checked(ConfigRegister::Control1, control1 | control1::BIST_MODE2)
-            .await?;
-        let control0 = self.byte(register::CONTROL0).await?;
-        self.register = Some(register::CONTROL0);
-        self.bus
-            .write(
-                snapshot::ADDRESS,
-                &[register::CONTROL0, control0 | control0::TX_START],
-            )
-            .await
-            .map_err(|source| Error::Bus {
-                address: snapshot::ADDRESS,
-                register: register::CONTROL0,
-                source,
-            })?;
-        self.delay.delay_ms(BIST_CARRIER_MS).await;
-        self.checked(ConfigRegister::Control1, control1 & !control1::BIST_MODE2)
-            .await?;
-        self.trace().bist_carriers = self.trace().bist_carriers.saturating_add(1);
-        self.register = Some(register::RESET);
-        self.bus
-            .write(snapshot::ADDRESS, &[register::RESET, reset::PD_RESET])
-            .await
-            .map_err(|source| Error::Bus {
-                address: snapshot::ADDRESS,
-                register: register::RESET,
-                source,
-            })?;
-        let mut flags = [0; 3];
-        for (flag, register) in flags.iter_mut().zip(register::INTERRUPTS) {
-            *flag = self.byte(register).await?;
-        }
-        if flags[0] & interrupta::I_HARDRST != 0 {
-            self.hard_reset_received = true;
-            return Err(Error::Rx(pd_service::Error::HardReset));
-        }
-        // I_OCP_TEMP; TX completion flags from the carrier are not documented.
-        if flags[0] & interrupta::I_OCP_TEMP != 0 {
-            return Err(Error::Rx(pd_service::Error::PhyFault));
-        }
-        self.receiver = pd_service::Receiver::for_spr_boundary();
-        if !(4500..=5500).contains(&self.vbus_mv().await?) {
-            return Err(Error::BistCarrierVbus);
-        }
-        self.begin_reset();
-        self.recovering = false;
-        self.reset = Some(ResetStep::WaitCapsAfterCarrier);
-        Ok(())
-    }
-    pub async fn transition_to_default(&mut self) -> Result<(), Error<B::Error>> {
-        if self.lifecycle == Lifecycle::Finished
-            || !(self.hard_reset_sent || self.hard_reset_received)
-        {
-            return Err(Error::Stopped);
-        }
-        P::set_rx_idle(false);
-        let vbus_off_ms = if self.epr_wire.active() {
-            EPR_VBUS_OFF_MS
-        } else {
-            VBUS_OFF_MS
-        };
-        self.epr_wire = pd_protocol::pd_spr::EprWire::new();
-        self.trace().epr_state = pd_protocol::pd_spr::EprState::Spr;
-        self.lifecycle = Lifecycle::Finished;
-        self.unverified = true;
-        self.register = Some(register::RESET);
-        self.bus
-            .write(snapshot::ADDRESS, &[register::RESET, reset::PD_RESET])
-            .await
-            .map_err(|source| Error::Bus {
-                address: snapshot::ADDRESS,
-                register: register::RESET,
-                source,
-            })?;
-        self.restore_baseline().await?;
-        let began = self.clock.now_ms();
-        let mut lowest = self.vbus_mv().await?;
-        while lowest >= VBUS_SAFE0_MV {
-            if self.clock.now_ms().saturating_sub(began) >= vbus_off_ms {
-                self.trace().reset_timeout = Some(pd::ResetTimeout::NoDrop {
-                    lowest_mv: lowest.min(u16::MAX.into()) as u16,
-                });
-                return Err(Error::HardResetVbus);
-            }
-            self.delay.delay_ms(5).await;
-            lowest = lowest.min(self.vbus_mv().await?);
-        }
-        let off = self.clock.now_ms();
-        loop {
-            let mv = self.vbus_mv().await?;
-            if (4500..=5500).contains(&mv) {
-                break;
-            }
-            if self.clock.now_ms().saturating_sub(off) >= VBUS_ON_MS {
-                self.trace().reset_timeout = Some(pd::ResetTimeout::NoReturn {
-                    last_mv: mv.min(u16::MAX.into()) as u16,
-                });
-                return Err(Error::HardResetVbus);
-            }
-            self.delay.delay_ms(5).await;
-        }
-        // Read-clear the latched flags so the next start sees a clean boundary.
-        // Only the Hard Reset's own (I_HARDRST, I_HARDSENT) and TOGDONE may be set.
-        let mut flags = [0; 3];
-        for (i, register) in register::INTERRUPTS.into_iter().enumerate() {
-            flags[i] = self.byte(register).await?;
-            self.observation.rx_flags[i] |= flags[i];
-        }
-        if flags[0] & !(interrupta::I_TOGDONE | interrupta::I_HARDSENT | interrupta::I_HARDRST) != 0
-            || flags[1] & interruptb::I_GCRCSENT != 0
-            || flags[2] & interrupt::I_COLLISION != 0
-        {
-            return Err(Error::Rx(pd_service::Error::TransmissionFault));
-        }
-        self.unverified = false;
-        Ok(())
-    }
     /// Physical voltage observations and conversion are supplied by the board.
     async fn vbus_raw(&mut self) -> Result<u16, Error<B::Error>> {
         self.register = Some(P::VBUS_REGISTER);
@@ -2964,11 +2510,6 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
     async fn vbus_mv(&mut self) -> Result<u32, Error<B::Error>> {
         let raw = self.vbus_raw().await?;
         Ok(P::voltage_mv(raw))
-    }
-}
-impl pd_discovery::Packet for pd_service::Packet {
-    fn frame(&self) -> pd_protocol::pd_rx::Frame<'_> {
-        pd_service::Packet::frame(self)
     }
 }
 /// The first 32-bit Data Object, which follows the 16-bit Message Header
@@ -2987,93 +2528,6 @@ fn first_data_object(message: &[u8]) -> Option<u32> {
         return None;
     };
     Some(u32::from_le_bytes([a, b, c, d]))
-}
-/// `pd-boot-diagnostic` breadcrumbs for an acknowledged cable request (odd
-/// steps 11-25; its reply is the next even step). 10 = VCONN on, 27 = the
-/// inspection returned, 28 = VCONN off and restored, 30/31 = Ready after it.
-fn cable_step(bytes: &[u8], sop: Sop) -> u8 {
-    let header = u16::from_le_bytes([bytes[0], bytes[1]]);
-    const GET_MANUFACTURER_INFO: u16 = header::EXTENDED | header::extended::GET_MANUFACTURER_INFO;
-    let command = u32::from(bytes.get(2).copied().unwrap_or(0)) & vdm::COMMAND;
-    match (sop, header & header::KIND) {
-        (Sop::Cable, header::control::SOFT_RESET) => 11,
-        (Sop::Cable, header::data::VENDOR_DEFINED) if command == vdm::DISCOVER_IDENTITY => 13,
-        (Sop::Cable, header::data::VENDOR_DEFINED) if command == vdm::DISCOVER_SVIDS => 15,
-        (Sop::Cable, header::data::VENDOR_DEFINED) => 17, // Discover Modes
-        (Sop::Cable, GET_MANUFACTURER_INFO) => 19,
-        (Sop::Cable, header::control::GET_STATUS) => 21,
-        (Sop::CableDoublePrime, header::control::SOFT_RESET) => 23,
-        (Sop::CableDoublePrime, _) => 25, // Get_Status
-        _ => 0,
-    }
-}
-impl<B: GatedBus, D: Waiter, C: Clock, P: Platform> pd_discovery::Transport
-    for Session<'_, B, D, C, P>
-{
-    const RESPONSE_TIMEOUT_MS: u64 = P::CABLE_RESPONSE_TIMEOUT_MS;
-    const SVID_NO_PROGRESS_TIMEOUT_MS: u64 = P::CABLE_SVID_NO_PROGRESS_TIMEOUT_MS;
-    type Error = Error<B::Error>;
-    type Packet = pd_service::Packet;
-    fn fault(fault: pd_discovery::Fault) -> Self::Error {
-        match fault {
-            pd_discovery::Fault::Peer => Error::Peer,
-            pd_discovery::Fault::Request => Error::Request,
-        }
-    }
-    fn is_tx_timeout(error: &Self::Error) -> bool {
-        matches!(error, Error::TxTimeout)
-    }
-    fn now_ms(&self) -> u64 {
-        self.clock.now_ms()
-    }
-    fn supports_second(&self) -> bool {
-        true
-    } // owner-authorized scope on this board
-    async fn send(&mut self, bytes: &[u8], sop: Sop) -> Result<(), Self::Error> {
-        self.send_sop(bytes, sop).await?;
-        self.cable_mark(cable_step(bytes, sop));
-        Ok(())
-    }
-    async fn wait(&mut self, timeout_ms: u64) -> Result<Option<Self::Packet>, Self::Error> {
-        let packet = self.cable_wait(timeout_ms).await?;
-        // A reply to the request just acknowledged: its step plus one.
-        let sent = self.observation.cable_step;
-        if packet.is_some() && (11..=25).contains(&sent) && sent % 2 == 1 {
-            self.cable_mark(sent + 1);
-        }
-        Ok(packet)
-    }
-    fn discovery(&mut self) -> &mut pd_protocol::pd_cable_modes::Discovery {
-        &mut self.trace().cable_modes
-    }
-    fn store(&self) -> Option<&dyn pd_protocol::pd_svids::Store> {
-        self.config.svids
-    }
-    fn receive_id(&self) -> u8 {
-        self.cable_rx_id
-    }
-    fn set_receive_id(&mut self, id: u8) {
-        self.cable_rx_id = id;
-    }
-    fn phase(&self) -> CablePhase {
-        self.cable_phase
-    }
-    fn set_phase(&mut self, phase: CablePhase) {
-        self.cable_phase = phase;
-    }
-    fn allow_extended(&mut self, enabled: bool) {
-        self.receiver.allow_cable_extended(enabled);
-    }
-    fn set_report(&mut self, report: Option<usbpd_traits::CableReport>) {
-        self.trace().cable_report = report;
-    }
-    async fn recheck_power(&mut self) -> Result<(), Self::Error> {
-        self.cable_safe5().await
-    }
-    async fn select_second(&mut self) -> Result<(), Self::Error> {
-        self.checked(ConfigRegister::Control1, control1::ENSOP2)
-            .await
-    }
 }
 impl<B: GatedBus, D: Waiter, C: Clock, P: Platform> Driver for Session<'_, B, D, C, P> {
     const HAS_AUTO_GOOD_CRC: bool = true;
