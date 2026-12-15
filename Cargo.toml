@@ -40,20 +40,20 @@ meter-ui = { path = "meter-ui" }
 microfft = { version = "0.6.0", default-features = false }
 object = "0.41.1"
 panic-halt = "1.0.0"
-pd-protocol = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "a8b54805a2295be5891a4bf1817f52c96bae4679" }
-qc-protocol = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "a8b54805a2295be5891a4bf1817f52c96bae4679" }
+pd-protocol = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "27720b34e71d3a828b7f8d926849c651951923fc" }
+qc-protocol = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "27720b34e71d3a828b7f8d926849c651951923fc" }
 serde = "1.0.230"
 serde-wasm-bindgen = "0.6.5"
 serde_json = "1.0.157"
 sha2 = "0.11.3"
-single-wire-protocols = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "a8b54805a2295be5891a4bf1817f52c96bae4679" }
+single-wire-protocols = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "27720b34e71d3a828b7f8d926849c651951923fc" }
 tempfile = "3.27.0"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 u8g2-fonts = "0.9.1"
 usb-device = { version = "0.3.3", default-features = false }
-usbpd = { git = "https://github.com/kralonur/usbpd", rev = "d3efa8bda7082bccfc8bac4ab165423c14921871" }
-usbpd-traits = { git = "https://github.com/kralonur/usbpd", rev = "d3efa8bda7082bccfc8bac4ab165423c14921871" }
+usbpd = { git = "https://github.com/kralonur/usbpd", rev = "7691208b68055c378230a7a231131a1709a0e2f8" }
+usbpd-traits = { git = "https://github.com/kralonur/usbpd", rev = "7691208b68055c378230a7a231131a1709a0e2f8" }
 wasm-bindgen = "0.2.130"
 
 # Size optimization keeps the application below the preserved graphics bank.
