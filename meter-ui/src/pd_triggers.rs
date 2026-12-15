@@ -71,7 +71,7 @@ pub fn draw_fixed<D: Target>(target: &mut D, header: &Header<'_>, offer: &Offer,
     }
     draw_header(target, header);
     if offer.quick_charge {
-        qc_mode(target, header);
+        qc_mode(target, header, offer.pd_notice);
         return;
     }
     let profiles = offer.fixed();
@@ -248,7 +248,7 @@ pub fn draw_pps<D: Target>(
     }
     draw_header(target, header);
     if offer.quick_charge {
-        qc_mode(target, header);
+        qc_mode(target, header, offer.pd_notice);
         return;
     }
     let ranges = offer.pps();
@@ -324,7 +324,7 @@ pub fn draw_avs<D: Target>(
     }
     draw_header(target, header);
     if offer.quick_charge {
-        qc_mode(target, header);
+        qc_mode(target, header, offer.pd_notice);
         return;
     }
     let ranges = offer.avs();

@@ -1747,6 +1747,52 @@ mod tests {
         assert!(port_text(observation).contains("IDENTITY:NO REPLY"));
     }
 
+    // A failed silent restart used to keep offering OK, and both VBUS
+    // timeouts produced the same PD Session snapshot.
+    #[test]
+    fn legacy_pd_restart_distinguishes_the_two_voltage_timeouts() {
+        use fusb302_pd::observation::ResetTimeout;
+        use fusb302_pd::register::interrupta::I_HARDSENT;
+
+        let mut observation = Observation::new();
+        observation.quick_charge = true;
+        observation.phase = Phase::Hold;
+        assert_eq!(pd::offer(&observation).pd_notice, None);
+        observation.phase = Phase::Negotiating;
+        assert_eq!(
+            pd::offer(&observation).pd_notice,
+            Some("Waiting for the charger")
+        );
+
+        observation.phase = Phase::Failed;
+        observation.rx_error = 0x13;
+        observation.restore_unverified = true;
+        for (timeout, flags, expected) in [
+            (
+                ResetTimeout::NoDrop { lowest_mv: 4_680 },
+                I_HARDSENT,
+                "HR:Y NO DROP MIN:04.68V",
+            ),
+            (
+                ResetTimeout::NoReturn { last_mv: 120 },
+                0,
+                "HR:- NO 5V  LAST:00.12V",
+            ),
+        ] {
+            observation.rx_flags[0] = flags;
+            let mut spr = SprObservation::pending();
+            spr.reset_timeout = Some(timeout);
+            observation.spr = Some(spr);
+            let offer = pd::offer(&observation);
+            assert!(offer.quick_charge && !offer.session);
+            assert_eq!(offer.pd_notice, Some("Failed - reconnect charger"));
+            let rows = pd::lines(&observation);
+            assert!(rows[3].starts_with(expected.as_bytes()));
+            assert!(rows[5].starts_with(b"ERR:0013"));
+            assert!(rows[6].starts_with(b"RESTORE NOT VERIFIED"));
+        }
+    }
+
     #[test]
     fn charger_keeps_pd_query_tabs_and_asks_for_pd_without_an_offer() {
         let mut observation = Observation::new();

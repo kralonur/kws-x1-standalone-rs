@@ -43,7 +43,7 @@ const REFRESH_MS: u64 = 500;
 /// default VBUS reading: the adapter's 2 s watchdog (single-wire-protocols
 /// `scp::control`), then `OUTPUT_SETTLE_MS` for the output to fall. Application
 /// bound, so a lost VBUS read cannot hold the lines or a PD restart.
-const STOP_TIMEOUT_MS: u64 = 2_000 + OUTPUT_SETTLE_MS;
+pub(crate) const STOP_TIMEOUT_MS: u64 = 2_000 + OUTPUT_SETTLE_MS;
 
 /// An output request: mV and, for SCP, the current limit in mA (0 for FCP
 /// and AFC).

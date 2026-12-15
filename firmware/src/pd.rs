@@ -290,7 +290,17 @@ pub fn type_c_current(observation: &Observation, lines: Option<LineVoltages>) ->
 /// the passthrough sniffer.
 pub fn offer(observation: &Observation) -> ui::Offer {
     let mut offer = ui::Offer::default();
-    offer.quick_charge = observation.quick_charge;
+    if observation.quick_charge {
+        offer.quick_charge = true;
+        offer.pd_notice = match observation.phase {
+            Phase::Negotiating => Some("Waiting for the charger"),
+            Phase::Failed | Phase::Guarded | Phase::Verify | Phase::Skipped => {
+                Some("Failed - reconnect charger")
+            }
+            _ => None,
+        };
+        return offer;
+    }
     let mut add = |raw: u32| match firmware_core::pd_spr::advertised(raw) {
         Advertised::Fixed { mv, ma } if u32::from(mv) <= firmware_core::pd_spr::MAX_REQUEST_MV => {
             offer.push_fixed(mv, ma)
@@ -519,6 +529,7 @@ fn phase_line(row: &mut [u8; 24], observation: &Observation) {
                 b"NO CAPS RESTORED"
             },
         ),
+        Phase::Negotiating if observation.quick_charge => put(row, b"RESTARTING PD"),
         Phase::Negotiating => {
             if let Some(spr) = observation.spr.filter(|s| s.psrdy_seen) {
                 put(row, b"--V CONTRACT LIVE");
@@ -932,6 +943,19 @@ fn spr_lines(observation: &Observation, spr: SprObservation) -> [[u8; 24]; 8] {
     }
     if let Some(ms) = spr.elapsed_psrdy_ms {
         decimal3(&mut rows[3], 21, ms);
+    }
+    if let Some(timeout) = spr.reset_timeout {
+        use fusb302_pd::observation::ResetTimeout;
+        let (label, mv) = match timeout {
+            ResetTimeout::NoDrop { lowest_mv } => (b"HR:- NO DROP MIN:--.--V", lowest_mv),
+            ResetTimeout::NoReturn { last_mv } => (b"HR:- NO 5V  LAST:--.--V", last_mv),
+        };
+        rows[3].fill(b' ');
+        put(&mut rows[3], label);
+        if observation.rx_flags[0] & fusb302_pd::register::interrupta::I_HARDSENT != 0 {
+            rows[3][3] = b'Y';
+        }
+        decimal2(&mut rows[3], 17, mv);
     }
     put(&mut rows[4], b"V:G--.-- RD--.-- RT--.--");
     if let Some(mv) = spr.vbus_pre_mv {

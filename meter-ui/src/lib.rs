@@ -995,11 +995,15 @@ fn pd_mode<D: Target>(target: &mut D, header: &Header<'_>) {
     hint(target, header, "< > tabs  OK switch to QC, up to 20V");
 }
 
-/// A PD tab while this boot keeps PD silent for Quick Charge: only how to
-/// switch back, as [`pd_mode`] switches to Quick Charge.
-fn qc_mode<D: Target>(target: &mut D, header: &Header<'_>) {
-    notice(target, "LEGACY MODE", "PD is off for QC / SCP", ORANGE);
-    hint(target, header, "< > tabs  OK switch back to PD");
+/// A silent boot has just one chance to restart PD. Once requested, show
+/// the result instead of offering an OK action that no longer has a receiver.
+fn qc_mode<D: Target>(target: &mut D, header: &Header<'_>, status: Option<&str>) {
+    if let Some(status) = status {
+        notice(target, "PD RESTART", status, YELLOW);
+    } else {
+        notice(target, "LEGACY MODE", "PD is off for QC / SCP", ORANGE);
+        hint(target, header, "< > tabs  OK switch back to PD");
+    }
 }
 
 /// Centred notice for a selector page with nothing to select.

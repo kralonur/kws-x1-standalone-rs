@@ -2914,15 +2914,27 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
             })?;
         self.restore_baseline().await?;
         let began = self.clock.now_ms();
-        while self.vbus_mv().await? >= VBUS_SAFE0_MV {
+        let mut lowest = self.vbus_mv().await?;
+        while lowest >= VBUS_SAFE0_MV {
             if self.clock.now_ms().saturating_sub(began) >= vbus_off_ms {
+                self.trace().reset_timeout = Some(pd::ResetTimeout::NoDrop {
+                    lowest_mv: lowest.min(u16::MAX.into()) as u16,
+                });
                 return Err(Error::HardResetVbus);
             }
             self.delay.delay_ms(5).await;
+            lowest = lowest.min(self.vbus_mv().await?);
         }
         let off = self.clock.now_ms();
-        while !(4500..=5500).contains(&self.vbus_mv().await?) {
+        loop {
+            let mv = self.vbus_mv().await?;
+            if (4500..=5500).contains(&mv) {
+                break;
+            }
             if self.clock.now_ms().saturating_sub(off) >= VBUS_ON_MS {
+                self.trace().reset_timeout = Some(pd::ResetTimeout::NoReturn {
+                    last_mv: mv.min(u16::MAX.into()) as u16,
+                });
                 return Err(Error::HardResetVbus);
             }
             self.delay.delay_ms(5).await;

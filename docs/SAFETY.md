@@ -93,14 +93,18 @@ leaves the current boot silent but prevents a later plug-in from running an
 old probe.
 
 A silent boot is left by a user action (OK on the PD profiles, PPS or AVS page,
-or the scan's end) with `restart_unheard`: a session starts on the
-boot's checked startup and sends Hard Reset Signaling at once, which the
-source, having given up on PD, still answers by starting over as at attach.
-The PHY refuses it once anything was received. The checked
-transition-to-default follows. A start refused only because VBUS is still
-outside its window is retried each read period; nothing was written then.
-If the source does not answer, the meter stays at 5 V and a replug brings PD
-back. The full scan retains QC, then runs read-only SCP and FCP identification
+or the scan's end). After saving the restart request and withdrawing the
+legacy trigger, the meter waits for a fresh D+/D− release report. It allows
+300 ms for a new VBUS average before starting on the boot's checked baseline.
+Only the pre-write 4.5–5.5 V guard may be retried, each read period, for up
+to 4 s including that settling time. Release alone is not proof of 5 V.
+
+On a successful start, `restart_unheard` sends Hard Reset Signaling once
+to restart the source as at attach. The PHY refuses it once anything was
+received. The checked transition-to-default follows. If the voltage drop
+or return cannot be verified, the meter reports the failed stage and
+requires a replug; it does not retry the reset.
+The full scan retains QC, then runs read-only SCP and FCP identification
 and checks AFC at 5 V, 9 V and 12 V. It saves the current stage and completed results
 (including available SCP ratings) for source restarts and the PD/cable boot.
 Without PD, the scan completes on Charger info in the same boot without saving

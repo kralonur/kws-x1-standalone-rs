@@ -581,7 +581,10 @@ charger's fixed profiles, to request one.
 - **`NO PD CHARGER` / `plug in a PD source`**: the charger offered no
   fixed profiles.
 - **`LEGACY MODE` / `PD is off for QC / SCP`**: this boot keeps PD
-  silent for legacy protocols, so there is no offer.
+  silent for legacy protocols, so there is no offer. Press OK to return to PD.
+  `PD RESTART` shows while the meter waits for the charger. If it says
+  `Failed - reconnect charger`, unplug the meter from the charger and plug
+  it back in. For diagnostics, save a PD Session snapshot before unplugging.
 - **Scrollbar**: on the right edge when there are more than five profiles
   (an EPR charger's 28 V adds one); choosing scrolls the list.
 - **Hint row**: `< > tabs  OK select a profile` (`< > tabs  OK select/scroll`
@@ -798,7 +801,11 @@ check sections.
   GoodCRC seen without the send-done flag), `Accept` received, `PS_RDY`
   received. `Y` yes, `-` not yet.
 - **`MS: AK AC RD`**: milliseconds for each step: the request sent to its
-  GoodCRC, GoodCRC to `Accept`, and `Accept` to `PS_RDY`.
+  GoodCRC, GoodCRC to `Accept`, and `Accept` to `PS_RDY`. On error `0013`,
+  this row shows `NO DROP MIN` (lowest voltage seen, never below 0.8 V)
+  or `NO 5V LAST` (voltage dropped but did not recover to 4.5–5.5 V;
+  last reading shown). `HR:Y` means the controller reported sending the
+  Hard Reset, not that the charger received it.
 - **`VBUS:05.13V MEASURED`**: the live bus voltage. Before a live reading the
   row is `V:G--.-- RD--.-- RT--.--`: VBUS before the request, at `PS_RDY`, and
   after the session ended.
@@ -833,6 +840,7 @@ check sections.
     `CAPS RESTORED TX OFF`: startup steps.
   - `SKIP BUS LATCHED`: the session never started; the bus was closed.
   - `QUICK CHARGE PD OFF`: PD stays off for a Quick Charge boot.
+  - `RESTARTING PD`: switching back from legacy charging.
   - The `EPR: …` states listed under the [PD Profiles](#6-pd-profiles) hint
     row, while EPR mode is entered or left, or after it failed.
   - `FAIL REG:----`, `SKIP REG:----`, `DIFF REG:----`: stopped on a
@@ -933,7 +941,7 @@ passthrough and the 5 A cable-test boot.
 | `0010` | PPS keep-alive deadline missed |
 | `0011` | Hard Reset needed |
 | `0012` | message not acknowledged |
-| `0013` | VBUS did not return after a Hard Reset |
+| `0013` | VBUS drop or return not verified after a Hard Reset |
 | `0014` | VBUS problem during a BIST test |
 | `0020` | session stopped |
 | `0021` | unsupported controller |
