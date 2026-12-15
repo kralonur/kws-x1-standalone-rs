@@ -25,7 +25,8 @@ including [Charging Logs](docs/meter-guide.md#charging-log-screens),
 - **Live monitoring:** voltage, current, power, direction, peaks, energy/charge
   counters (optional flash memory), 1–10 minute graph, and bus ripple with FFT.
 - **Trigger controls:** USB PD (fixed up to 28 V EPR, PPS, SPR/EPR AVS), Quick
-  Charge 2.0/3.0, SCP, FCP, and Samsung AFC.
+  Charge 2.0/3.0, SCP, FCP, and Samsung AFC. Some chargers need to be
+  reconnected when [returning to PD after SCP](docs/protocols.md#returning-to-pd-after-scp).
 - **Passive passthrough:** listens to PD traffic between charger and device
   without transmitting or acknowledging.
 - **Inspection:** charger capability scans (including e-marker/5 A cable test),

@@ -52,13 +52,25 @@ contract. Existing PD and QC requests take precedence. Full scans run this
 identification after QC and before PD/cable checks. Failures remain unverified.
 
 This is an active digital probe, not passive voltage-signature detection.
-`LINE LEVEL CHECK FAILED`
-means the drive/idle check refused transmission; `EDGE TIMING FAILED` or
-`NO DIGITAL RESPONSE` does not establish that the charger lacks SCP.
+Even after successful detection, the meter checks D+ and D− again before
+activating the output. `LINE LEVEL CHECK FAILED` means the meter could not
+read the lines, D+ was outside 2.6–3.0 V, or idle D− was above 0.6 V.
+The meter stops before sending the output request. Neither `EDGE TIMING FAILED`
+nor `NO DIGITAL RESPONSE` proves that the charger lacks SCP.
 
 The portable detector lives in the `scp` module of `single-wire-protocols`
 in the charging-protocols workspace. Its source is selected in the root
 `Cargo.toml`. Nothing is flashed automatically.
+
+### Returning to PD after SCP
+
+While SCP is `ACTIVE`, open **Trigger → PD Profiles** and press **OK** on
+`LEGACY MODE`. The meter stops SCP for you and may reboot during the switch.
+
+Some chargers support both protocols but do not resume PD automatically.
+If you see `Failed - reconnect charger`, [save a snapshot](meter-guide.md#page-snapshots)
+of **Info → PD Session** if you want to report the failure. Then unplug the
+meter from the charger and plug it back in.
 
 ## FCP
 
@@ -148,7 +160,8 @@ silent (Rd held, nothing acknowledged), so the charger falls back to non-PD
 5 V and takes Quick Charge. The charger may restart one or two more times
 before it settles. The meter comes back on the Quick Charge screen it left
 and tests the charger at once. OK on the PD Profiles, PPS or AVS screen
-(`LEGACY MODE`) switches back into PD, and the meter comes back on that screen.
+(`LEGACY MODE`) requests a [return to PD](meter-guide.md#6-pd-profiles).
+If the switch succeeds, the meter returns to the selected screen.
 The meter clears the saved restart once the probe finishes or is cancelled
 (or after 10 s if still pending). The current boot remains PD-silent, but a
 later plug-in starts normally.
