@@ -6,9 +6,9 @@ pub mod meter;
 
 use core::sync::atomic::Ordering;
 
-use embassy_hc32::gpio::InputPin;
 use embassy_time::{Instant, Timer};
 use firmware_core::settings::Rotation;
+use hc32f460_hal::gpio::InputPin;
 
 use crate::bus::write_sensor;
 use crate::lis3dh;
@@ -37,13 +37,14 @@ pub async fn pulse_task() {
 #[embassy_executor::task]
 pub async fn tilt_task(input: InputPin) {
     let mut tilt = unsafe {
-        embassy_hc32::exti::ExtiInput::from_input(input, embassy_hc32::intc::EirqTrigger::Rising)
+        hc32f460_hal::exti::ExtiInput::from_input(input, hc32f460_hal::intc::EirqTrigger::Rising)
     };
     // Errata 2.4.2: the peripheral side is already enabled by
     // `ExtiInput::new`, so claiming the line here clears pending before NVIC.
-    if unsafe { embassy_hc32::intc::register(u16::from(TILT_EIRQ), TILT_LINE, BUS_PRIORITY) }
-        .is_err()
-    {
+    // SAFETY: this task owns the tilt interrupt and its dedicated handler.
+    let route =
+        unsafe { hc32f460_hal::intc::register(u16::from(TILT_EIRQ), TILT_LINE, BUS_PRIORITY) };
+    if route.is_err() {
         IRQ_REG_FAILURES.fetch_add(1, Ordering::Relaxed);
     }
     // One physical tilt makes the LIS3DH emit a burst of short pulses, and the
@@ -86,7 +87,7 @@ pub async fn tilt_task(input: InputPin) {
 
         // Suppress the rest of the burst, then discard anything it latched.
         Timer::after_millis(REFRACTORY_MS).await;
-        while embassy_hc32::exti::take_edge(TILT_EIRQ) {}
+        while hc32f460_hal::exti::take_edge(TILT_EIRQ) {}
     }
 }
 
@@ -99,7 +100,7 @@ const SETTLE_CHECK_MS: u64 = 20;
 
 /// Whether INT1 stays high for [`SETTLE_MS`], checked every
 /// [`SETTLE_CHECK_MS`].
-async fn held_high(tilt: &embassy_hc32::exti::ExtiInput) -> bool {
+async fn held_high(tilt: &hc32f460_hal::exti::ExtiInput) -> bool {
     let settled = Instant::now() + embassy_time::Duration::from_millis(SETTLE_MS);
     while tilt.is_high() {
         if Instant::now() >= settled {

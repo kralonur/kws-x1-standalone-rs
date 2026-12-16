@@ -16,7 +16,6 @@
 use core::ops::Range;
 
 use cortex_m_rt::entry;
-use embassy_hc32::gpio::{Level, OutputPin, Port};
 use firmware_image::{
     APP_BASE, APP_LIMIT, ERASE_CEILING, LOGGER_UPPER_END, REGION_HASH_START, UPPER_BASE,
     packed::{
@@ -25,6 +24,7 @@ use firmware_image::{
     },
     region_hash_update,
 };
+use hc32f460_hal::gpio::{Level, OutputPin, Port};
 use hc32f460_pac as _;
 use panic_halt as _;
 

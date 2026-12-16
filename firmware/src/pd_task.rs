@@ -3,9 +3,9 @@
 
 use core::sync::atomic::Ordering;
 
-use embassy_hc32::gpio::InputPin;
 use embassy_time::{Duration, Instant, Timer};
 use firmware_core::settings::NextBoot;
+use hc32f460_hal::gpio::InputPin;
 
 use crate::bus::{BUS_LATCH, I2C3, bus_failed, note_bus_failure};
 use crate::{
@@ -28,7 +28,7 @@ use crate::{
 /// cleanup.
 #[embassy_executor::task]
 pub async fn run(
-    mut input: embassy_hc32::exti::ExtiInput,
+    mut input: hc32f460_hal::exti::ExtiInput,
     pc13: InputPin,
     boot: NextBoot,
     cable_test_skipped: bool,
@@ -109,7 +109,7 @@ const DEFAULT_WAIT: Duration = Duration::from_millis(crate::single_wire_drive::S
 /// Leave a silent boot only after the input task has saved the request
 /// and the line task has acknowledged that D+ and D− are released.
 async fn silent_hold(
-    input: &mut embassy_hc32::exti::ExtiInput,
+    input: &mut hc32f460_hal::exti::ExtiInput,
     observation: &mut pd::Observation,
     report: pd_cc::Report,
 ) {
@@ -294,8 +294,8 @@ async fn sniff(observation: &mut pd::Observation, released: pd::Snapshot) {
 /// the bus; wire events (Hard Reset, overflow, bad frame) stop only the sniffer.
 fn sniff_stop(
     view: &mut pd::SniffObservation,
-    bus: &mut embassy_hc32::i2c::I2c3,
-    error: pd_sniff::Error<embassy_hc32::i2c::Error>,
+    bus: &mut hc32f460_hal::i2c::I2c3,
+    error: pd_sniff::Error<hc32f460_hal::i2c::Error>,
 ) {
     use pd::SniffStop as Stop;
     view.stop = Some(match error {
@@ -332,8 +332,8 @@ fn sniff_stop(
 /// Record a configuration failure; only a bus error latches the bus here.
 fn cc_failure(
     observation: &mut pd::Observation,
-    bus: &mut embassy_hc32::i2c::I2c3,
-    error: pd_cc::Error<embassy_hc32::i2c::Error>,
+    bus: &mut hc32f460_hal::i2c::I2c3,
+    error: pd_cc::Error<hc32f460_hal::i2c::Error>,
 ) {
     match error {
         pd_cc::Error::Baseline { register, value } => {

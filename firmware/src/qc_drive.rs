@@ -8,10 +8,10 @@
 //! and the lines is not documented, so the line ADC reads the driven levels
 //! back.
 
-use embassy_hc32::gpio::{Level as GpioLevel, OutputGroup, Port};
 use embassy_time::Duration;
 use firmware_core::buttons::QcTarget;
 use firmware_core::qc::FixedCheck;
+use hc32f460_hal::gpio::{Level as GpioLevel, OutputGroup, Port};
 use qc_protocol::detect::{Action, Outcome, Probe, Report};
 use qc_protocol::qc2::{Failure, Handshake, Level, Progress, REQUEST_SETTLE_MS, Session, Voltage};
 use qc_protocol::qc3::{Continuous, PULSE_US};

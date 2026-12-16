@@ -4,10 +4,10 @@ use crate::{
     render, ui,
 };
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use embassy_hc32::gpio::{self, Port};
 use embassy_time::Timer;
 use firmware_core::charging_log as format;
 use firmware_core::selective_log;
+use hc32f460_hal::gpio::{self, Port};
 use render::{Canvas, Frame};
 
 mod snapshot;

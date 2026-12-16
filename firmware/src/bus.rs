@@ -10,7 +10,7 @@ use crate::{ina226, lis3dh};
 // Board-owned shared bus: platform drivers never depend on application task ownership.
 pub static I2C3: embassy_sync::mutex::Mutex<
     embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex,
-    Option<embassy_hc32::i2c::I2c3>,
+    Option<hc32f460_hal::i2c::I2c3>,
 > = embassy_sync::mutex::Mutex::new(None);
 
 /// Completed async I2C3 reads, and failed transfers other than timeouts
@@ -34,9 +34,9 @@ pub fn bus_failed() -> bool {
 }
 
 /// Record a bus failure: count its kind, keep `SR` for the System screen, latch off.
-pub fn note_bus_failure(bus: &mut embassy_hc32::i2c::I2c3, error: embassy_hc32::i2c::Error) {
+pub fn note_bus_failure(bus: &mut hc32f460_hal::i2c::I2c3, error: hc32f460_hal::i2c::Error) {
     match error {
-        embassy_hc32::i2c::Error::Timeout(step) => {
+        hc32f460_hal::i2c::Error::Timeout(step) => {
             I2C_FAULT_STEP.store(step, Ordering::Relaxed);
         }
         _ => {
@@ -63,7 +63,7 @@ pub async fn read_meter(reg: u8) -> Option<u16> {
 }
 
 /// Read with I2C3 already locked, so a guarded flash operation can follow.
-pub async fn read_meter_locked(bus: &mut Option<embassy_hc32::i2c::I2c3>, reg: u8) -> Option<u16> {
+pub async fn read_meter_locked(bus: &mut Option<hc32f460_hal::i2c::I2c3>, reg: u8) -> Option<u16> {
     if bus_failed() {
         return None;
     }

@@ -7,9 +7,9 @@ use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 use cortex_m::interrupt::InterruptNumber;
 use cortex_m::peripheral::{DWT, NVIC};
-use embassy_hc32::gpio::Port;
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex};
 use embassy_sync::channel::Channel;
+use hc32f460_hal::gpio::Port;
 use single_wire_protocols::sniff::{Decoder, Transaction};
 
 /// D− is PB0, and pin n of every port is external-interrupt channel n
@@ -123,12 +123,12 @@ pub fn take_storm() -> bool {
 /// it. An edge storm masks `line`, so noise cannot starve other work.
 pub fn on_interrupt(line: impl InterruptNumber) {
     let cycles = DWT::cycle_count();
-    if !embassy_hc32::intc::eirq_pending(EIRQ) {
+    if !hc32f460_hal::intc::eirq_pending(EIRQ) {
         return;
     }
-    embassy_hc32::intc::eirq_clear(EIRQ);
+    hc32f460_hal::intc::eirq_clear(EIRQ);
     // Only reads the input level of PB0 (bit 0), which the line ADC owns.
-    let high = embassy_hc32::gpio::read_port(Port::B) & 1 != 0;
+    let high = hc32f460_hal::gpio::read_port(Port::B) & 1 != 0;
     let (storm, transaction) = SNIFFER.lock(|cell| {
         let mut cell = cell.borrow_mut();
         let Some(sniffer) = cell.as_mut() else {

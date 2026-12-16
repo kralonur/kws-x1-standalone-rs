@@ -3,9 +3,9 @@
 //! [`DMA_CHANNEL`], the one the original firmware used for the panel).
 //! Panel commands, pin routing and wire order follow the owner-confirmed driver.
 //! Complete command/frame operations hold one mutex; D/C changes fence wire idle.
-use embassy_hc32::dma::{self, Unit};
-use embassy_hc32::gpio::{AlternateMode, AlternatePin, Level, OutputPin, Port};
 use firmware_core::panel;
+use hc32f460_hal::dma::{self, Unit};
+use hc32f460_hal::gpio::{AlternateMode, AlternatePin, Level, OutputPin, Port};
 
 /// The DMA unit and channel that send pixels. The channel's completion
 /// event and the unit's error event must be routed to handlers that call
@@ -21,7 +21,7 @@ trait Bus {
     async fn pixels(&mut self, bytes: &[u8]) -> bool;
 }
 struct Spi {
-    driver: embassy_hc32::spi::Spi3,
+    driver: hc32f460_hal::spi::Spi3,
     dma: dma::Channel,
     dc: OutputPin,
     reset: OutputPin,
@@ -159,9 +159,9 @@ pub async unsafe fn init(mut backlight_pin: AlternatePin) -> bool {
         let reset = OutputPin::new_high_drive(Port::A, 15, Level::High);
         // Preserve PH2's TimerA4 mux and inherited INTE=1 (not INVE/inversion).
         backlight_pin.configure_high_drive_output(Level::Low, true);
-        let Ok(driver) = embassy_hc32::spi::Spi3::new(
+        let Ok(driver) = hc32f460_hal::spi::Spi3::new(
             hc32f460_pac::Spi3::steal(),
-            embassy_hc32::spi::Config {
+            hc32f460_hal::spi::Config {
                 cfg1: SPI_CFG1,
                 cfg2: SPI_CFG2,
                 control: SPI_CR1,

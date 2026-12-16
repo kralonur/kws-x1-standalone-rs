@@ -20,7 +20,7 @@ test = false
 bench = false
 
 [features]
-i2c-rx-poll-diagnostic = ["embassy-hc32/i2c-rx-poll-diagnostic"]
+i2c-rx-poll-diagnostic = ["hc32f460-hal/i2c-rx-poll-diagnostic"]
 # Hold Rd without starting a sink session; no GoodCRC or transmit.
 pd-hold-diagnostic = []
 # Boot on the PD page and append progress to the bounded flash log.
@@ -38,7 +38,6 @@ cortex-m = { workspace = true, features = ["critical-section-single-core"] }
 # The IRQ page measures stack use from cortex-m-rt's painted stack.
 cortex-m-rt = { workspace = true, features = ["paint-stack"] }
 embassy-executor = { workspace = true, features = ["platform-cortex-m", "executor-thread", "executor-interrupt"] }
-embassy-hc32.workspace = true
 embassy-sync.workspace = true
 embassy-time = { workspace = true, features = ["tick-hz-1_000"] }
 embedded-graphics.workspace = true
@@ -47,6 +46,7 @@ firmware-core.workspace = true
 firmware-image.workspace = true
 fusb302-pd.workspace = true
 git-version.workspace = true
+hc32f460-hal.workspace = true
 hc32f460-pac = { workspace = true, features = ["rt"] }
 meter-ui.workspace = true
 panic-halt.workspace = true

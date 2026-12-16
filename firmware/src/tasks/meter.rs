@@ -135,7 +135,7 @@ pub struct ScpScan {
 
 #[embassy_executor::task]
 pub async fn meter_task(
-    mut backlight: embassy_hc32::pwm::TimerA4Pwm,
+    mut backlight: hc32f460_hal::pwm::TimerA4Pwm,
     // Legacy results carried into the full scan's PD/cable part.
     findings: (
         Option<QcFindings>,

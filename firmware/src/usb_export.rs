@@ -325,7 +325,7 @@ const USB_ID: UsbVidPid = UsbVidPid(0x16c0, 0x27df);
 
 /// Call only in export boot, with USB pins unclaimed and the output disconnected.
 pub unsafe fn run(hclk: u32, disk: Disk<'_>) {
-    use embassy_hc32::gpio::{AnalogPin, Port};
+    use hc32f460_hal::gpio::{AnalogPin, Port};
     // SAFETY: the USB PHY exclusively owns these dedicated pads.
     let _data_pins = unsafe { [AnalogPin::new(Port::A, 11), AnalogPin::new(Port::A, 12)] };
     // SAFETY: export boot is the only application user of USBFS.

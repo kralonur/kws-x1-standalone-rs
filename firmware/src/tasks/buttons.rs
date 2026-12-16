@@ -2,12 +2,12 @@
 
 use core::sync::atomic::Ordering;
 
-use embassy_hc32::gpio::InputPin;
 use embassy_time::{Instant, Timer};
 use firmware_core::buttons::{self as button_logic, Detail, Page, Tab};
 use firmware_core::settings::{
     AfcFindings, FcpFindings, NextBoot, QcFindings, ScpFindings, Screen,
 };
+use hc32f460_hal::gpio::InputPin;
 
 #[cfg(feature = "cable-log")]
 use crate::flash_log;
