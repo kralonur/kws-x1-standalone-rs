@@ -176,7 +176,7 @@ pub fn erase_journal_sector(base: usize) -> bool {
         use cortex_m::peripheral::{DWT, SCB, SYST};
         if SCB::is_pendst_pending() {
             SCB::clear_pendst();
-            embassy_hc32::time_driver::systick_tick();
+            hc32f460_hal::time_driver::systick_tick();
         }
         let period = SYST::get_reload() + 1;
         let phase = SYST::get_reload() - SYST::get_current();
@@ -188,7 +188,7 @@ pub fn erase_journal_sector(base: usize) -> bool {
         // One tick remains pending in hardware and runs on unmask; replay
         // the others. Driver wakes only set executor flags, never run tasks.
         for _ in 1..ticks {
-            embassy_hc32::time_driver::systick_tick();
+            hc32f460_hal::time_driver::systick_tick();
         }
         errors
     });

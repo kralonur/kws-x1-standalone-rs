@@ -442,13 +442,13 @@ by full Git revision, and every library is usable on its own.
 | Repository | Contents |
 | ---------- | -------- |
 | [kws-x1-standalone-rs](https://github.com/kralonur/kws-x1-standalone-rs) | firmware for a USB-C power meter, built on the libraries below |
-| [hc32f460-embassy-rs](https://github.com/kralonur/hc32f460-embassy-rs) | `hc32f460-pac` and `embassy-hc32`: peripheral access crate and Embassy HAL for the HC32F460 MCU |
+| [hc32f460-rs](https://github.com/kralonur/hc32f460-rs) | `hc32f460-pac` and `hc32f460-hal`: peripheral access crate and Embassy HAL for the HC32F460 MCU |
 | [embedded-charging-protocols-rs](https://github.com/kralonur/embedded-charging-protocols-rs) | `pd-protocol`, `qc-protocol` and `single-wire-protocols`: allocation-free, `no_std`, hardware-independent USB PD sink engine, Quick Charge, and SCP, FCP and Samsung AFC |
 | [usbpd](https://github.com/kralonur/usbpd) | fork of [elagil/usbpd](https://github.com/elagil/usbpd): the `usbpd` policy engine and the `usbpd-traits` PHY interface |
 
 ### Adapting it to other hardware
 
-- **Another HC32F460 board:** use `hc32f460-embassy-rs` as it is, and take pin
+- **Another HC32F460 board:** use `hc32f460-rs` as it is, and take pin
   setup, clocks and the task layout from `firmware/src/main.rs`.
 - **Another MCU with a FUSB302:** `fusb302-pd` depends only on
   `embedded-hal-async` I2C, `pd-protocol` and `usbpd-traits`. Implement its

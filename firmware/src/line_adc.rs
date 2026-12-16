@@ -5,12 +5,12 @@
 //! monitor and the PD controller; nothing here drives the lines. Between
 //! scans, D−'s edges can also be watched for another device's FCP/SCP traffic.
 
-use embassy_hc32::adc::{
+use embassy_time::{Duration, Timer};
+use hc32f460_hal::adc::{
     Adc2, AdcPin, Average, FULL_SCALE, Input, InternalReference, SampleTime, Source,
 };
-use embassy_hc32::gpio::Port;
-use embassy_hc32::intc::{EirqTrigger, Line, Route};
-use embassy_time::{Duration, Timer};
+use hc32f460_hal::gpio::Port;
+use hc32f460_hal::intc::{EirqTrigger, Line, Route};
 
 use crate::dm_sniff;
 
@@ -85,7 +85,7 @@ impl LineAdc {
         adc: hc32f460_pac::Adc2,
         edge_line: Line,
         edge_priority: u8,
-    ) -> Result<Self, embassy_hc32::adc::Error> {
+    ) -> Result<Self, hc32f460_hal::adc::Error> {
         // SAFETY: forwarded from this function's contract.
         unsafe {
             let pin = |(port, pin), sample_time| Input {
@@ -135,12 +135,12 @@ impl LineAdc {
             w.ddis().clear_bit();
             w.inte().set_bit()
         });
-        embassy_hc32::intc::configure_eirq(dm_sniff::EIRQ, EirqTrigger::Both);
-        embassy_hc32::intc::eirq_clear(dm_sniff::EIRQ);
+        hc32f460_hal::intc::configure_eirq(dm_sniff::EIRQ, EirqTrigger::Both);
+        hc32f460_hal::intc::eirq_clear(dm_sniff::EIRQ);
         // SAFETY: this owner holds the channel and `edge_line`, whose handler
         // the constructor's caller installed.
         let route = unsafe {
-            Route::new(
+            hc32f460_hal::intc::register(
                 u16::from(dm_sniff::EIRQ),
                 self.edge_line,
                 self.edge_priority,

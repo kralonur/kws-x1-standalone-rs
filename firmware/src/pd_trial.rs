@@ -40,7 +40,7 @@ impl embedded_hal_async::delay::DelayNs for TimedDelay {
     }
 }
 impl ErrorType for SharedBus {
-    type Error = embassy_hc32::i2c::Error;
+    type Error = hc32f460_hal::i2c::Error;
 }
 impl I2c for SharedBus {
     async fn transaction(
@@ -52,9 +52,9 @@ impl I2c for SharedBus {
         let mut guard = crate::bus::I2C3.lock().await;
         let locked = note_max(&LOCK_WAIT_MAX, asked);
         if bus_failed() {
-            return Err(embassy_hc32::i2c::Error::NotReady);
+            return Err(hc32f460_hal::i2c::Error::NotReady);
         }
-        let bus = guard.as_mut().ok_or(embassy_hc32::i2c::Error::NotReady)?;
+        let bus = guard.as_mut().ok_or(hc32f460_hal::i2c::Error::NotReady)?;
         // Run the transfer to completion here (see `spin`). Awaiting it costs
         // one executor turn per byte: a 31-byte FIFO read took 14 ms on hardware
         // and the Request missed the Source's SenderResponseTimer (at least
@@ -98,9 +98,9 @@ impl pd_spr_phy::GatedBus for SharedBus {
         let mut guard = crate::bus::I2C3.lock().await;
         note_max(&LOCK_WAIT_MAX, asked);
         if bus_failed() {
-            return Err(embassy_hc32::i2c::Error::NotReady);
+            return Err(hc32f460_hal::i2c::Error::NotReady);
         }
-        let bus = guard.as_mut().ok_or(embassy_hc32::i2c::Error::NotReady)?;
+        let bus = guard.as_mut().ok_or(hc32f460_hal::i2c::Error::NotReady)?;
         let result = spin(async {
             let mut samples = [0; 2];
             for (sample, register) in samples.iter_mut().zip(registers) {
@@ -455,7 +455,7 @@ pub async fn restart_unheard(observation: &mut pd::Observation, report: pd_cc::R
 
 fn failure_report(
     observation: &mut pd::Observation,
-    failure: pd_spr_phy::Error<embassy_hc32::i2c::Error>,
+    failure: pd_spr_phy::Error<hc32f460_hal::i2c::Error>,
 ) {
     use pd_spr_phy::Error;
     observation.phase = pd::Phase::Failed;

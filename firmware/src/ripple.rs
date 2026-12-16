@@ -1,15 +1,15 @@
 //! Independent ADC1/PGA acquisition. ADC2 remains owned by the line task;
 //! the bus monitor is not used for ripple.
 
-use embassy_hc32::adc::{Adc1, AmplifiedPin, CaptureError, SampleTime};
-use embassy_hc32::dma::{self, Unit};
-use embassy_hc32::gpio::Port;
 use embassy_time::{Duration, Timer};
 use firmware_core::buttons::View;
 use firmware_core::ripple::{
     MIN_SAMPLE_CYCLES, PeakHistory, Reading, SAMPLE_COUNT, Sampling, Timebase, analyze,
 };
 use firmware_core::spectrum::Spectrum;
+use hc32f460_hal::adc::{Adc1, AmplifiedPin, CaptureError, SampleTime};
+use hc32f460_hal::dma::{self, Unit};
+use hc32f460_hal::gpio::Port;
 
 /// Dedicated ripple DMA controller; the panel uses DMA2.
 pub const DMA_UNIT: Unit = Unit::Dma1;

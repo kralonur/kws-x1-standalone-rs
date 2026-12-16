@@ -411,26 +411,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc2d050bdc5c21e0862a89256ed8029ae6c290a93aecefc73084b3002cdebb01"
 
 [[package]]
-name = "embassy-hc32"
-version = "0.1.0"
-source = "git+https://github.com/kralonur/hc32f460-embassy-rs?rev=1aac1cd591b0a2ef173e2541759d30f55dbb4d37#1aac1cd591b0a2ef173e2541759d30f55dbb4d37"
-dependencies = [
- "cortex-m",
- "critical-section",
- "embassy-futures",
- "embassy-sync",
- "embassy-time",
- "embassy-time-driver",
- "embassy-time-queue-utils",
- "embedded-hal 1.0.0",
- "embedded-hal-async",
- "embedded-io",
- "embedded-io-async",
- "hc32f460-pac",
- "thiserror",
-]
-
-[[package]]
 name = "embassy-sync"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -476,6 +456,15 @@ checksum = "168297bf80aaf114b3c9ad589bf38b01b3009b9af7f97cd18086c5bbf96f5693"
 dependencies = [
  "embassy-executor-timer-queue",
  "heapless",
+]
+
+[[package]]
+name = "embedded-can"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e9d2e857f87ac832df68fa498d18ddc679175cf3d2e4aa893988e5601baf9438"
+dependencies = [
+ "nb 1.1.0",
 ]
 
 [[package]]
@@ -542,6 +531,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "embedded-storage"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c815b3ed4213d85d6cfd274b871f430c0681084e28dfd4a537877f47f844ec83"
+
+[[package]]
 name = "errno"
 version = "0.3.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -570,7 +565,6 @@ dependencies = [
  "cortex-m",
  "cortex-m-rt",
  "embassy-executor",
- "embassy-hc32",
  "embassy-sync",
  "embassy-time",
  "embedded-graphics",
@@ -579,6 +573,7 @@ dependencies = [
  "firmware-image",
  "fusb302-pd",
  "git-version",
+ "hc32f460-hal",
  "hc32f460-pac",
  "meter-ui",
  "panic-halt",
@@ -758,9 +753,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "hc32f460-hal"
+version = "0.1.0"
+source = "git+https://github.com/kralonur/hc32f460-rs?rev=3fad3613a2d3774d34dc76448b3bbc9ce7b50f42#3fad3613a2d3774d34dc76448b3bbc9ce7b50f42"
+dependencies = [
+ "cortex-m",
+ "critical-section",
+ "embassy-futures",
+ "embassy-sync",
+ "embassy-time",
+ "embassy-time-driver",
+ "embassy-time-queue-utils",
+ "embedded-can",
+ "embedded-hal 1.0.0",
+ "embedded-hal-async",
+ "embedded-io",
+ "embedded-io-async",
+ "embedded-storage",
+ "hc32f460-pac",
+ "nb 1.1.0",
+ "thiserror",
+]
+
+[[package]]
 name = "hc32f460-pac"
 version = "0.1.0"
-source = "git+https://github.com/kralonur/hc32f460-embassy-rs?rev=1aac1cd591b0a2ef173e2541759d30f55dbb4d37#1aac1cd591b0a2ef173e2541759d30f55dbb4d37"
+source = "git+https://github.com/kralonur/hc32f460-rs?rev=3fad3613a2d3774d34dc76448b3bbc9ce7b50f42#3fad3613a2d3774d34dc76448b3bbc9ce7b50f42"
 dependencies = [
  "cortex-m",
  "cortex-m-rt",

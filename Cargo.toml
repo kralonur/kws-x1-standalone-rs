@@ -19,7 +19,6 @@ clap = "4.6.10"
 cortex-m = "0.7.10"
 cortex-m-rt = "0.7.7"
 embassy-executor = "0.10.0"
-embassy-hc32 = { git = "https://github.com/kralonur/hc32f460-embassy-rs", rev = "1aac1cd591b0a2ef173e2541759d30f55dbb4d37" }
 embassy-sync = "0.9.0"
 embassy-time = "0.5.2"
 embedded-graphics = "0.8.2"
@@ -28,7 +27,8 @@ firmware-core = { path = "firmware-core" }
 firmware-image = { path = "firmware-image" }
 fusb302-pd = { path = "fusb302-pd" }
 git-version = "0.3.9"
-hc32f460-pac = { git = "https://github.com/kralonur/hc32f460-embassy-rs", rev = "1aac1cd591b0a2ef173e2541759d30f55dbb4d37" }
+hc32f460-hal = { git = "https://github.com/kralonur/hc32f460-rs", rev = "3fad3613a2d3774d34dc76448b3bbc9ce7b50f42" }
+hc32f460-pac = { git = "https://github.com/kralonur/hc32f460-rs", rev = "3fad3613a2d3774d34dc76448b3bbc9ce7b50f42" }
 heatshrink = "0.2.0"
 hidapi = "2.6.7"
 image-webp = "0.2.5"

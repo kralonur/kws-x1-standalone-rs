@@ -49,10 +49,10 @@ use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use embassy_executor::{InterruptExecutor, Spawner};
-use embassy_hc32::gpio::{self, AlternateMode, AlternatePin, InputPin, Port};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_sync::watch::Watch;
+use hc32f460_hal::gpio::{self, AlternateMode, AlternatePin, InputPin, Port};
 // The `#[cortex_m_rt::interrupt]` expansion checks `interrupt::INT0xx`, and the
 // PAC exposes the generated `Interrupt` enum through that path.
 use bus::{BUS_LATCH, I2C3, read_meter, write_meter, write_sensor};
@@ -327,7 +327,7 @@ fn framebuffer() -> *mut u16 {
 
 #[cortex_m_rt::exception]
 fn SysTick() {
-    embassy_hc32::time_driver::systick_tick();
+    hc32f460_hal::time_driver::systick_tick();
     #[cfg(feature = "cable-log")]
     stall::check();
 }
@@ -399,6 +399,21 @@ static METER_MEAN: Watch<CriticalSectionRawMutex, Option<Mean>, 1> = Watch::new(
 static RIPPLE: Watch<CriticalSectionRawMutex, Option<firmware_core::ripple::Reading>, 1> =
     Watch::new();
 
+/// Startup exits after spawning tasks, but these routes belong to the firmware
+/// until reset. Dropping a route would disable its NVIC line.
+///
+/// # Safety
+/// The caller must reserve the event and vector for the rest of this boot and
+/// meet the handler and source requirements of `intc::register`.
+unsafe fn register_permanent(
+    event: u16,
+    line: hc32f460_hal::intc::Line,
+    priority: u8,
+) -> Result<(), hc32f460_hal::intc::IrqError> {
+    // SAFETY: the caller reserves the route for this boot.
+    unsafe { hc32f460_hal::intc::register(event, line, priority) }.map(core::mem::forget)
+}
+
 /// Failed `intc::register` calls. The INTC is not reset by a jump into this
 /// image, so a `SEL` entry left mapped by the bootloader makes routing fail;
 /// this must stay 0 now that startup clears the table first.
@@ -409,32 +424,32 @@ static IRQ_REG_FAILURES: AtomicU32 = AtomicU32::new(0);
 const PD_EIRQ: u8 = 12;
 const TILT_EIRQ: u8 = 13;
 /// NVIC lines; each must match its `INTnnn` handler below.
-const PD_LINE: embassy_hc32::intc::Line = line(4);
+const PD_LINE: hc32f460_hal::intc::Line = line(4);
 /// D−'s edge interrupt (PB0, EIRQ0); each must match its handler below.
 /// Not line 0: the image check takes its vector as the default handler.
-const DM_LINE: embassy_hc32::intc::Line = line(1);
-const TILT_LINE: embassy_hc32::intc::Line = line(13);
+const DM_LINE: hc32f460_hal::intc::Line = line(1);
+const TILT_LINE: hc32f460_hal::intc::Line = line(13);
 /// ADC2 end of scan (event 452): group 14's window is lines 116..=121
 /// (RM Table 10-2).
 const ADC2_EOCA: u16 = 452;
-const ADC_LINE: embassy_hc32::intc::Line = line(116);
+const ADC_LINE: hc32f460_hal::intc::Line = line(116);
 /// The panel's DMA completion and error events (DMA2 TC0 = 36 and
 /// DMA2_ERR = 49, group 1, whose window is lines 38..=43; RM Table 10-2).
-const PANEL_DMA_EVENTS: [(u16, embassy_hc32::intc::Line); 2] = [
+const PANEL_DMA_EVENTS: [(u16, hc32f460_hal::intc::Line); 2] = [
     (
-        panel::DMA_UNIT.complete_event(panel::DMA_CHANNEL).0,
+        panel::DMA_UNIT.complete_event(panel::DMA_CHANNEL).id(),
         line(38),
     ),
-    (panel::DMA_UNIT.error_event().0, line(39)),
+    (panel::DMA_UNIT.error_event().id(), line(39)),
 ];
 /// DMA1 TC0 = 32 and ERR = 48 share group 1's lines 38..=43 with the
 /// panel; use separate lines so each handler touches only its own unit.
-const RIPPLE_DMA_EVENTS: [(u16, embassy_hc32::intc::Line); 2] = [
+const RIPPLE_DMA_EVENTS: [(u16, hc32f460_hal::intc::Line); 2] = [
     (
-        ripple::DMA_UNIT.complete_event(ripple::DMA_CHANNEL).0,
+        ripple::DMA_UNIT.complete_event(ripple::DMA_CHANNEL).id(),
         line(40),
     ),
-    (ripple::DMA_UNIT.error_event().0, line(41)),
+    (ripple::DMA_UNIT.error_event().id(), line(41)),
 ];
 /// NVIC priorities (lower is more urgent). Both stay below SysTick (0), so
 /// timing never starves; bus and tilt wakes rank ahead of the PD alert.
@@ -457,7 +472,7 @@ static PD_EXECUTOR: InterruptExecutor = InterruptExecutor::new();
 /// PB12 / EIRQ12: acknowledge/latch/wake only. No I2C or PHY service in ISR.
 #[cortex_m_rt::interrupt]
 fn INT004() {
-    if embassy_hc32::exti::on_interrupt(PD_EIRQ) {
+    if hc32f460_hal::exti::on_interrupt(PD_EIRQ) {
         PD_IRQ_COUNT.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -472,7 +487,7 @@ fn INT001() {
 /// `tilt_task`.
 #[cortex_m_rt::interrupt]
 fn INT013() {
-    embassy_hc32::exti::on_interrupt(TILT_EIRQ);
+    hc32f460_hal::exti::on_interrupt(TILT_EIRQ);
 }
 
 /// Runs the PD session's executor; see [`PD_EXECUTOR_PRIORITY`].
@@ -486,62 +501,62 @@ fn INT031() {
 /// async driver only needs a wakeup, then it re-reads `SR` itself.
 #[cortex_m_rt::interrupt]
 fn INT110() {
-    embassy_hc32::i2c::on_interrupt();
+    hc32f460_hal::i2c::on_interrupt();
 }
 
 #[cortex_m_rt::interrupt]
 fn INT111() {
-    embassy_hc32::i2c::on_interrupt();
+    hc32f460_hal::i2c::on_interrupt();
 }
 
 #[cortex_m_rt::interrupt]
 fn INT112() {
-    embassy_hc32::i2c::on_interrupt();
+    hc32f460_hal::i2c::on_interrupt();
 }
 
 #[cortex_m_rt::interrupt]
 fn INT113() {
-    embassy_hc32::i2c::on_interrupt();
+    hc32f460_hal::i2c::on_interrupt();
 }
 
 /// ADC2 end of scan, on `ADC_LINE`.
 #[cortex_m_rt::interrupt]
 fn INT116() {
-    embassy_hc32::adc::on_interrupt();
+    hc32f460_hal::adc::on_interrupt();
 }
 
 /// The panel DMA's completion and error events, on `PANEL_DMA_EVENTS`' lines.
 #[cortex_m_rt::interrupt]
 fn INT038() {
-    embassy_hc32::dma::on_interrupt(panel::DMA_UNIT);
+    hc32f460_hal::dma::on_interrupt(panel::DMA_UNIT);
 }
 #[cortex_m_rt::interrupt]
 fn INT039() {
-    embassy_hc32::dma::on_interrupt(panel::DMA_UNIT);
+    hc32f460_hal::dma::on_interrupt(panel::DMA_UNIT);
 }
 
 /// Ripple DMA completion and error events.
 #[cortex_m_rt::interrupt]
 fn INT040() {
-    embassy_hc32::dma::on_interrupt(ripple::DMA_UNIT);
+    hc32f460_hal::dma::on_interrupt(ripple::DMA_UNIT);
 }
 #[cortex_m_rt::interrupt]
 fn INT041() {
-    embassy_hc32::dma::on_interrupt(ripple::DMA_UNIT);
+    hc32f460_hal::dma::on_interrupt(ripple::DMA_UNIT);
 }
 
 /// SPI3 TX-empty, physical idle and error sources (group 9, lines 86..88).
 #[cortex_m_rt::interrupt]
 fn INT086() {
-    embassy_hc32::spi::on_interrupt();
+    hc32f460_hal::spi::on_interrupt();
 }
 #[cortex_m_rt::interrupt]
 fn INT087() {
-    embassy_hc32::spi::on_interrupt();
+    hc32f460_hal::spi::on_interrupt();
 }
 #[cortex_m_rt::interrupt]
 fn INT088() {
-    embassy_hc32::spi::on_interrupt();
+    hc32f460_hal::spi::on_interrupt();
 }
 
 /// Peak stack use since boot and the stack size, in bytes. The reset handler
@@ -580,9 +595,9 @@ fn reset_flags() -> u16 {
 
 unsafe fn init_backlight(
     compare: u16,
-) -> Result<(embassy_hc32::pwm::TimerA4Pwm, AlternatePin), embassy_hc32::pwm::Error> {
+) -> Result<(hc32f460_hal::pwm::TimerA4Pwm, AlternatePin), hc32f460_hal::pwm::Error> {
     unsafe {
-        let mut pwm = embassy_hc32::pwm::TimerA4Pwm::new(
+        let mut pwm = hc32f460_hal::pwm::TimerA4Pwm::new(
             hc32f460_pac::Tmra4::steal(),
             BACKLIGHT_CHANNEL,
             BACKLIGHT_PERIOD,
@@ -596,8 +611,8 @@ unsafe fn init_backlight(
 
 /// An interrupt line checked at compile time: call it inside `const { }` so a
 /// number past the last NVIC line fails the build instead of panicking.
-const fn line(n: u8) -> embassy_hc32::intc::Line {
-    match embassy_hc32::intc::Line::new(n) {
+const fn line(n: u8) -> hc32f460_hal::intc::Line {
+    match hc32f460_hal::intc::Line::new(n) {
         Some(line) => line,
         None => panic!("interrupt line out of range"),
     }
@@ -689,7 +704,7 @@ async fn main(spawner: Spawner) {
         }
     };
     unsafe {
-        embassy_hc32::init(clocks);
+        hc32f460_hal::init(clocks);
     }
     unsafe {
         cortex_m::interrupt::enable();
@@ -805,13 +820,13 @@ async fn main(spawner: Spawner) {
         // earlier image can leave `SEL` entries mapped; `register` then refuses
         // those lines. Start from a clean slate: this application owns the INTC
         // and installs every handler it uses.
-        embassy_hc32::intc::clear_routes();
+        hc32f460_hal::intc::clear_routes();
         // PB12, not nearby PC13, supplies EIRQ12 (original firmware configuration).
-        pd_input = embassy_hc32::exti::ExtiInput::from_input(
+        pd_input = hc32f460_hal::exti::ExtiInput::from_input(
             InputPin::new_pull_up(Port::B, 12),
-            embassy_hc32::intc::EirqTrigger::Falling,
+            hc32f460_hal::intc::EirqTrigger::Falling,
         );
-        if embassy_hc32::intc::register(u16::from(PD_EIRQ), PD_LINE, PD_PRIORITY).is_err() {
+        if register_permanent(u16::from(PD_EIRQ), PD_LINE, PD_PRIORITY).is_err() {
             IRQ_REG_FAILURES.fetch_add(1, Ordering::Relaxed);
         }
 
@@ -821,7 +836,7 @@ async fn main(spawner: Spawner) {
             AlternatePin::new(Port::B, 15, I2C3_SCL, AlternateMode::FunctionOnly),
             AlternatePin::new(Port::B, 14, I2C3_SDA, AlternateMode::FunctionOnly),
         ];
-        if let Ok(bus) = embassy_hc32::i2c::I2c3::new(clocks.pclk[3], I2C3_HZ, pins) {
+        if let Ok(bus) = hc32f460_hal::i2c::I2c3::new(clocks.pclk[3], I2C3_HZ, pins) {
             *I2C3.try_lock().expect("startup owns I2C3") = Some(bus);
         } else {
             // Keep running: the meter screen stays alive without measurements,
@@ -846,14 +861,14 @@ async fn main(spawner: Spawner) {
         // I2C3 wake sources: group 13's window is lines 110..=115 (RM Table 10-2),
         // so each event gets its own line and handler. They must be live before
         // the first awaited transfer below.
-        const I2C3_EVENTS: [(u16, embassy_hc32::intc::Line); 4] = [
+        const I2C3_EVENTS: [(u16, hc32f460_hal::intc::Line); 4] = [
             (428, line(110)),
             (429, line(111)),
             (430, line(112)),
             (431, line(113)),
         ];
         for (event, line) in I2C3_EVENTS {
-            if embassy_hc32::intc::register(event, line, BUS_PRIORITY).is_err() {
+            if register_permanent(event, line, BUS_PRIORITY).is_err() {
                 // Never ignore this: an unrouted line means a wake that never
                 // arrives, which is a hang, not an error code.
                 IRQ_REG_FAILURES.fetch_add(1, Ordering::Relaxed);
@@ -861,19 +876,19 @@ async fn main(spawner: Spawner) {
         }
 
         // The line ADC waits for its scans on this wake.
-        if embassy_hc32::intc::register(ADC2_EOCA, ADC_LINE, BUS_PRIORITY).is_err() {
+        if register_permanent(ADC2_EOCA, ADC_LINE, BUS_PRIORITY).is_err() {
             IRQ_REG_FAILURES.fetch_add(1, Ordering::Relaxed);
         }
 
         // The panel waits on these for its pixel transfers.
         for (event, line) in PANEL_DMA_EVENTS {
-            if embassy_hc32::intc::register(event, line, BUS_PRIORITY).is_err() {
+            if register_permanent(event, line, BUS_PRIORITY).is_err() {
                 IRQ_REG_FAILURES.fetch_add(1, Ordering::Relaxed);
             }
         }
 
         for (event, line) in RIPPLE_DMA_EVENTS {
-            if embassy_hc32::intc::register(event, line, BUS_PRIORITY).is_err() {
+            if register_permanent(event, line, BUS_PRIORITY).is_err() {
                 IRQ_REG_FAILURES.fetch_add(1, Ordering::Relaxed);
                 // Never start DMA when its wake sources are not both routed.
                 ripple_adc = None;

@@ -142,8 +142,8 @@ parts they behave as.
   35–38), INT1_CFG and interrupt modes (Tables 53–55), INT1_THS (Tables 58–59)
   and I2C timing (Table 8).
 - **RM**, **Errata** and **HC32 Datasheet:** the HC32F460 reference manual,
-  errata sheet and data sheet, as defined in the pinned
-  [HAL repository](https://github.com/kralonur/hc32f460-embassy-rs)'s README.
+  errata sheet and data sheet, as defined in the
+  [HAL hardware references](https://github.com/kralonur/hc32f460-rs/tree/main/hc32f460-hal#hardware-reference-documents).
   The data sheet's pin function tables are Table 2-1 (Func0–15 and each pin's
   Func32–63 group) and Table 2-2 (Func32–63 by group).
 - **ST:** **Sitronix ST7789V 240RGB x 320 dot 262K Color with Frame Memory

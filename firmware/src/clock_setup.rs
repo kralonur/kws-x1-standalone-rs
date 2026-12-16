@@ -1,6 +1,6 @@
 //! Application clock-profile selection; the HAL owns detection and programming.
-//! Vendor reference links and hardware requirements are in [`embassy_hc32::clocks`].
-use embassy_hc32::clocks::{self, Clocks, Config, Divider, Dividers, Error, Mpll};
+//! Vendor reference links and hardware requirements are in [`hc32f460_hal::clocks`].
+use hc32f460_hal::clocks::{self, Clocks, Config, Divider, Dividers, Error, Mpll};
 
 // Retained profile choice: divide nominal HRC by two before VCO multiplication.
 const PLL_INPUT_DIVIDER: u8 = 2;

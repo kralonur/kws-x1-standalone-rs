@@ -1,8 +1,8 @@
 //! Unpacker only: polled USB HID device for the USB install (`firmware_image::link`).
 
 use cortex_m::peripheral::{SYST, syst::SystClkSource};
-use embassy_hc32::gpio::{AnalogPin, Port};
 use firmware_image::link::{self, REPORT_BYTES, REPORT_DESCRIPTOR, Receiver};
+use hc32f460_hal::gpio::{AnalogPin, Port};
 use usb_device::{
     bus::{InterfaceNumber, UsbBus, UsbBusAllocator},
     class::{ControlIn, ControlOut, UsbClass},
