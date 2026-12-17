@@ -43,7 +43,8 @@ __sheap = __euninit;
 
 /* The PD stack, protocol crates and FFT tables (selected by their v0
  * crate/module roots in per-symbol section names) run from the upper region.
- * Inserted before .text so these patterns claim the sections first. Nothing
+ * Only FFT tables belong here: keeping FFT code in main leaves room for PD
+ * below the charging log. Inserted before .text to claim these sections first. Nothing
  * may call into it until startup has checked the installed region (`upper.rs`).
  */
 SECTIONS
@@ -51,7 +52,7 @@ SECTIONS
   .upper : ALIGN(4)
   {
     __supper = .;
-    *(.text.*_5usbpd* .text.*_12usbpd_traits* .text.*_11pd_protocol* .text.*_10fusb302_pd* .text.*_14fusb302_driver* .text.*_8firmware7pd_task* .text.*_8microfft* .text.*_11qc_protocol* .text.*_21single_wire_protocols*);
+    *(.text.*_5usbpd* .text.*_12usbpd_traits* .text.*_11pd_protocol* .text.*_10fusb302_pd* .text.*_14fusb302_driver* .text.*_8firmware7pd_task* .text.*_11qc_protocol* .text.*_21single_wire_protocols*);
     *(.rodata.*_5usbpd* .rodata.*_12usbpd_traits* .rodata.*_11pd_protocol* .rodata.*_10fusb302_pd* .rodata.*_14fusb302_driver* .rodata.*_8firmware7pd_task* .rodata.*_8microfft* .rodata.*_11qc_protocol* .rodata.*_21single_wire_protocols*);
     /* These logger RX entry points are called only by the verified upper PD task. */
     *(.text.*_8firmware6logger9pd_packet* .text.*_8firmware6logger10pd_stopped*);
