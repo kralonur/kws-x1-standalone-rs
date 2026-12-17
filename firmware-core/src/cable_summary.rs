@@ -75,6 +75,7 @@ impl Summary {
     }
 
     /// A new item; [`MAX_ITEMS`] covers every item [`summary`] pushes.
+    #[inline(never)]
     fn push(&mut self, label: &'static str) -> Row<'_> {
         let index = self.count.min(MAX_ITEMS - 1);
         self.count = index + 1;
