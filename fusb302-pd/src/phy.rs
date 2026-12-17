@@ -13,14 +13,18 @@
 //! (see `stale_sink_tx_ng`); no default opt-in is provided.
 //! Errors/cancellation halt without hardware cleanup; only normal completion restores.
 use crate::header::{self, vdm};
-use crate::register::{
-    self, control1, control3, interrupt, interrupta, interruptb, power, status0, status1,
-    switches0, switches1, tx_token,
-};
+use crate::register::{self, interrupt, interrupta, interruptb, status0, status1, switches0};
 use crate::snapshot::{self, Snapshot};
 use crate::{config as pd_cc, observation as pd, service as pd_service};
 use embedded_hal_async::{delay::DelayNs, i2c::I2c};
-use pd_cc::ConfigRegister;
+use fusb302_driver::{
+    Address, Fusb302, Power,
+    cc::Cc,
+    control::{Control3, Retries},
+    register::{Interrupt, Readable},
+    tx::{DataRole, Packet, PowerRole, Transmitter},
+};
+use pd_cc::Setting;
 use pd_protocol::pd_partner::{PartnerQuery, Reply, query_answer, query_request};
 use pd_protocol::pd_rx::Sop;
 use pd_protocol::pd_spr::{
@@ -32,7 +36,8 @@ use usbpd_traits::{Driver, DriverRxError, DriverTxError};
 mod cable;
 mod recovery;
 mod tx;
-use tx::PendingTx;
+use fusb302_wire::{arbitration::Access, transport::Pending as PendingTx};
+use tx::{header_id, wire_sop};
 
 // SOP Source/DFP roles (Table 6.2). This sink never swaps either role.
 const SOURCE_DFP: u16 = header::POWER_ROLE | header::DATA_ROLE;
@@ -65,7 +70,7 @@ fn interrupted_source_answer(request: u16, message: &[u8]) -> bool {
         return false;
     };
     let h = u16::from_le_bytes([low, high]);
-    let next = header::message_id(PendingTx::header_id(request) + 1) & header::MESSAGE_ID;
+    let next = header::message_id(header_id(request) + 1) & header::MESSAGE_ID;
     h & (SOURCE_DFP | header::MESSAGE_ID) == SOURCE_DFP | next
         && query_answer(PartnerQuery::SourceCapabilitiesExtended, message) == Reply::Answer
 }
@@ -148,33 +153,7 @@ const EPR_ENTER_MIN_MS: u64 = 450;
 /// Earliest tChunkSenderRequest expiry for a sent capability Chunk (Table 6.71).
 const CHUNK_SENDER_REQUEST_MIN_MS: u64 = 24;
 
-/// Bus access for the first Message of a Sink-initiated AMS (section 7.2): read
-/// `registers`, then write `bytes` only if `allow` accepts the two samples. The
-/// board implementation holds one I2C lease and gives no other task a turn from
-/// the first sample to the last written byte. Returns the samples and whether
-/// `bytes` were written.
-pub trait GatedBus: I2c {
-    fn gated_write(
-        &mut self,
-        address: u8,
-        registers: [u8; 2],
-        allow: impl FnOnce(u8, u8) -> bool,
-        bytes: &[u8],
-    ) -> impl core::future::Future<Output = Result<([u8; 2], bool), Self::Error>> {
-        async move {
-            let mut samples = [0; 2];
-            for (sample, register) in samples.iter_mut().zip(registers) {
-                self.write_read(address, &[register], core::slice::from_mut(sample))
-                    .await?;
-            }
-            if !allow(samples[0], samples[1]) {
-                return Ok((samples, false));
-            }
-            self.write(address, bytes).await?;
-            Ok((samples, true))
-        }
-    }
-}
+pub use fusb302_driver::{Status, tx::GatedBus};
 
 /// FUSB302 STATUS0/STATUS1 gate for an AMS start. Always: no BMC activity and
 /// an empty RX FIFO, so no SOP Message arrived first (section 7.3). Under a PD3
@@ -182,10 +161,13 @@ pub trait GatedBus: I2c {
 /// (sections 5.2.2, 7.2, Table 5.1); SinkTxNG, Rp default or an open line refuse.
 /// PD2 has no Rp signalling (PD2 V1.3 section 2.6.3).
 pub fn sink_tx_allowed(status0: u8, status1: u8, rp_required: bool) -> bool {
-    use crate::pd_sniff::{Rp, quiet, rp};
-    quiet(status0)
-        && status1 & status1::RX_EMPTY != 0
-        && (!rp_required || rp(status0) == Some(Rp::Current3A0))
+    let access = if rp_required {
+        Access::StartPd3Contract
+    } else {
+        Access::StartPd2OrNoContract
+    };
+    // Power is supervised independently by the session, not by VBUSOK.
+    access.line_ready(Status { status0, status1 })
 }
 
 /// A refused sample that is only SinkTxNG: quiet line, empty RX FIFO and Rp
@@ -562,37 +544,46 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
             .spr
             .get_or_insert_with(pd::SprObservation::pending)
     }
-    async fn read(
-        &mut self,
-        address: u8,
-        register: u8,
-        bytes: &mut [u8],
-    ) -> Result<(), Error<B::Error>> {
+    async fn byte(&mut self, reg: Readable) -> Result<u8, Error<B::Error>> {
+        let register = reg as u8;
         self.register = Some(register);
-        self.trace().failed_address = address;
-        self.bus
-            .write_read(address, &[register], bytes)
+        self.trace().failed_address = snapshot::ADDRESS;
+        Fusb302::new(&mut *self.bus, Address::B)
+            .read_register(reg)
             .await
             .map_err(|source| Error::Bus {
-                address,
+                address: snapshot::ADDRESS,
                 register,
                 source,
             })
     }
-    async fn byte(&mut self, register: u8) -> Result<u8, Error<B::Error>> {
-        let mut bytes = [0];
-        self.read(snapshot::ADDRESS, register, &mut bytes).await?;
-        Ok(bytes[0])
+    async fn take_interrupt(&mut self, reg: Interrupt) -> Result<u8, Error<B::Error>> {
+        let register = reg as u8;
+        self.register = Some(register);
+        self.trace().failed_address = snapshot::ADDRESS;
+        Fusb302::new(&mut *self.bus, Address::B)
+            .take_interrupt(reg)
+            .await
+            .map_err(|source| Error::Bus {
+                address: snapshot::ADDRESS,
+                register,
+                source,
+            })
     }
-    async fn checked(
-        &mut self,
-        register: ConfigRegister,
-        value: u8,
-    ) -> Result<(), Error<B::Error>> {
-        self.register = Some(register.address());
+    async fn take_boundary_flags(&mut self) -> Result<[u8; 3], Error<B::Error>> {
+        let mut flags = [0; 3];
+        for (i, register) in register::INTERRUPTS.into_iter().enumerate() {
+            flags[i] = self.take_interrupt(register).await?;
+            // Each read clears its latch, even if a later read fails.
+            self.observation.rx_flags[i] |= flags[i];
+        }
+        Ok(flags)
+    }
+    async fn checked(&mut self, setting: Setting) -> Result<(), Error<B::Error>> {
+        self.register = Some(setting.register() as u8);
         self.trace().failed_address = snapshot::ADDRESS;
         self.unverified = true;
-        pd_cc::write_checked(self.bus, register, value)
+        pd_cc::write_checked(self.bus, setting)
             .await
             .map_err(Error::Config)
     }
@@ -637,7 +628,11 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
         if cc.iter().any(|status| status & status0::ACTIVITY != 0) {
             return Err(Error::Orientation);
         }
-        let selected = match (cc[0] & 3 != 0, cc[1] & 3 != 0, traffic) {
+        let selected = match (
+            cc[0] & status0::BC_LVL != 0,
+            cc[1] & status0::BC_LVL != 0,
+            traffic,
+        ) {
             (true, false, _) => 1,
             (false, true, _) => 2,
             (true, true, Some(cc @ (1 | 2))) => {
@@ -648,10 +643,10 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
             _ => return Err(Error::Orientation),
         };
         self.trace().tx_off_verified = true;
-        let measure = self.byte(register::MEASURE).await?;
+        let measure = self.byte(Readable::Measure).await?;
         if measure != P::MEASURE {
             return Err(Error::Config(pd_cc::Error::Baseline {
-                register: 4,
+                register: register::MEASURE,
                 value: measure,
             }));
         }
@@ -663,22 +658,14 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
             return Err(Error::InputVoltage { raw });
         }
         self.trace().vbus_pre_mv = Some(mv as u16);
-        self.checked(
-            ConfigRegister::Power,
-            power::OSCILLATOR | power::BANDGAP_WAKE,
-        )
-        .await?;
-        self.checked(ConfigRegister::Control1Flush, control1::RX_FLUSH)
+        self.checked(Setting::Power(Power::WakeAndOscillator))
             .await?;
-        let status = self.byte(register::STATUS1).await?;
+        self.checked(Setting::Control1Flush).await?;
+        let status = self.byte(Readable::Status1).await?;
         if status & status1::FIFOS_AND_FAULTS != status1::IDLE {
             return Err(Error::Boundary { status });
         }
-        let mut flags = [0; 3];
-        for (i, register) in register::INTERRUPTS.into_iter().enumerate() {
-            flags[i] = self.byte(register).await?;
-        }
-        self.observation.rx_flags = flags;
+        let flags = self.take_boundary_flags().await?;
         // A stale CRC flag never authorizes FIFO draining. Any reset/TX fault
         // at the clean boundary is fatal rather than explained away.
         if flags[0] & !interrupta::I_TOGDONE != 0
@@ -687,40 +674,23 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
         {
             return Err(Error::Rx(pd_service::Error::TransmissionFault));
         }
-        self.checked(
-            ConfigRegister::Switches0,
-            switches0::PDWN1
-                | switches0::PDWN2
-                | if selected == 1 {
-                    switches0::MEAS_CC1
-                } else {
-                    switches0::MEAS_CC2
-                },
-        )
+        let pin = if selected == 1 { Cc::Cc1 } else { Cc::Cc2 };
+        self.checked(Setting::Switches0(
+            switches0::PDWN1 | switches0::PDWN2 | pin.measurement_bit(),
+        ))
         .await?;
-        // Keep GoodCRC SPECREV=01 and sink/UFP roles; do not write reserved
-        // SPECREV=10. Ordinary packet revision is managed by upstream software.
         self.trace().tx_off_verified = false; // before enabling TX await, even on NACK
-        self.checked(
-            ConfigRegister::Switches1,
-            switches1::SPECREV_2_0
-                | switches1::AUTO_CRC
-                | if selected == 1 {
-                    switches1::TXCC1
-                } else {
-                    switches1::TXCC2
-                },
-        )
+        self.checked(Setting::Transmitter(Transmitter::AutoGoodCrc {
+            pin,
+            power: PowerRole::Sink,
+            data: DataRole::Ufp,
+        }))
         .await?;
         self.steps_t0 = Some(self.clock.now_ms());
         self.step(3);
-        self.checked(
-            ConfigRegister::Power,
-            power::BANDGAP_WAKE | power::RECEIVER | power::MEASURE | power::OSCILLATOR,
-        )
-        .await?;
+        self.checked(Setting::Power(Power::All)).await?;
         if self.emarker.is_some() {
-            self.checked(ConfigRegister::Control1, control1::ENSOP1)
+            self.checked(Setting::Control1(fusb302_wire::cable::FIRST_PLUG))
                 .await?;
         }
         self.observation.selected_cc = Some(selected);
@@ -830,21 +800,14 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
             self.hard_reset_received = true;
         }
         let outcome = outcome.map_err(Error::Rx)?;
-        if flags[0] & interrupta::I_TXSENT != 0 {
-            if self.pending_tx.is_none() {
-                return Err(Error::UnexpectedAck);
-            }
-            self.trace().tx_sent_irq = true;
-        }
-        // I_RETRYFAIL: only for the pending transmission, never with TXSENT.
-        if flags[0] & interrupta::I_RETRYFAIL != 0 {
-            if self.trace().tx_sent_irq {
-                return Err(Error::Rx(pd_service::Error::TransmissionFault));
-            }
+        if flags[0] & (interrupta::I_TXSENT | interrupta::I_RETRYFAIL) != 0 {
             let Some(tx) = self.pending_tx.as_mut() else {
                 return Err(Error::Rx(pd_service::Error::TransmissionFault));
             };
-            tx.retry_failed = true;
+            if !tx.observe_irq(flags[0]) {
+                return Err(Error::Rx(pd_service::Error::TransmissionFault));
+            }
+            self.trace().tx_sent_irq |= flags[0] & interrupta::I_TXSENT != 0;
         }
         // I_SOFTRST: matched by a SOP Soft_Reset frame drained in this or an
         // adjacent poll, or by our own Soft_Reset transmission.
@@ -894,7 +857,9 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
             }
             if frame.header() & header::KIND_COUNT == 1 {
                 let acknowledged = self.pending_tx.as_mut().is_some_and(|tx| {
-                    tx.acknowledge(frame.sop(), frame.header(), || self.clock.now_ms())
+                    tx.acknowledge(wire_sop(frame.sop()), frame.header(), || {
+                        self.clock.now_ms()
+                    })
                 });
                 if !acknowledged {
                     return Err(Error::UnexpectedAck);
@@ -1422,8 +1387,8 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
         }
         // nRetryCount: 3 for PD 2.0 (revision 1), 2 for PD 3.x (revision 2).
         let retries = match revision {
-            1 => control3::AUTO_RETRY | control3::n_retries(3),
-            2 => control3::AUTO_RETRY | control3::n_retries(2),
+            1 => Retries::Three,
+            2 => Retries::Two,
             _ => return Err(Error::Request),
         };
         if is_request {
@@ -1494,35 +1459,28 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
                 status: self.receiver.status(),
             });
         }
-        self.checked(ConfigRegister::Control3, retries).await?;
-        use tx_token::{EOP, JAM_CRC, PACKSYM, SOP1, SOP2, SOP3, TXOFF, TXON};
-        let token_len = PACKSYM | (bytes.len() as u8);
-        let mut fifo = [0u8; 40];
-        fifo[0] = register::FIFOS;
-        // SOP* sequences as Sync symbols (USB PD §5.3.1.1.3, Table 5.3).
-        fifo[1..5].copy_from_slice(match sop {
-            Sop::Cable => &[SOP1, SOP1, SOP3, SOP3],
-            Sop::CableDoublePrime => &[SOP1, SOP3, SOP1, SOP3],
-            _ => &[SOP1, SOP1, SOP1, SOP2],
-        });
-        fifo[5] = token_len;
-        fifo[6..6 + bytes.len()].copy_from_slice(bytes);
-        let end = 6 + bytes.len();
-        let total_end = if matches!(sop, Sop::Cable | Sop::CableDoublePrime) {
-            fifo[end..end + 3].copy_from_slice(&[JAM_CRC, EOP, TXON]);
-            end + 3
-        } else {
-            fifo[end..end + 4].copy_from_slice(&[JAM_CRC, EOP, TXOFF, TXON]);
-            end + 4
-        };
+        self.checked(Setting::Control3(Control3 {
+            auto_retry: true,
+            retries,
+            ..Control3::default()
+        }))
+        .await?;
+        // Preserve the existing cable-only trailer; partner traffic requires TXOFF.
+        let address = wire_sop(sop);
+        let packet = match sop {
+            Sop::Partner => Packet::new(address, bytes),
+            Sop::Cable | Sop::CableDoublePrime => Packet::legacy_without_txoff(address, bytes),
+            Sop::Debug | Sop::DebugDoublePrime => return Err(Error::Request),
+        }
+        .map_err(|_| Error::Request)?;
         self.register = Some(register::FIFOS);
         let t_send = if ams_start {
-            self.gated_send(&fifo[..total_end]).await?
+            self.gated_send(&packet).await?
         } else {
             self.trace().tx_written = true;
             let t_send = self.clock.now_ms();
-            self.bus
-                .write(snapshot::ADDRESS, &fifo[..total_end])
+            Fusb302::new(&mut *self.bus, Address::B)
+                .submit_tx(&packet)
                 .await
                 .map_err(|source| Error::Bus {
                     address: snapshot::ADDRESS,
@@ -1540,18 +1498,17 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
                 self.trace().peer_revision =
                     Some(if revision == header::REVISION_3 { 3 } else { 2 });
             }
-            self.trace().request_id = Some(PendingTx::header_id(header) as u8);
+            self.trace().request_id = Some(header_id(header) as u8);
         }
         if is_request {
             self.caps_reply = false;
             self.step(6);
         }
-        self.pending_tx = Some(PendingTx::new(sop, header));
+        self.pending_tx = Some(PendingTx::new(address, header, self.clock.now_ms()));
         self.trace().tx_written = true;
         self.trace().tx_sent_irq = false;
         self.trace().tx_goodcrc = false;
         self.trace().tx_ack_goodcrc_only = false;
-        let began = self.clock.now_ms();
         let mut wait_packets = 0u8;
         self.tx_wait_flags = 0;
         let mut wait_header = 0u16;
@@ -1566,7 +1523,7 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
                 }
                 self.enqueue(packet)?;
             }
-            if self.pending_tx.as_ref().is_some_and(|tx| tx.retry_failed) {
+            if self.tx_wait_flags & interrupta::I_RETRYFAIL != 0 {
                 self.pending_tx = None;
                 // A cable that does not acknowledge simply does not answer.
                 if sop != Sop::Partner {
@@ -1587,27 +1544,13 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
                 self.protocol_error()?;
                 return Err(Error::NotAcknowledged);
             }
-            // Section 7.32.1: the GoodCRC with our MessageID is the acknowledgement;
-            // the FUSB302's I_TXSENT is only its own hint. On tested hardware,
-            // a Source that answers at once left I_TXSENT unset
-            // for the whole window. At the window's end the matching GoodCRC frame,
-            // no I_RETRYFAIL and an empty TX FIFO (nothing left to retry) also count.
-            let window_over = self.clock.now_ms().saturating_sub(began) >= 15;
-            let goodcrc_only = window_over
-                && self.trace().tx_goodcrc
-                && !self.trace().tx_sent_irq
-                && self.tx_wait_flags & interrupta::I_RETRYFAIL == 0
-                && self.receiver.status() & (status1::TX_EMPTY | status1::TX_FULL)
-                    == status1::TX_EMPTY;
-            if self.trace().tx_sent_irq && self.trace().tx_goodcrc || goodcrc_only {
-                self.trace().tx_ack_goodcrc_only = goodcrc_only;
-                let Some(t_ack) = self
-                    .pending_tx
-                    .as_ref()
-                    .and_then(PendingTx::acknowledged_at)
-                else {
-                    return Err(Error::UnexpectedAck);
-                };
+            let now = self.clock.now_ms();
+            let tx = self.pending_tx.as_ref().ok_or(Error::UnexpectedAck)?;
+            let window_over = tx.expired(now);
+            if self.softrst_flag_at.is_none()
+                && let Some(t_ack) = tx.confirmed_at(now, self.receiver.status())
+            {
+                self.trace().tx_ack_goodcrc_only = !self.trace().tx_sent_irq;
                 self.trace().elapsed_ack_ms = Some(t_ack.saturating_sub(t_send).min(999) as u16);
                 self.t_ack = Some(t_ack);
                 self.pending_tx = None;
@@ -1844,11 +1787,11 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
             _ => return Ok(()),
         };
         self.rp_probing = true;
-        let with_both = self.byte(register::STATUS0).await?;
-        self.checked(ConfigRegister::Switches0, single).await?;
+        let with_both = self.byte(Readable::Status0).await?;
+        self.checked(Setting::Switches0(single)).await?;
         self.delay.delay_ms(2).await;
-        let with_single = self.byte(register::STATUS0).await?;
-        self.checked(ConfigRegister::Switches0, both).await?;
+        let with_single = self.byte(Readable::Status0).await?;
+        self.checked(Setting::Switches0(both)).await?;
         self.observation.rp_probe = Some([with_both, with_single]);
         Ok(())
     }
@@ -1864,7 +1807,7 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
     /// While refused, keep servicing RX; a SOP Message discards ours. Returns
     /// the time of the accepted sample. Non-standard exception: a stale SinkTxNG
     /// window ends in one quiet-line send (`stale_sink_tx_ng`, owner decision).
-    async fn gated_send(&mut self, fifo: &[u8]) -> Result<u64, Error<B::Error>> {
+    async fn gated_send(&mut self, packet: &Packet) -> Result<u64, Error<B::Error>> {
         // AMS starts exist only under an Explicit Contract; PD3 is code 2.
         let rp_required = self.tx_revision == header::REVISION_3;
         let began = self.clock.now_ms();
@@ -1875,14 +1818,12 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
             let sampled = self.clock.now_ms();
             self.register = Some(register::STATUS0);
             let need_rp = rp_required && !fallback;
-            let (samples, sent) = self
-                .bus
-                .gated_write(
-                    snapshot::ADDRESS,
-                    [0x40, 0x41],
-                    |status0, status1| sink_tx_allowed(status0, status1, need_rp),
-                    fifo,
-                )
+            let mut samples = None;
+            let sent = Fusb302::new(&mut *self.bus, Address::B)
+                .submit_if(packet, |status| {
+                    samples = Some(status);
+                    sink_tx_allowed(status.status0, status.status1, need_rp)
+                })
                 .await
                 .map_err(|source| {
                     self.trace().tx_written = true; // the FIFO write may have started
@@ -1899,8 +1840,10 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
                 return Ok(sampled);
             }
             stale &= P::ALLOW_STALE_SINK_TX_NG
-                && (stale_sink_tx_ng(samples[0], samples[1])
-                    || self.both_rp && stale_rp_default(samples[0], samples[1]));
+                && samples.is_some_and(|Status { status0, status1 }| {
+                    stale_sink_tx_ng(status0, status1)
+                        || self.both_rp && stale_rp_default(status0, status1)
+                });
             if fallback {
                 return self.defer(b'G'); // activity or RX at the fallback sample
             }
@@ -2254,9 +2197,10 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
                         .map(|bdo| bist_request(header, bdo, self.contract_object.unwrap_or(0)))
                     {
                         Some(BistRequest::TestData) => {
-                            let control3 = self.byte(register::CONTROL3).await?;
-                            self.checked(ConfigRegister::Control3, control3 | control3::BIST_TMODE)
-                                .await?;
+                            let mut control3 =
+                                Control3::from_bits(self.byte(Readable::Control3).await?);
+                            control3.bist_tmode = true;
+                            self.checked(Setting::Control3(control3)).await?;
                             self.bist_test_data = true;
                             return Ok(length);
                         }
@@ -2421,17 +2365,17 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
         self.delay.delay_ms(1).await;
         let raw_rdy = self.vbus_raw().await?;
         self.trace().vbus_rdy_mv = Some((P::voltage_mv(raw_rdy)) as u16);
-        let status = self.byte(register::STATUS1).await?;
+        let status = self.byte(Readable::Status1).await?;
         if status & status1::FIFOS_AND_FAULTS != status1::IDLE {
             return Err(Error::Boundary { status });
         }
         let after = self.restore_baseline().await?;
         let raw_post = self.vbus_raw().await?;
         self.trace().vbus_post_mv = Some((P::voltage_mv(raw_post)) as u16);
-        let measure = self.byte(register::MEASURE).await?;
+        let measure = self.byte(Readable::Measure).await?;
         if measure != P::MEASURE {
             return Err(Error::Config(pd_cc::Error::Verify {
-                register: 4,
+                register: register::MEASURE,
                 value: measure,
             }));
         }
@@ -2453,10 +2397,10 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
         P::set_rx_idle(false);
         self.lifecycle = Lifecycle::Finished;
         let after = self.restore_baseline().await?;
-        let measure = self.byte(register::MEASURE).await?;
+        let measure = self.byte(Readable::Measure).await?;
         if measure != P::MEASURE {
             return Err(Error::Config(pd_cc::Error::Verify {
-                register: 4,
+                register: register::MEASURE,
                 value: measure,
             }));
         }
@@ -2469,19 +2413,14 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
     /// receiver off, MEAS_CC cleared. SWITCHES0 keeps both PDWN bits (Rd).
     async fn restore_baseline(&mut self) -> Result<Snapshot, Error<B::Error>> {
         if self.emarker.is_some() {
-            self.checked(ConfigRegister::Control1, 0).await?;
+            self.checked(Setting::Control1(fusb302_wire::cable::PARTNER))
+                .await?;
         }
-        self.checked(ConfigRegister::Switches1, switches1::SPECREV_2_0)
+        self.checked(Setting::Transmitter(Transmitter::Off)).await?;
+        self.checked(Setting::Power(Power::Wake)).await?;
+        self.checked(Setting::Switches0(switches0::PDWN1 | switches0::PDWN2))
             .await?;
-        self.checked(ConfigRegister::Power, power::BANDGAP_WAKE)
-            .await?;
-        self.checked(
-            ConfigRegister::Switches0,
-            switches0::PDWN1 | switches0::PDWN2,
-        )
-        .await?;
-        self.checked(ConfigRegister::Control3, control3::n_retries(3))
-            .await?;
+        self.checked(Setting::Control3(Control3::default())).await?;
         self.register = None; // snapshot cancellation has unknown in-flight address
         let after = snapshot::snapshot(self.bus).await.map_err(|f| {
             self.register = Some(f.register);

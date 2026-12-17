@@ -5,8 +5,9 @@
 
 use crate::pd_rx;
 use crate::register::{FIFOS, INTERRUPTS, STATUS1, interrupt, interrupta, interruptb, status1};
-use crate::snapshot::ADDRESS;
 use embedded_hal_async::i2c::I2c;
+use fusb302_driver::{Address, Fusb302, register::Readable};
+use fusb302_wire::{FrameError, MAX_FRAME_BYTES, ReadError, read_nonempty};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error<E> {
@@ -17,13 +18,14 @@ pub enum Error<E> {
     UnexpectedTransmission,
     TransmissionFault,
     RxFull,
+    Fifo(FrameError),
     Frame(pd_rx::Error),
 }
 
 /// Owned, CRC-checked packet. No public constructor or mutable byte access.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Packet {
-    bytes: [u8; 35],
+    bytes: [u8; MAX_FRAME_BYTES],
     length: usize,
 }
 impl Packet {
@@ -48,6 +50,8 @@ impl Packet {
 pub enum Outcome {
     Idle,
     AwaitingCompletion,
+    /// CRC-checked, out-of-range chunk. Keep draining on the next poll.
+    IgnoredChunk,
     Packet(Packet),
 }
 
@@ -124,17 +128,7 @@ impl Receiver {
     pub fn take_acknowledged(&mut self) -> [u8; 3] {
         core::mem::take(&mut self.acknowledged)
     }
-    async fn read<B: I2c>(
-        &mut self,
-        bus: &mut B,
-        register: u8,
-        bytes: &mut [u8],
-    ) -> Result<(), Error<B::Error>> {
-        self.attempted_register = Some(register);
-        bus.write_read(ADDRESS, &[register], bytes)
-            .await
-            .map_err(|source| Error::Bus { register, source })
-    }
+
     pub async fn poll<B: I2c>(&mut self, bus: &mut B) -> Result<Outcome, Error<B::Error>> {
         if self.halted {
             return Err(Error::Halted);
@@ -142,9 +136,17 @@ impl Receiver {
         // Set before the first await: dropping any pending operation cannot
         // silently reuse a potentially acknowledged/partially consumed session.
         self.halted = true;
+        let mut device = Fusb302::new(bus, Address::B);
         let mut interrupts = [0; 3];
         for (i, register) in INTERRUPTS.into_iter().enumerate() {
-            self.read(bus, register, &mut interrupts[i..i + 1]).await?;
+            self.attempted_register = Some(register as u8);
+            interrupts[i] = device
+                .take_interrupt(register)
+                .await
+                .map_err(|source| Error::Bus {
+                    register: register as u8,
+                    source,
+                })?;
             self.acknowledged[i] |= interrupts[i];
         }
         if interrupts[0] & interrupta::I_HARDRST != 0 {
@@ -179,61 +181,59 @@ impl Receiver {
             && (interrupts[0] & interrupta::I_TXSENT != 0
                 || interrupts[1] & interruptb::I_GCRCSENT != 0);
         self.draining |= interrupts[2] & interrupt::I_CRC_CHK != 0; // completion hint, not CRC proof
-        let mut status = [0];
-        self.read(bus, STATUS1, &mut status).await?;
-        self.status = status[0];
-        if status[0] & (status1::OVRTEMP | status1::OCP) != 0
-            || (self.active_spr && status[0] & status1::TX_FULL != 0)
+        self.attempted_register = Some(STATUS1);
+        let status = device
+            .read_register(Readable::Status1)
+            .await
+            .map_err(|source| Error::Bus {
+                register: STATUS1,
+                source,
+            })?;
+        self.status = status;
+        if status & (status1::OVRTEMP | status1::OCP) != 0
+            || (self.active_spr && status & status1::TX_FULL != 0)
         {
             return Err(Error::PhyFault);
         }
         // STATUS1 TX_EMPTY set, TX_FULL clear: nothing was ever queued to send.
-        if self.sniffer && status[0] & (status1::TX_EMPTY | status1::TX_FULL) != status1::TX_EMPTY {
+        if self.sniffer && status & (status1::TX_EMPTY | status1::TX_FULL) != status1::TX_EMPTY {
             return Err(Error::UnexpectedTransmission);
         }
-        if status[0] & status1::RX_FULL != 0 {
+        if status & status1::RX_FULL != 0 {
             return Err(Error::RxFull);
         }
-        let outcome = if status[0] & 0x20 != 0 {
+        let outcome = if status & status1::RX_EMPTY != 0 {
             self.draining = false;
             Outcome::Idle
         } else if !self.draining {
             // RX_EMPTY alone does not establish a complete packet boundary.
             Outcome::AwaitingCompletion
         } else {
-            let mut packet = Packet {
-                bytes: [0; 35],
-                length: 0,
-            };
-            self.read(bus, FIFOS, &mut packet.bytes[..3]).await?;
-            let [b0, b1, b2, ..] = packet.bytes;
-            let prefix = [b0, b1, b2];
-            let extended = prefix[2] & 0x80 != 0
-                && (self.cable_extended && matches!(prefix[0] >> 5, 5 | 6)
-                    || self.partner_extended && prefix[0] >> 5 == 7);
-            let body_start = if extended {
-                self.read(bus, FIFOS, &mut packet.bytes[3..5]).await?;
-                let [_, _, _, b3, b4, ..] = packet.bytes;
-                packet.length = pd_rx::fifo_extended_frame_len(
-                    &[b0, b1, b2, b3, b4],
-                    self.cable_extended,
-                    self.partner_extended,
-                )
-                .map_err(Error::Frame)?;
-                5
-            } else {
-                packet.length = pd_rx::fifo_frame_len(&prefix).map_err(Error::Frame)?;
-                3
-            };
-            self.read(bus, FIFOS, &mut packet.bytes[body_start..packet.length])
-                .await?;
-            if extended {
-                pd_rx::decode_with(packet.bytes(), self.cable_extended, self.partner_extended)
-            } else {
-                pd_rx::decode(packet.bytes())
+            self.attempted_register = Some(FIFOS);
+            let mut bytes = [0; MAX_FRAME_BYTES];
+            match read_nonempty(&mut device, &mut bytes).await {
+                Ok(frame) => {
+                    // Enforce the session's extended-address opt-ins as well.
+                    let length = frame.fifo_len();
+                    pd_rx::decode_with(
+                        &bytes[..length],
+                        self.cable_extended,
+                        self.partner_extended,
+                    )
+                    .map_err(Error::Frame)?;
+                    Outcome::Packet(Packet { bytes, length })
+                }
+                // PD Table 6.48: only this error guarantees an intact CRC and
+                // a known next boundary. Do not lose a coalesced GoodCRC.
+                Err(ReadError::Frame(FrameError::InvalidChunkNumber)) => Outcome::IgnoredChunk,
+                Err(ReadError::Frame(error)) => return Err(Error::Fifo(error)),
+                Err(ReadError::Bus(source)) => {
+                    return Err(Error::Bus {
+                        register: FIFOS,
+                        source,
+                    });
+                }
             }
-            .map_err(Error::Frame)?;
-            Outcome::Packet(packet)
         };
         // Keep draining across coalesced events until observed empty; if a later
         // partial/malformed tail exists, software CRC/error handling halts rather

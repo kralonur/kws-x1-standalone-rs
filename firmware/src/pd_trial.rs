@@ -90,10 +90,10 @@ impl pd_spr_phy::GatedBus for SharedBus {
     async fn gated_write(
         &mut self,
         address: u8,
-        registers: [u8; 2],
-        allow: impl FnOnce(u8, u8) -> bool,
+        status_register: u8,
+        allow: impl FnOnce(pd_spr_phy::Status) -> bool,
         bytes: &[u8],
-    ) -> Result<([u8; 2], bool), Self::Error> {
+    ) -> Result<bool, Self::Error> {
         let asked = embassy_time::Instant::now();
         let mut guard = crate::bus::I2C3.lock().await;
         note_max(&LOCK_WAIT_MAX, asked);
@@ -103,6 +103,8 @@ impl pd_spr_phy::GatedBus for SharedBus {
         let bus = guard.as_mut().ok_or(hc32f460_hal::i2c::Error::NotReady)?;
         let result = spin(async {
             let mut samples = [0; 2];
+            // STATUS1 immediately follows STATUS0 (DS Tables 37–38).
+            let registers = [status_register, status_register + 1];
             for (sample, register) in samples.iter_mut().zip(registers) {
                 bus.transaction(
                     address,
@@ -113,12 +115,13 @@ impl pd_spr_phy::GatedBus for SharedBus {
                 )
                 .await?;
             }
-            if !allow(samples[0], samples[1]) {
-                return Ok((samples, false));
+            let [status0, status1] = samples;
+            if !allow(pd_spr_phy::Status { status0, status1 }) {
+                return Ok(false);
             }
             bus.transaction(address, &mut [Operation::Write(bytes)])
                 .await?;
-            Ok((samples, true))
+            Ok(true)
         });
         if let Err(error) = result {
             note_bus_failure(bus, error);
@@ -497,7 +500,9 @@ fn failure_report(
             pd_service::Error::TransmissionFault | pd_service::Error::UnexpectedTransmission,
         ) => observation.rx_error = 6,
         Error::Rx(pd_service::Error::RxFull) => observation.rx_error = 7,
-        Error::Rx(pd_service::Error::Frame(_)) => observation.rx_error = 8,
+        Error::Rx(pd_service::Error::Fifo(_) | pd_service::Error::Frame(_)) => {
+            observation.rx_error = 8
+        }
         Error::UnexpectedAck => observation.rx_error = 9,
         Error::Request => observation.rx_error = 10,
         Error::QueueFull => observation.rx_error = 11,

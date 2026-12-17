@@ -1,9 +1,14 @@
 //! Caller-baseline-gated FUSB startup measurements and passive release.
-use crate::config::{ConfigRegister, Error, write_checked};
-use crate::pd_rx::{self, Sop};
-use crate::register::{self, control1, interrupt, power, status0, status1, switches0};
+use crate::config::{Error, Setting, read, take_interrupt, write_checked};
+use crate::register::{self, interrupt, status0, status1, switches0};
 use crate::snapshot::{self as pd, Snapshot};
 use embedded_hal_async::{delay::DelayNs, i2c::I2c};
+use fusb302_driver::{
+    Address, Fusb302, Power,
+    control::Control1,
+    register::{Interrupt, Readable},
+};
+use fusb302_wire::{MAX_FRAME_BYTES, ReadError, Sop, read_standard_nonempty};
 
 /// Why a one-shot startup step failed.
 #[derive(Debug, PartialEq, Eq)]
@@ -57,7 +62,7 @@ impl Passive {
             .map_err(Failure::after_write)
     }
     async fn write_and_verify<B: I2c>(&self, bus: &mut B) -> Result<Snapshot, Error<B::Error>> {
-        write_checked(bus, ConfigRegister::Switches0, self.release_switches).await?;
+        write_checked(bus, Setting::Switches0(self.release_switches)).await?;
         let after = pd::snapshot(bus).await.map_err(|f| Error::Bus {
             register: f.register,
             source: f.source,
@@ -137,10 +142,6 @@ fn stronger_line(cc: [u8; 2]) -> Option<u8> {
     }
 }
 
-/// Largest FIFO frame the listen counts: token, header, seven data objects
-/// and CRC (USB PD section 6.2.1). Extended frames end the count.
-const MAX_FRAME: usize = 1 + 2 + 7 * 4 + 4;
-
 /// How long to listen on each CC for traffic: a source that gets no GoodCRC
 /// resends Source_Capabilities every tTypeCSendSourceCap (100-200 ms, USB PD
 /// section 6.6.4.1), so one window covers at least one resend.
@@ -184,7 +185,7 @@ impl Diagnostic {
         }
         // Also gate MEASURE (not in the old snapshot): no VBUS selection,
         // reserved-bit writes or guesses about a different retained MDAC setup.
-        let measure = read(bus, register::MEASURE).await?;
+        let measure = read(bus, Readable::Measure).await?;
         if measure != self.measure {
             return Err(Error::Baseline {
                 register: register::MEASURE,
@@ -198,29 +199,22 @@ impl Diagnostic {
         bus: &mut B,
         delay: &mut D,
     ) -> Result<Report, Error<B::Error>> {
-        write_checked(
-            bus,
-            ConfigRegister::Power,
-            power::BANDGAP_WAKE | power::RECEIVER | power::MEASURE,
-        )
-        .await?;
+        write_checked(bus, Setting::Power(Power::Measure)).await?;
         // Keep Rd on both CCs; measure one CC at a time.
         write_checked(
             bus,
-            ConfigRegister::Switches0,
-            switches0::PDWN1 | switches0::PDWN2 | switches0::MEAS_CC1,
+            Setting::Switches0(switches0::PDWN1 | switches0::PDWN2 | switches0::MEAS_CC1),
         )
         .await?;
         delay.delay_ms(10).await; // nominal settling interval; no calibrated voltage result
-        let cc1 = read(bus, register::STATUS0).await?;
+        let cc1 = read(bus, Readable::Status0).await?;
         write_checked(
             bus,
-            ConfigRegister::Switches0,
-            switches0::PDWN1 | switches0::PDWN2 | switches0::MEAS_CC2,
+            Setting::Switches0(switches0::PDWN1 | switches0::PDWN2 | switches0::MEAS_CC2),
         )
         .await?;
         delay.delay_ms(10).await;
-        let cc2 = read(bus, register::STATUS0).await?;
+        let cc2 = read(bus, Readable::Status0).await?;
         let listen = if cc1 & status0::BC_LVL != 0 && cc2 & status0::BC_LVL != 0 {
             Some(match vconn_line([cc1, cc2]) {
                 Some(vconn) => Listen {
@@ -242,13 +236,8 @@ impl Diagnostic {
         };
         // Normal successful sequence restores the known originals. On any
         // preceding error/cancellation: abort, no retries or blind cleanup writes.
-        write_checked(
-            bus,
-            ConfigRegister::Switches0,
-            switches0::PDWN1 | switches0::PDWN2,
-        )
-        .await?;
-        write_checked(bus, ConfigRegister::Power, power::BANDGAP_WAKE).await?;
+        write_checked(bus, Setting::Switches0(switches0::PDWN1 | switches0::PDWN2)).await?;
+        write_checked(bus, Setting::Power(Power::Wake)).await?;
         let after = pd::snapshot(bus).await.map_err(|f| Error::Bus {
             register: f.register,
             source: f.source,
@@ -279,8 +268,11 @@ async fn listen<B: I2c, D: DelayNs>(bus: &mut B, delay: &mut D) -> Result<Listen
     let mut active = [false; 2];
     write_checked(
         bus,
-        ConfigRegister::Control1,
-        control1::ENSOP1 | control1::ENSOP2,
+        Setting::Control1(Control1 {
+            sop_prime: true,
+            sop_double_prime: true,
+            ..Control1::default()
+        }),
     )
     .await?;
     for (index, measure) in [switches0::MEAS_CC1, switches0::MEAS_CC2]
@@ -289,20 +281,19 @@ async fn listen<B: I2c, D: DelayNs>(bus: &mut B, delay: &mut D) -> Result<Listen
     {
         write_checked(
             bus,
-            ConfigRegister::Switches0,
-            switches0::PDWN1 | switches0::PDWN2 | measure,
+            Setting::Switches0(switches0::PDWN1 | switches0::PDWN2 | measure),
         )
         .await?;
-        write_checked(bus, ConfigRegister::Control1Flush, control1::RX_FLUSH).await?;
-        read(bus, register::INTERRUPT).await?;
+        write_checked(bus, Setting::Control1Flush).await?;
+        take_interrupt(bus, Interrupt::Main).await?;
         delay.delay_ms(TRAFFIC_LISTEN_MS).await;
-        active[index] = read(bus, register::INTERRUPT).await? & interrupt::I_ACTIVITY != 0;
+        active[index] = take_interrupt(bus, Interrupt::Main).await? & interrupt::I_ACTIVITY != 0;
         let (partner, cable) = count_frames(bus).await?;
         heard.partner[index] = partner;
         heard.cable[index] = cable;
     }
-    write_checked(bus, ConfigRegister::Control1, 0).await?;
-    write_checked(bus, ConfigRegister::Control1Flush, control1::RX_FLUSH).await?;
+    write_checked(bus, Setting::Control1(Control1::default())).await?;
+    write_checked(bus, Setting::Control1Flush).await?;
     let received = heard.partner.map(|count| count > 0);
     heard.traffic = only_one(received).or(only_one(active));
     Ok(heard)
@@ -322,20 +313,18 @@ fn only_one(flags: [bool; 2]) -> Option<u8> {
 /// extended or overrun one) ends the count; the caller flushes the rest.
 async fn count_frames<B: I2c>(bus: &mut B) -> Result<(u8, u8), Error<B::Error>> {
     let (mut partner, mut cable) = (0u8, 0u8);
-    let mut frame = [0; MAX_FRAME];
-    while read(bus, register::STATUS1).await? & status1::RX_EMPTY == 0 {
-        let mut prefix = [0; 3];
-        read_fifo(bus, &mut prefix).await?;
-        let Ok(length) = pd_rx::fifo_frame_len(&prefix) else {
-            break;
-        };
-        let Some(rest) = frame.get_mut(3..length) else {
-            break;
-        };
-        read_fifo(bus, rest).await?;
-        frame[..3].copy_from_slice(&prefix);
-        let Ok((decoded, _)) = pd_rx::decode(&frame[..length]) else {
-            break;
+    let mut buffer = [0; MAX_FRAME_BYTES];
+    while read(bus, Readable::Status1).await? & status1::RX_EMPTY == 0 {
+        let mut device = Fusb302::new(&mut *bus, Address::B);
+        let decoded = match read_standard_nonempty(&mut device, &mut buffer).await {
+            Ok(frame) => frame,
+            Err(ReadError::Frame(_)) => break,
+            Err(ReadError::Bus(source)) => {
+                return Err(Error::Bus {
+                    register: register::FIFOS,
+                    source,
+                });
+            }
         };
         let count = match decoded.sop() {
             Sop::Partner => &mut partner,
@@ -345,20 +334,4 @@ async fn count_frames<B: I2c>(bus: &mut B) -> Result<(u8, u8), Error<B::Error>> 
         *count = count.saturating_add(1);
     }
     Ok((partner, cable))
-}
-
-async fn read_fifo<B: I2c>(bus: &mut B, bytes: &mut [u8]) -> Result<(), Error<B::Error>> {
-    bus.write_read(pd::ADDRESS, &[register::FIFOS], bytes)
-        .await
-        .map_err(|source| Error::Bus {
-            register: register::FIFOS,
-            source,
-        })
-}
-async fn read<B: I2c>(bus: &mut B, register: u8) -> Result<u8, Error<B::Error>> {
-    let mut value = [0];
-    bus.write_read(pd::ADDRESS, &[register], &mut value)
-        .await
-        .map_err(|source| Error::Bus { register, source })?;
-    Ok(value[0])
 }

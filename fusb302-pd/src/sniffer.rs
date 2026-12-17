@@ -7,12 +7,11 @@
 //! and the FIFO are never written, so the tester never transmits or acknowledges
 //! (no GoodCRC). Errors/cancellation halt without retry or cleanup writes.
 use crate::pd_sniff;
-use crate::register::{
-    self, STATUS0, control1, interrupt, interrupta, interruptb, power, status1, switches0,
-};
+use crate::register::{self, interrupt, interrupta, interruptb, status1, switches0};
 use crate::{config as pd_cc, service as pd_service, snapshot as pd};
 use embedded_hal_async::{delay::DelayNs, i2c::I2c};
-use pd_cc::ConfigRegister;
+use fusb302_driver::{Power, register::Readable};
+use pd_cc::Setting;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error<E> {
@@ -41,7 +40,7 @@ pub const fn listening(baseline: [u8; 11], cc: u8) -> [u8; 11] {
     } else {
         switches0::MEAS_CC2
     };
-    values[7] = power::BANDGAP_WAKE | power::RECEIVER | power::MEASURE;
+    values[7] = Power::Measure as u8;
     values
 }
 
@@ -73,22 +72,17 @@ impl Evidence {
     async fn write<B: I2c>(
         &mut self,
         bus: &mut B,
-        register: ConfigRegister,
-        value: u8,
+        setting: Setting,
     ) -> Result<(), Error<B::Error>> {
         self.unverified = true; // before the write await, even if NACKed/cancelled
-        pd_cc::write_checked(bus, register, value)
+        pd_cc::write_checked(bus, setting)
             .await
             .map_err(Error::Config)
     }
 }
 
-async fn read<B: I2c>(bus: &mut B, register: u8) -> Result<u8, Error<B::Error>> {
-    let mut byte = [0];
-    bus.write_read(pd::ADDRESS, &[register], &mut byte)
-        .await
-        .map_err(|source| Error::Config(pd_cc::Error::Bus { register, source }))?;
-    Ok(byte[0])
+async fn read<B: I2c>(bus: &mut B, reg: Readable) -> Result<u8, Error<B::Error>> {
+    pd_cc::read(bus, reg).await.map_err(Error::Config)
 }
 
 /// The first snapshot register that differs from `expected`, with its value.
@@ -156,7 +150,7 @@ impl Sniffer {
                 }));
             }
         }
-        let measure = read(bus, register::MEASURE).await?;
+        let measure = read(bus, Readable::Measure).await?;
         if measure != self.measure {
             return Err(Error::Config(pd_cc::Error::Baseline {
                 register: register::MEASURE,
@@ -164,43 +158,31 @@ impl Sniffer {
             }));
         }
         // Measure block + references (also powers the receiver; flushed below).
-        evidence
-            .write(
-                bus,
-                ConfigRegister::Power,
-                power::BANDGAP_WAKE | power::RECEIVER | power::MEASURE,
-            )
-            .await?;
+        evidence.write(bus, Setting::Power(Power::Measure)).await?;
         let mut cc = [0; 2];
         for (i, switches) in [switches0::MEAS_CC1, switches0::MEAS_CC2]
             .into_iter()
             .enumerate()
         {
-            evidence
-                .write(bus, ConfigRegister::Switches0, switches)
-                .await?;
+            evidence.write(bus, Setting::Switches0(switches)).await?;
             delay.delay_ms(10).await; // nominal settling; comparator levels only
-            cc[i] = read(bus, STATUS0).await?;
+            cc[i] = read(bus, Readable::Status0).await?;
         }
         evidence.cc_status = Some(cc);
         let selected = pd_sniff::orientation(cc).ok_or(Error::Orientation(cc))?;
         // Keep receiver/references OFF while clocking the flush.
         evidence
-            .write(
-                bus,
-                ConfigRegister::Power,
-                power::OSCILLATOR | power::BANDGAP_WAKE,
-            )
+            .write(bus, Setting::Power(Power::WakeAndOscillator))
             .await?;
-        evidence
-            .write(bus, ConfigRegister::Control1Flush, control1::RX_FLUSH)
-            .await?;
-        let status = read(bus, register::STATUS1).await?;
+        evidence.write(bus, Setting::Control1Flush).await?;
+        let status = read(bus, Readable::Status1).await?;
         if status & status1::FIFOS_AND_FAULTS != status1::IDLE {
             return Err(Error::Boundary { status });
         }
         for (i, register) in register::INTERRUPTS.into_iter().enumerate() {
-            evidence.acknowledged[i] |= read(bus, register).await?;
+            evidence.acknowledged[i] |= pd_cc::take_interrupt(bus, register)
+                .await
+                .map_err(Error::Config)?;
         }
         let acknowledged = evidence.acknowledged;
         if acknowledged[0] & interrupta::I_HARDRST != 0 {
@@ -218,21 +200,14 @@ impl Sniffer {
         evidence
             .write(
                 bus,
-                ConfigRegister::Switches0,
-                if selected == 1 {
+                Setting::Switches0(if selected == 1 {
                     switches0::MEAS_CC1
                 } else {
                     switches0::MEAS_CC2
-                },
+                }),
             )
             .await?;
-        evidence
-            .write(
-                bus,
-                ConfigRegister::Power,
-                power::BANDGAP_WAKE | power::RECEIVER | power::MEASURE,
-            )
-            .await?;
+        evidence.write(bus, Setting::Power(Power::Measure)).await?;
         if let Some((register, value)) = mismatch(bus, listening(self.baseline, selected)).await? {
             return Err(Error::Config(pd_cc::Error::Verify { register, value }));
         }
@@ -280,7 +255,7 @@ impl ActiveSniffer {
         let result = self.receiver.poll(bus).await;
         self.flags(); // account observed flags even if a later operation failed
         let outcome = result.map_err(Error::Rx)?;
-        let status0 = read(bus, STATUS0).await?;
+        let status0 = read(bus, Readable::Status0).await?;
         self.stopped = false;
         Ok((outcome, status0))
     }
@@ -292,7 +267,7 @@ impl ActiveSniffer {
             return Err(Error::Stopped);
         }
         self.stopped = true;
-        let status = read(bus, register::STATUS1).await?;
+        let status = read(bus, Readable::Status1).await?;
         self.stopped = false;
         Ok(status & status1::FIFOS_AND_FAULTS != status1::IDLE)
     }

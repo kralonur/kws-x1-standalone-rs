@@ -3,11 +3,14 @@ use super::{
     CablePhase, Clock, Error, GatedBus, Lifecycle, Platform, RequestStage, ResetStep, Session,
     Waiter,
 };
-use crate::config::ConfigRegister;
-use crate::register::{
-    self, control0, control1, control3, interrupt, interrupta, interruptb, reset,
-};
+use crate::config::Setting;
+use crate::register::{self, interrupt, interrupta, interruptb};
 use crate::{observation as pd, service as pd_service, snapshot};
+use fusb302_driver::{
+    Address, Fusb302, Reset,
+    control::{Control1, Control3},
+    register::Readable,
+};
 
 // BIST Carrier Mode length: nominal tBISTContMode (30-60 ms, Table 7.9); the
 // carrier must stop within tBISTContMode of starting (section 7.31.6.2).
@@ -33,6 +36,19 @@ const EPR_VBUS_OFF_MS: u64 = 1_500;
 const VBUS_ON_MS: u64 = 1_500;
 
 impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> {
+    // Reset only the protocol logic, never the device or its CC routing.
+    async fn reset_pd_logic(&mut self) -> Result<(), Error<B::Error>> {
+        self.register = Some(register::RESET);
+        Fusb302::new(&mut *self.bus, Address::B)
+            .reset(Reset::PdLogic)
+            .await
+            .map_err(|source| Error::Bus {
+                address: snapshot::ADDRESS,
+                register: register::RESET,
+                source,
+            })
+    }
+
     /// PE_SNK_Hard_Reset (section 9.2.4.8), only in a mandatory case
     /// (`docs/SAFETY.md`) re-checked here: one armed by a Protocol
     /// Error, or a response timer past its minimum (SenderResponseTimer after the
@@ -76,27 +92,25 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
             observation.restore_unverified = self.unverified;
             publish(observation);
         }
-        let control3 = self.byte(register::CONTROL3).await?;
+        let control3 = Control3::from_bits(self.byte(Readable::Control3).await?);
         // SEND_HARD_RESET clears itself, so this write cannot be read back.
         self.unverified = true;
         self.hard_reset_sent = true; // before the await: it may have gone out
-        self.register = Some(register::CONTROL3);
-        self.bus
-            .write(
-                snapshot::ADDRESS,
-                &[register::CONTROL3, control3 | control3::SEND_HARD_RESET],
-            )
+        Fusb302::new(&mut *self.bus, Address::B)
+            .send_hard_reset_with_control3(control3)
             .await
             .map_err(|source| Error::Bus {
                 address: snapshot::ADDRESS,
-                register: register::CONTROL3,
+                register: Readable::Control3 as u8,
                 source,
             })?;
         // Section 7.31.10.1: without I_HARDSENT within tHardResetComplete, the
         // Hard Reset counts as sent.
         let began = self.clock.now_ms();
         loop {
-            let flags = self.byte(register::INTERRUPTA).await?; // read-clear
+            let flags = self
+                .take_interrupt(fusb302_driver::register::Interrupt::A)
+                .await?; // read-clear
             self.observation.rx_flags[0] |= flags;
             if flags & interrupta::I_HARDRST != 0 {
                 self.hard_reset_received = true; // the Source's crossed ours
@@ -156,39 +170,27 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
         {
             return Err(Error::Request);
         }
-        let control1 = self.byte(register::CONTROL1).await?;
-        self.checked(ConfigRegister::Control1, control1 | control1::BIST_MODE2)
-            .await?;
-        let control0 = self.byte(register::CONTROL0).await?;
-        self.register = Some(register::CONTROL0);
-        self.bus
-            .write(
-                snapshot::ADDRESS,
-                &[register::CONTROL0, control0 | control0::TX_START],
-            )
+        let mut control1 = Control1::from_bits(self.byte(Readable::Control1).await?);
+        control1.bist_mode2 = true;
+        self.checked(Setting::Control1(control1)).await?;
+        // The session excludes pending TX and just verified BIST_MODE2.
+        // Pulse TX_START without interposing extra control or status reads.
+        self.register = Some(Readable::Control0 as u8);
+        self.trace().failed_address = snapshot::ADDRESS;
+        Fusb302::new(&mut *self.bus, Address::B)
+            .start_tx()
             .await
             .map_err(|source| Error::Bus {
                 address: snapshot::ADDRESS,
-                register: register::CONTROL0,
+                register: Readable::Control0 as u8,
                 source,
             })?;
         self.delay.delay_ms(BIST_CARRIER_MS).await;
-        self.checked(ConfigRegister::Control1, control1 & !control1::BIST_MODE2)
-            .await?;
+        control1.bist_mode2 = false;
+        self.checked(Setting::Control1(control1)).await?;
         self.trace().bist_carriers = self.trace().bist_carriers.saturating_add(1);
-        self.register = Some(register::RESET);
-        self.bus
-            .write(snapshot::ADDRESS, &[register::RESET, reset::PD_RESET])
-            .await
-            .map_err(|source| Error::Bus {
-                address: snapshot::ADDRESS,
-                register: register::RESET,
-                source,
-            })?;
-        let mut flags = [0; 3];
-        for (flag, register) in flags.iter_mut().zip(register::INTERRUPTS) {
-            *flag = self.byte(register).await?;
-        }
+        self.reset_pd_logic().await?;
+        let flags = self.take_boundary_flags().await?;
         if flags[0] & interrupta::I_HARDRST != 0 {
             self.hard_reset_received = true;
             return Err(Error::Rx(pd_service::Error::HardReset));
@@ -228,15 +230,7 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
         self.trace().epr_state = pd_protocol::pd_spr::EprState::Spr;
         self.lifecycle = Lifecycle::Finished;
         self.unverified = true;
-        self.register = Some(register::RESET);
-        self.bus
-            .write(snapshot::ADDRESS, &[register::RESET, reset::PD_RESET])
-            .await
-            .map_err(|source| Error::Bus {
-                address: snapshot::ADDRESS,
-                register: register::RESET,
-                source,
-            })?;
+        self.reset_pd_logic().await?;
         self.restore_baseline().await?;
         let began = self.clock.now_ms();
         let mut lowest = self.vbus_mv().await?;
@@ -266,11 +260,7 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
         }
         // Read-clear the latched flags so the next start sees a clean boundary.
         // Only the Hard Reset's own (I_HARDRST, I_HARDSENT) and TOGDONE may be set.
-        let mut flags = [0; 3];
-        for (i, register) in register::INTERRUPTS.into_iter().enumerate() {
-            flags[i] = self.byte(register).await?;
-            self.observation.rx_flags[i] |= flags[i];
-        }
+        let flags = self.take_boundary_flags().await?;
         if flags[0] & !(interrupta::I_TOGDONE | interrupta::I_HARDSENT | interrupta::I_HARDRST) != 0
             || flags[1] & interruptb::I_GCRCSENT != 0
             || flags[2] & interrupt::I_COLLISION != 0

@@ -2,7 +2,7 @@
 //! All wire authorization remains in the shared PHY and portable policy gates.
 use core::sync::atomic::{AtomicBool, Ordering};
 use embedded_hal_async::i2c::I2c;
-pub use fusb302_pd::phy::{Clock, Config, Error, GatedBus, Waiter};
+pub use fusb302_pd::phy::{Clock, Config, Error, GatedBus, Status, Waiter};
 
 /// ID Header VDO (USB PD Table 6.33): Passive Cable (bits 29:27 = 011b),
 /// USB Type-C plug (bits 22:21 = 11b), unassigned VID FFFFh (section 6.1.5).

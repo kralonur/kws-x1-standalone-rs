@@ -50,7 +50,7 @@ jobs:
         run: |
           cargo test --locked -p firmware-image --lib
           cargo test --locked -p firmware-pack --test cli
-          cargo test --locked -p fusb302-pd --lib
+          cargo test --locked -p fusb302-session --lib --tests
           cargo test --locked -p firmware-core --lib --tests
           cargo test --locked -p log-viewer --lib --example screens
       - name: Build firmware and both unpackers
