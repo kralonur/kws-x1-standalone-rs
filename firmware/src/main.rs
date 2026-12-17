@@ -461,7 +461,7 @@ const PD_PRIORITY: u8 = 9;
 const DM_PRIORITY: u8 = 1;
 /// The PD session's executor: above thread mode, so a frame draw (measured
 /// at up to 42 ms, uninterrupted) cannot hold back a reply past the source's
-/// SenderResponseTimer (at least 27 ms, USB PD Table 7.9), which a source
+/// SenderResponseTimer (at least 27 ms, USB PD Table 7.10), which a source
 /// answers with a Hard Reset; below the bus and PD alert wakes it waits on.
 const PD_EXECUTOR_PRIORITY: u8 = 10;
 /// NVIC line pended only by `PD_EXECUTOR`: startup clears every `SEL`, and
@@ -921,8 +921,8 @@ async fn main(spawner: Spawner) {
         }
 
         // The PD task starts before the panel's sleep-out wait: in passthrough
-        // the charger sends its offer once, at most tFirstSourceCap (250 ms in
-        // the USB PD timing table) after VBUS, and the meter boots from that
+        // the charger's first offer is due within tFirstSourceCap (250 ms,
+        // USB PD Table 7.10) of VBUS reaching vSafe5V. The meter boots from that
         // same VBUS. It runs on `PD_EXECUTOR`, whose priority is set before
         // `start` unmasks its line, as `InterruptExecutor::start` requires.
         // SAFETY: only this line's priority byte is written, while it is masked.

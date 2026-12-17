@@ -6,11 +6,13 @@ use firmware_core::charging_log as log;
 use firmware_core::pd_spr::{Advertised, advertised};
 use firmware_core::snapshot::{Saved, TRUNCATED};
 use fusb302_pd::pd_rx::{Sop, sop_from_code};
+use pd_protocol::pd_partner::Revision;
 use serde::Serialize;
 use usbpd::protocol_layer::message::data::request::RawDataObject;
 use usbpd::protocol_layer::message::data::vendor_defined::VdmHeaderRaw;
+use usbpd::protocol_layer::message::extended::ExtendedHeader;
 use usbpd::protocol_layer::message::header::{
-    DataMessageType, Header as PdHeader, MessageType, SpecificationRevision,
+    DataMessageType, ExtendedMessageType, Header as PdHeader, MessageType, SpecificationRevision,
 };
 
 use crate::redraw::{self, COMMIT, Canvas};
@@ -666,7 +668,8 @@ pub fn decode_pd_packets(rows: &[PdRow]) -> Vec<PdPacket> {
         let word0 = packet.words[0];
         let header = PdHeader(word0 as u16);
         let sop_code = ((word0 >> log::PD_SOP_SHIFT) & log::PD_SOP_MASK) as u8;
-        packet.sop = match sop_from_code(sop_code) {
+        let sop = sop_from_code(sop_code);
+        packet.sop = match sop {
             Ok(Sop::Partner) => "SOP",
             Ok(Sop::Cable) => "SOP'",
             Ok(Sop::CableDoublePrime) => "SOP''",
@@ -674,19 +677,13 @@ pub fn decode_pd_packets(rows: &[PdRow]) -> Vec<PdPacket> {
             Ok(Sop::DebugDoublePrime) => "SOP''_Dbg",
             Err(_) => "SOP?",
         };
-        let rev = match header.spec_revision() {
-            Ok(SpecificationRevision::R1_0) => "1.0",
-            Ok(SpecificationRevision::R2_0) => "2.0",
-            Ok(SpecificationRevision::R3_X) => "3.x",
-            Err(_) => "?",
-        };
         let msg_type = header.message_type();
         packet.message = match msg_type {
             MessageType::Control(kind) => format!("{kind:?}"),
             MessageType::Data(kind) => format!("{kind:?}"),
             MessageType::Extended(kind) => format!("{kind:?}"),
         };
-        packet.summary = decode_pd_summary(msg_type, &packet.words[1..], rev, header.message_id());
+        packet.summary = decode_pd_summary(header, sop.ok(), &packet.words[1..]);
     }
 
     packets
@@ -732,7 +729,57 @@ fn format_pdo(pdo: u32) -> String {
     }
 }
 
-fn decode_pd_summary(msg_type: MessageType, objects: &[u32], rev: &str, msg_id: u8) -> String {
+// PD R3.3 V1.0 Table 6.60: SOP Status Present Input is byte 1 after the
+// two-byte Extended Header. Cable Status has a different layout (Table 6.61).
+fn status_vconn_powered(objects: &[u32]) -> bool {
+    // Older SDBs end at byte 4 (Temperature Status); later fields are optional.
+    const MIN_STATUS_BYTES: u16 = 5;
+    const VCONN_POWERED: u8 = 1 << 5;
+    let Some(&first) = objects.first() else {
+        return false;
+    };
+    let ext = ExtendedHeader(first as u16);
+    !ext.request_chunk()
+        && ext.chunk_number() == 0
+        && ext.data_size() >= MIN_STATUS_BYTES
+        && usize::from(ext.data_size()) + 2 <= size_of_val(objects)
+        && first.to_le_bytes()[3] & VCONN_POWERED != 0
+}
+
+// PD R3.3 V1.0 Table 6.25: multiple Alert events can be set together.
+const ALERT_EVENTS: &[(u32, &str)] = &[
+    (1 << 31, "Extended Alert"),
+    (1 << 30, "OVP"),
+    (1 << 29, "Source Input Change"),
+    (1 << 28, "Operating Condition Change"),
+    (1 << 27, "OTP"),
+    (1 << 26, "OCP"),
+    (1 << 25, "Battery Status Change"),
+    (1 << 15, "Update Power Capabilities"),
+    (1 << 14, "Update Informational Capabilities"),
+    (1 << 13, "Update Revision"),
+    (1 << 12, "Update Discovery"),
+];
+
+fn decode_pd_summary(header: PdHeader, sop: Option<Sop>, objects: &[u32]) -> String {
+    let revision = header.spec_revision();
+    let rev = match revision {
+        Ok(SpecificationRevision::R1_0) => "1.0",
+        Ok(SpecificationRevision::R2_0) => "2.0",
+        Ok(SpecificationRevision::R3_X) => "3.x",
+        Err(_) => "?",
+    };
+    let msg_id = header.message_id();
+    let msg_type = header.message_type();
+    let pd3 = matches!(revision, Ok(SpecificationRevision::R3_X))
+        && header.num_objects() == objects.len();
+    if pd3
+        && matches!(sop, Some(Sop::Partner))
+        && matches!(msg_type, MessageType::Extended(ExtendedMessageType::Status))
+        && status_vconn_powered(objects)
+    {
+        return format!("PD {rev} #{msg_id}: VCONN powered");
+    }
     if let MessageType::Data(kind) = msg_type
         && !objects.is_empty()
     {
@@ -745,6 +792,23 @@ fn decode_pd_summary(msg_type: MessageType, objects: &[u32], rev: &str, msg_id: 
                 let rdo = objects[0];
                 let pos = RawDataObject(rdo).object_position();
                 return format!("PD {rev} #{msg_id}: PDO #{pos} (0x{rdo:08x})");
+            }
+            DataMessageType::Alert if pd3 && objects.len() == 1 => {
+                let events: Vec<_> = ALERT_EVENTS
+                    .iter()
+                    .filter_map(|&(mask, name)| (objects[0] & mask != 0).then_some(name))
+                    .collect();
+                if !events.is_empty() {
+                    return format!("PD {rev} #{msg_id}: {}", events.join(", "));
+                }
+            }
+            DataMessageType::Revision if pd3 && objects.len() == 1 => {
+                // PD R3.3 V1.0 Table 6.31: exact revision, not the header's 3.x.
+                let r = Revision::decode(objects[0]);
+                return format!(
+                    "PD {rev} #{msg_id}: R{}.{} V{}.{}",
+                    r.major, r.minor, r.version_major, r.version_minor
+                );
             }
             DataMessageType::VendorDefined => {
                 let svid = VdmHeaderRaw(objects[0]).standard_or_vid();

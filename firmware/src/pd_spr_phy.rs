@@ -4,14 +4,14 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use embedded_hal_async::i2c::I2c;
 pub use fusb302_pd::phy::{Clock, Config, Error, GatedBus, Status, Waiter};
 
-/// ID Header VDO (USB PD Table 6.33): Passive Cable (bits 29:27 = 011b),
+/// ID Header VDO (USB PD Table 6.34): Passive Cable (bits 29:27 = 011b),
 /// USB Type-C plug (bits 22:21 = 11b), unassigned VID FFFFh (section 6.1.5).
 const EMARKER_ID_HEADER: u32 = 0x1860_ffff;
 /// Cert Stat VDO (Table 6.38): no XID.
 const EMARKER_CERT_STAT: u32 = 0;
 /// Product VDO (Table 6.39): PID 0, bcdDevice 0.
 const EMARKER_PRODUCT: u32 = 0;
-/// Passive Cable VDO (Table 6.41): USB Type-C to Type-C (bits 19:18 = 10b),
+/// Passive Cable VDO (Table 6.45): USB Type-C to Type-C (bits 19:18 = 10b),
 /// under 10 ns latency (bits 16:13 = 0001b), 20 V maximum (bits 10:9 = 00b),
 /// 5 A (bits 6:5 = 10b), USB 2.0 only (bits 2:0 = 000b); not EPR capable.
 const EMARKER_CABLE: u32 = 0x0008_2040;

@@ -42,7 +42,7 @@ fn poll(rx: &mut Receiver, bus: &mut Bus) -> Result<Outcome, Error<ErrorKind>> {
 
 #[test]
 fn ignored_chunk_keeps_the_next_fifo_boundary_only_with_valid_crc() {
-    // PD Table 6.48: request chunk 10, followed by a GoodCRC. CRCs from zlib.
+    // PD Table 6.57: request chunk 10, followed by a GoodCRC. CRCs from zlib.
     let mut bus = Bus(&[
         (0x3e, &[4]),
         (0x3f, &[1]),

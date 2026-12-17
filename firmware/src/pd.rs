@@ -441,7 +441,7 @@ pub fn attached_cc(observation: &Observation) -> Option<u8> {
 }
 
 /// Major PD revision from a message header's Specification Revision field
-/// (USB PD Table 6.1): 01b is 2.0, 10b is 3.x.
+/// (USB PD Table 6.2): 01b is 2.0, 10b is 3.x.
 fn header_revision(header: u16) -> Option<u8> {
     match ((header & fusb302_pd::header::SPEC_REVISION) >> 6) as u8 {
         fusb302_pd::header::REVISION_2 => Some(2),
@@ -489,7 +489,7 @@ fn type_c(rp: firmware_core::pd_sniff::Rp) -> Protocol {
     }
 }
 
-/// Enter Failed reason codes are defined by USB PD Table 6.49.
+/// Enter Failed reason codes are defined by USB PD Table 6.28.
 pub fn epr_notice(state: firmware_core::pd_spr::EprState) -> Option<&'static str> {
     use firmware_core::pd_spr::EprState;
     match state {
@@ -501,6 +501,7 @@ pub fn epr_notice(state: firmware_core::pd_spr::EprState) -> Option<&'static str
         EprState::Failed(4) => Some("EPR: source unavailable"),
         EprState::Failed(5) => Some("EPR: source PDO bit"),
         EprState::Failed(_) => Some("EPR: unknown failure"),
+        EprState::NotSupported => Some("EPR: not supported"),
         EprState::Timeout => Some("EPR: timeout / bad reply"),
         EprState::Deferred => Some("EPR: line busy, retry OK"),
         EprState::Spr | EprState::Active => None,
@@ -1209,37 +1210,25 @@ fn spr_lines(observation: &Observation, spr: SprObservation) -> [[u8; 24]; 8] {
     rows
 }
 fn decimal4(row: &mut [u8; 24], start: usize, val: u16) {
-    let val = val.min(9999);
-    for (i, div) in [1000, 100, 10, 1].into_iter().enumerate() {
-        row[start + i] = b'0' + ((val / div) % 10) as u8;
-    }
+    crate::render::decimal(row, start, 4, val.min(9999).into());
 }
 fn decimal_voltage(row: &mut [u8; 24], start: usize, mv: u16) {
-    row[start] = b'0' + ((mv / 10_000) % 10) as u8;
-    row[start + 1] = b'0' + ((mv / 1_000) % 10) as u8;
+    crate::render::decimal(row, start, 2, u32::from(mv / 1000));
 }
 fn decimal3(row: &mut [u8; 24], start: usize, val: u16) {
-    let val = val.min(999);
-    row[start] = b'0' + (val / 100) as u8;
-    row[start + 1] = b'0' + ((val / 10) % 10) as u8;
-    row[start + 2] = b'0' + (val % 10) as u8;
+    crate::render::decimal(row, start, 3, val.min(999).into());
 }
 fn decimal2(row: &mut [u8; 24], start: usize, milli: u16) {
-    row[start] = b'0' + (milli / 10000) as u8;
-    row[start + 1] = b'0' + ((milli / 1000) % 10) as u8;
-    row[start + 3] = b'0' + ((milli / 100) % 10) as u8;
-    row[start + 4] = b'0' + ((milli / 10) % 10) as u8;
+    decimal_voltage(row, start, milli);
+    crate::render::decimal(row, start + 3, 2, u32::from(milli / 10));
 }
 
 fn put(row: &mut [u8], text: &[u8]) {
     row[..text.len()].copy_from_slice(text);
 }
 fn hex8(row: &mut [u8; 24], offset: usize, value: u8) {
-    row[offset] = b"0123456789ABCDEF"[(value >> 4) as usize];
-    row[offset + 1] = b"0123456789ABCDEF"[(value & 15) as usize];
+    crate::render::hex(row, offset, 2, value.into());
 }
 fn hex(row: &mut [u8], offset: usize, value: u16) {
-    for i in 0..4 {
-        row[offset + i] = b"0123456789ABCDEF"[((value >> (12 - 4 * i)) & 15) as usize];
-    }
+    crate::render::hex(row, offset, 4, value.into());
 }

@@ -58,7 +58,7 @@ impl I2c for SharedBus {
         // Run the transfer to completion here (see `spin`). Awaiting it costs
         // one executor turn per byte: a 31-byte FIFO read took 14 ms on hardware
         // and the Request missed the Source's SenderResponseTimer (at least
-        // 27 ms, Table 7.9; 24 ms under PD 2.0), which then Hard Reset. At
+        // 27 ms, Table 7.10; budget 24 ms for PD2), triggering Hard Reset. At
         // 400 kHz a transfer takes under 1 ms; its 50 ms timeout still bounds it.
         let result = spin(bus.transaction(address, operations));
         note_max(&TRANSFER_MAX, locked);
@@ -171,7 +171,7 @@ fn control(
     list_all: bool,
 ) {
     use firmware_core::buttons::PdCommand;
-    // The session asks the cable and the partner only under PD 3.0
+    // The session asks the cable and the partner only under PD 3.x
     // (`pd_spr::Selection::request_cable`, `request_port_scan`): a PD 2.0
     // contract is not dropped to 5 V for a query that cannot follow.
     let pd3 = observation.spr.and_then(|spr| spr.peer_revision) == Some(3);

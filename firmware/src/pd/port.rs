@@ -116,7 +116,7 @@ pub fn port_lines(observation: &Observation, section: u32) -> Rows {
                     status(&mut rows[2], b"SINK PDOS:", &port.sink);
                     status(&mut rows[3], b"IDENTITY:", &port.identity);
                 }
-                // The session scans PD 3.0 partners only (`pd_trial::control`).
+                // The session scans PD 3.x partners only (`pd_trial::control`).
                 None if observation.spr.and_then(|spr| spr.peer_revision) == Some(3) => {
                     put(&mut rows[2], b"HOLD OK: SCAN AT 5V")
                 }
@@ -218,6 +218,10 @@ pub fn port_lines(observation: &Observation, section: u32) -> Rows {
                             _ => b"UNKNOWN",
                         });
                     put(&mut rows[6], &row.bytes);
+                    if let Some(speed) = identity.dfp_usb_highest_speed() {
+                        put(&mut rows[7], b"DFP ");
+                        usb_speed(&mut rows[7][4..], speed, identity.dfp_usb_lanes());
+                    }
                 }
                 Some(other) => status(&mut rows[1], b"IDENTITY:", &other),
                 None => {}
@@ -231,27 +235,19 @@ pub fn port_lines(observation: &Observation, section: u32) -> Rows {
                 return rows;
             };
             put(&mut rows[0], b"UFP VDO");
-            put(
+            usb_speed(
                 &mut rows[1],
-                match ufp.usb_highest_speed() {
-                    0 => b"SPEED:USB2.0",
-                    1 => b"SPEED:USB3.2 GEN1",
-                    2 => b"SPEED:USB3.2/4 GEN2",
-                    3 => b"SPEED:USB4 GEN3",
-                    4 => b"SPEED:USB4 GEN4",
-                    _ => b"SPEED:UNKNOWN",
-                },
+                ufp.usb_highest_speed(),
+                identity.ufp_usb_lanes(),
             );
-            // Device Capability bits 27..24 as in R3.2 V1.1 Table 6.39 and Linux:
-            // USB 2.0, Billboard only, USB 3.2, USB4. V1.2 Table 6.40 rewrites bits
-            // 25..24 as a code that swaps the USB 2.0 and Billboard meanings despite
-            // the revision's stated technical equivalence, so V1.1 is followed.
+            // Table 6.40: bits 27 and 26 indicate USB4 and USB 3.2. Bits 25..24
+            // encode USB 2.0 (01b) or Billboard only (10b); 11b is invalid.
             let capability = ufp.device_capability();
             let mut row = Row::new();
             row.text(b"USB2:")
-                .text(yes_no(capability & 1 != 0))
+                .text(yes_no(capability & 3 == 1))
                 .text(b" BB:")
-                .text(yes_no(capability & 2 != 0))
+                .text(yes_no(capability & 3 == 2))
                 .text(b" 3.2:")
                 .text(yes_no(capability & 4 != 0))
                 .text(b" 4:")
@@ -261,7 +257,7 @@ pub fn port_lines(observation: &Observation, section: u32) -> Rows {
             let row = 3 + flag_rows(&mut rows[3..], b"ALT MODES:", u32::from(modes), &ALT_MODES);
             // Table 6.40: requirements are reserved without alternate modes;
             // VBUS Required is inverted (zero means required).
-            if modes != 0 {
+            if modes != 0 && ufp.version() != 0 {
                 let mut text = Row::new();
                 text.text(b"VBUS REQ:")
                     .text(yes_no(!ufp.vbus_required()))
@@ -287,6 +283,22 @@ pub fn port_lines(observation: &Observation, section: u32) -> Rows {
         }
     }
     rows
+}
+
+/// Tables 6.40 and 6.43: lane count refers to USB 3.2, not USB4.
+fn usb_speed(row: &mut [u8], speed: u8, lanes: Option<u8>) {
+    let label: &[u8] = match speed {
+        0 => b"SPEED:USB2.0",
+        1 => b"SPEED:USB3.2 GEN1",
+        2 => b"SPEED:USB3.2/4 GEN2",
+        3 => b"SPEED:USB4 GEN3",
+        _ => b"SPEED:USB4 GEN4",
+    };
+    put(row, label);
+    if let Some(lanes) = lanes {
+        row[label.len()..label.len() + 8].copy_from_slice(b" USB3 X1");
+        row[label.len() + 7] = b'0' + lanes;
+    }
 }
 
 /// PDO Type, bits 31..30: 00b is a Fixed PDO (Table 6.6).

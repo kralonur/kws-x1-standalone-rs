@@ -210,21 +210,21 @@ pub fn partner_lines(observation: &Observation, page: u32) -> [[u8; 24]; 8] {
 }
 
 /// Charger page wording for the outcome of one information request.
-/// EPR Mode Capable, bit 23 of the first (vSafe5V Fixed Supply) PDO (Table 6.9).
+/// EPR Mode Capable, bit 23 of the first (vSafe5V Fixed Supply) PDO (Table 6.8).
 const EPR_MODE_CAPABLE: u32 = 1 << 23;
-/// Fixed Supply PDO type, bits 31..30 = 00b (Table 6.7).
+/// Fixed Supply PDO type, bits 31..30 = 00b (Table 6.6).
 const PDO_TYPE_SHIFT: u32 = 30;
-/// EPR Capabilities: the 5V Fixed Supply PDO and up to 10 more (section 6.5.15).
+/// EPR Capabilities: the 5V Fixed Supply PDO and up to 10 more (section 6.5.18).
 const EPR_OBJECTS: usize = firmware_core::pd_spr::EPR_OBJECTS;
 
 /// Sections the capability list spans: a heading, up to 11 objects (the
-/// EPR answer, section 6.5.15) and two note rows.
+/// EPR answer, section 6.5.18) and two note rows.
 pub const CAPABILITY_SECTIONS: u32 = 2;
 /// Where the reset cause follows the 12-character `CAPABILITIES` heading.
 const TEST_RESET_COLUMN: usize = 13;
 
 /// Everything the charger offers: the EPR answer once received (its first
-/// seven positions repeat the SPR offer, section 6.5.15.1), else the latest
+/// seven positions repeat the SPR offer, section 6.5.18), else the latest
 /// Source_Capabilities. A `*` marks a fixed object the answer rates above the
 /// live offer: the charger gives that current only with a 5 A cable.
 fn capability_rows(observation: &Observation) -> [[u8; 24]; 16] {
@@ -318,7 +318,7 @@ fn capability_rows(observation: &Observation) -> [[u8; 24]; 16] {
 }
 
 /// Both Fixed Supply objects at the same voltage, `answer` with the higher
-/// Maximum Current (Table 6.9: bits 19..10 voltage, 9..0 current).
+/// Maximum Current (Tables 6.8 and 6.10: bits 19..10 voltage, 9..0 current).
 fn above_live(answer: u32, live: u32) -> bool {
     const VOLTAGE: u32 = 0x3ff << 10;
     const CURRENT: u32 = 0x3ff;
@@ -405,6 +405,7 @@ fn status_rows(
             (status.otp, b"OTP"),
             (status.ovp, b"OVP"),
             (status.current_limit, b"CL"),
+            (status.vconn_powered, b"VC"),
         ] {
             if set {
                 rows[6][at..at + name.len()].copy_from_slice(name);

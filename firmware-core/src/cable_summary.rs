@@ -1,7 +1,6 @@
 //! A cable's identity in words, one labelled item per fact: what the cable
 //! claims in its Discover Identity reply, not measurements.
-//! Authority: USB PD R3.2 V1.2, Tables 6.35 and 6.42–6.44; USB PD R2.0 for
-//! the legacy layout.
+//! USB PD R3.3 V1.0, Tables 6.34 and 6.45–6.52, including legacy layouts.
 
 use crate::pd_cable::{self, CableKind, CableReport, CableStatus, Layout, Response};
 
@@ -29,7 +28,7 @@ pub fn mode_name(svid: u16) -> Option<&'static str> {
     }
 }
 
-/// Discover Identity reply words (Table 6.34 order).
+/// Discover Identity reply words (Figure 6.5 order).
 const CERT_STAT: usize = 2;
 const CABLE_VDO: usize = 4;
 const ACTIVE_VDO2: usize = 5;
@@ -44,11 +43,11 @@ const LONGEST_METRE_CODE: u32 = 7;
 const OVER_SEVEN_METRES_CODE: u32 = 8;
 /// Active cables only: 1000, 2000 and 3000 ns, about 100, 200 and 300 m.
 const LONG_ACTIVE_CODES: core::ops::RangeInclusive<u32> = 9..=11;
-/// Active Cable VDO 1 bits (Table 6.43).
+/// Active Cable VDO 1 bits (Tables 6.47 and 6.51).
 const SBU_UNSUPPORTED: u32 = 1 << 8;
 const SBU_ACTIVE: u32 = 1 << 7;
 const VBUS_THROUGH: u32 = 1 << 4;
-/// Active Cable VDO 2 fields (Table 6.44): maximum operating temperature in
+/// Active Cable VDO 2 fields (Tables 6.48 and 6.52): maximum operating temperature in
 /// °C at bits 31..24 (0 = not given), optical, retimer and two lanes.
 const MAX_TEMPERATURE_SHIFT: u32 = 24;
 const OPTICAL: u32 = 1 << 10;
@@ -76,6 +75,7 @@ impl Summary {
     }
 
     /// A new item; [`MAX_ITEMS`] covers every item [`summary`] pushes.
+    #[inline(never)]
     fn push(&mut self, label: &'static str) -> Row<'_> {
         let index = self.count.min(MAX_ITEMS - 1);
         self.count = index + 1;
@@ -177,7 +177,7 @@ pub fn summary(report: &CableReport) -> Option<Summary> {
             .hex((certification >> 16) as u16)
             .hex(certification as u16);
     }
-    if identity.layout == Layout::ActiveV13 {
+    if matches!(identity.layout, Layout::ActiveV12 | Layout::ActiveV13) {
         summary.push("SBU").text(if cable & SBU_UNSUPPORTED != 0 {
             "NO"
         } else if cable & SBU_ACTIVE != 0 {
@@ -187,18 +187,21 @@ pub fn summary(report: &CableReport) -> Option<Summary> {
         });
         // The decoder accepts this layout only with its second VDO.
         let second = objects[ACTIVE_VDO2];
-        summary
-            .push("BUILD")
-            .text(if second & OPTICAL != 0 {
-                "OPTICAL "
-            } else {
-                "COPPER "
-            })
-            .text(if second & RETIMER != 0 {
-                "RETIMER"
-            } else {
-                "REDRIVER"
-            });
+        // Table 6.52 reserves the media and active element bits.
+        if identity.layout == Layout::ActiveV13 {
+            summary
+                .push("BUILD")
+                .text(if second & OPTICAL != 0 {
+                    "OPTICAL "
+                } else {
+                    "COPPER "
+                })
+                .text(if second & RETIMER != 0 {
+                    "RETIMER"
+                } else {
+                    "REDRIVER"
+                });
+        }
         summary
             .push("LANES")
             .text(if second & TWO_LANES != 0 { "2" } else { "1" });
@@ -210,14 +213,14 @@ pub fn summary(report: &CableReport) -> Option<Summary> {
     Some(summary)
 }
 
-/// The highest USB speed generation: Table 6.42/6.43 codes for PD 3
-/// layouts, the PD 2.0 cable VDO's for the legacy one.
+/// The highest USB speed generation: Tables 6.45 and 6.47 for current
+/// layouts, Tables 6.46 and 6.49–6.51 for earlier layouts.
 fn generation(layout: Layout, code: u8) -> &'static str {
     match (layout, code) {
         (_, 0) => "USB 2.0",
         (_, 1) => "USB3 GEN1",
         (Layout::Pd2, 2) => "USB3 GEN2",
-        (Layout::PassiveV10 | Layout::ActiveV13, 2) => "USB3/4 GEN2",
+        (_, 2) => "USB3/4 GEN2",
         (Layout::PassiveV10 | Layout::ActiveV13, 3) => "USB4 GEN3",
         (Layout::PassiveV10 | Layout::ActiveV13, 4) => "USB4 GEN4",
         _ => "?",
@@ -230,7 +233,9 @@ fn two_lanes(identity: &pd_cable::Identity<'_>, objects: &[u32]) -> bool {
     match (identity.kind, identity.layout) {
         (CableKind::Passive, _) => true,
         // The decoder accepts this layout only with its second VDO.
-        (CableKind::Active, Layout::ActiveV13) => objects[ACTIVE_VDO2] & TWO_LANES != 0,
+        (CableKind::Active, Layout::ActiveV12 | Layout::ActiveV13) => {
+            objects[ACTIVE_VDO2] & TWO_LANES != 0
+        }
         (CableKind::Active, _) => false,
     }
 }

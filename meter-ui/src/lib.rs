@@ -265,7 +265,7 @@ pub struct AvsRange {
 }
 
 /// Most power objects one Source_Capabilities message can carry (USB PD
-/// section 6.4.1: up to seven data objects).
+/// section 6.4.1.1: up to seven data objects).
 pub const MAX_OBJECTS: usize = 7;
 
 /// What the charger offers and what this meter previewed and agreed, as the
@@ -781,7 +781,7 @@ fn protocol_badge(protocol: Protocol) -> (&'static str, Rgb565) {
         Protocol::PdOffer | Protocol::Pd { revision: None, .. } => ("PD", PD_ACCENT),
         Protocol::Pd {
             revision: Some(3), ..
-        } => ("PD 3.0", PD_ACCENT),
+        } => ("PD 3.x", PD_ACCENT),
         Protocol::Pd { .. } => ("PD 2.0", CYAN),
         Protocol::Pps { .. } => ("PPS", PPS_ACCENT),
         Protocol::Avs { .. } => ("AVS", AVS_ACCENT),

@@ -20,7 +20,7 @@ const SECTION_ROWS: usize = 7;
 const SUMMARY_SECTIONS: usize = (cable_summary::MAX_ITEMS + 1 + MAKER_ROWS).div_ceil(SECTION_ROWS);
 /// Summary values start one space after the longest label.
 const SUMMARY_VALUE: usize = 9;
-/// USB PD R3.2's Manufacturer Info Data Block: VID and PID, then a
+/// Manufacturer_Info (USB PD Table 6.66): VID and PID, then a
 /// manufacturer string of at most 22 bytes, `Not Supported` when the cable
 /// has none to give.
 const MAKER_START: usize = 4;
@@ -142,7 +142,7 @@ pub fn cable_lines(
         return rows;
     };
     let Some(report) = spr.cable_report else {
-        // A cable is only asked under a PD 3.0 contract (the PD task drops
+        // A cable is only asked under a PD 3.x contract (the PD task drops
         // the query otherwise); once asked, say why nothing could start.
         let refused = match spr.peer_revision {
             _ if !asked => None,
@@ -158,7 +158,7 @@ pub fn cable_lines(
         } else if let Some(refused) = refused {
             put(&mut rows[1], refused);
             put(&mut rows[2], b"E-MARKER NOT READ");
-            put(&mut rows[3], b"NEEDS A PD 3.0 PORT");
+            put(&mut rows[3], b"NEEDS A PD 3.x PORT");
         } else {
             put(&mut rows[1], b"HOLD OK TO ASK AT 5V");
         }

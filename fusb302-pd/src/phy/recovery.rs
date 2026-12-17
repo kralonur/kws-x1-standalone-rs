@@ -12,26 +12,27 @@ use fusb302_driver::{
     register::Readable,
 };
 
-// BIST Carrier Mode length: nominal tBISTContMode (30-60 ms, Table 7.9); the
+// BIST Carrier Mode length: nominal tBISTContMode (30-60 ms, Table 7.10); the
 // carrier must stop within tBISTContMode of starting (section 7.31.6.2).
 const BIST_CARRIER_MS: u32 = 45;
 /// Hard Reset timer cases are re-checked against the minimum of each timer
-/// (Table 7.9): tSenderResponse 27 ms, tPSTransition (SPR) 450 ms.
+/// (Table 7.10): tSenderResponse 27 ms, tPSTransition (SPR) 450 ms.
 const SENDER_RESPONSE_MIN_MS: u64 = 27;
 const PS_TRANSITION_MIN_MS: u64 = 450;
-/// EPR tPSTransition minimum and tTypeCSinkWaitCap minimum (USB PD Table 6.71).
+/// EPR tPSTransition minimum and tTypeCSinkWaitCap minimum (USB PD Table 7.10).
 const EPR_PS_TRANSITION_MIN_MS: u64 = 830;
 const EPR_WAIT_CAP_MIN_MS: u64 = 310;
-/// tHardResetComplete max (Table 7.9): without I_HARDSENT by then, the
+/// tHardResetComplete max (Table 7.10): without I_HARDSENT by then, the
 /// Hard Reset counts as sent (section 7.31.10.1).
 const HARD_RESET_COMPLETE_MS: u64 = 5;
-/// Section 4.4.1: observed VBUS below vSafe0V (0.8 V) within tPSHardReset
-/// max + tSafe0V (35 + 650 ms), then back in 4.5–5.5 V within tSrcRecover max +
-/// tSrcTurnOn (1000 + 275 ms); each with margin.
+/// SPR Hard Reset (§4.4.1, Tables 4.7, 4.9 and 7.10): allow margin over
+/// tPSHardReset + tSafe0V (35 + 650 ms) to reach vSafe0V (≤0.8 V), then
+/// tSrcRecover + tSrcTurnOn (1000 + 275 ms) to recover. The local 4.5–5.5 V
+/// window widens the vSafe5V minimum of 4.75 V.
 const VBUS_SAFE0_MV: u32 = 800;
 const VBUS_OFF_MS: u64 = 1_000;
 /// EPR tPSHardReset max 35 ms plus tPSSourceOff max 1400 ms, rounded up
-/// to allow the sensor/poll boundary (USB PD Table 6.71).
+/// to allow the sensor/poll boundary (USB PD Table 7.10).
 const EPR_VBUS_OFF_MS: u64 = 1_500;
 const VBUS_ON_MS: u64 = 1_500;
 
@@ -127,7 +128,7 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
     /// The caller's restart from the idle contract the stop path reached
     /// (`Error::StopRequested`, `docs/SAFETY.md`): Hard Reset Signaling, after
     /// which the Source cycles VBUS and VCONN and starts over as at attach
-    /// (section 6.8.3). `transition_to_default` follows, as for any sent one.
+    /// (section 7.1.3). `transition_to_default` follows, as for any sent one.
     pub async fn restart(&mut self) -> Result<(), Error<B::Error>> {
         if self.stopped() {
             return Err(Error::Stopped);
@@ -137,10 +138,10 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
         self.send_hard_reset().await
     }
     /// The caller's restart of a Source it never answered, right after
-    /// `start` (`docs/SAFETY.md`): a Source whose Source_Capabilities went
-    /// unacknowledged stops PD and then answers only Hard Reset Signaling,
-    /// after which it starts over as at attach (section 6.8.3). Refused once
-    /// anything was received. `transition_to_default` follows.
+    /// `start` (`docs/SAFETY.md`): even a Source in PE_SRC_Disabled between
+    /// idle offers responds to Hard Reset Signaling and restarts negotiation
+    /// (sections 9.2.3.7 and 7.32.4). Refused once anything was received.
+    /// `transition_to_default` follows.
     pub async fn restart_unheard(&mut self) -> Result<(), Error<B::Error>> {
         if self.stopped() {
             return Err(Error::Stopped);
@@ -153,12 +154,12 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
         self.arm_hard_reset();
         self.send_hard_reset().await
     }
-    /// BIST Carrier Mode (sections 5.4.1, 9.2.26.4.1.1), once per classified
+    /// BIST Carrier Mode (sections 5.4.1, 9.2.28.1.1), once per classified
     /// request: CONTROL1 BIST_MODE2 then CONTROL0 TX_START (as Chromium EC's
     /// FUSB302 driver), BIST_CARRIER_MS, BIST_MODE2 cleared (checked). Then
     /// PE_SNK_Transition_to_default without Hard Reset: PD_RESET, read-clear the
-    /// flags (I_HARDRST or a fault ends here), a fresh receiver, VBUS still at
-    /// vSafe5V, and only fresh Source_Capabilities may follow.
+    /// flags (I_HARDRST or a fault ends here), a fresh receiver, VBUS still in
+    /// the local 5 V window, and only fresh Source_Capabilities may follow.
     pub(super) async fn send_bist_carrier(&mut self) -> Result<(), Error<B::Error>> {
         if !core::mem::take(&mut self.bist_carrier_armed)
             || self.pending_tx.is_some()
@@ -211,7 +212,7 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
     /// PE_SNK_Transition_to_default (section 9.2.4.9) after Hard Reset Signaling
     /// was sent or received: reset the FUSB302 PD logic (section 7.1.3, the
     /// protocol layer), restore the boot baseline without touching Rd, then see
-    /// VBUS fall to vSafe0V and return to vSafe5V (section 4.4.1). The caller then
+    /// VBUS fall to vSafe0V and return to the local 5 V window. The caller then
     /// resets the MCU, so the next session starts like a power-up at 5 V. On VBUS
     /// power the tester loses power during the wait instead.
     pub async fn transition_to_default(&mut self) -> Result<(), Error<B::Error>> {

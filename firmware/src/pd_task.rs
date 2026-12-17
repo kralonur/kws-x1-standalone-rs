@@ -16,7 +16,7 @@ use crate::{
 ///
 /// PC13 (slider sense, latched once at boot as the original firmware does) is read
 /// before any PHY access. Low (sink mode): the session starts at boot, inside
-/// the source's Source_Capabilities window (nCapsCount, USB PD §7.32.6); a
+/// the source's Source_Capabilities window (nCapsCount, USB PD §7.32.4); a
 /// later start must not use the optional SinkWaitCapTimer Hard Reset (§7.31.3.2).
 /// High (passthrough): read-only snapshot plus one verified SWITCHES0 = 0x00
 /// write (FUSB302 Rd off, as the original firmware does), then the receive-only sniffer
@@ -94,12 +94,10 @@ pub async fn run(
     }
 }
 
-/// Longest a source keeps trying PD with an unacknowledged sink, from its
-/// attach or Hard Reset: nCapsCount (50) Source_Capabilities, each
-/// tTypeCSendSourceCap (at most 200 ms) apart (USB PD R3.2, Counter
-/// Parameters and Time Values). Its NoResponseTimer Hard Resets (at most
-/// 5.5 s) come sooner. The meter boots after the source restarted VBUS, so
-/// time since boot is shorter than time since then.
+/// Silent wait budget: nCapsCount (50) × tTypeCSendSourceCap maximum
+/// (200 ms, USB PD Tables 7.10 and 7.12). This covers a full interval of
+/// tNoResponse (at most 5.5 s), not a guarantee that offers stop: a source
+/// may continue at tTypeCSendSourceCapIdle (§7.32.4).
 const SILENT_SETTLED: Duration = Duration::from_secs(10);
 
 /// Bound the wait for a legacy supply to return to 5 V before any PHY
