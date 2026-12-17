@@ -142,9 +142,9 @@ fn stronger_line(cc: [u8; 2]) -> Option<u8> {
     }
 }
 
-/// How long to listen on each CC for traffic: a source that gets no GoodCRC
-/// resends Source_Capabilities every tTypeCSendSourceCap (100-200 ms, USB PD
-/// section 6.6.4.1), so one window covers at least one resend.
+/// Listen on each CC for longer than the initial Source_Capabilities resend
+/// interval (tTypeCSendSourceCap, 100–200 ms). This does not cover every idle
+/// resend (USB PD section 7.31.3.1, Table 7.10).
 const TRAFFIC_LISTEN_MS: u32 = 300;
 
 /// One-shot measurement: `run` consumes it, so no second run is possible, even

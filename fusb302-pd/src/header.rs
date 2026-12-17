@@ -71,14 +71,14 @@ pub mod data {
     pub const VENDOR_DEFINED: u16 = 0x0f;
 }
 
-/// Extended Message types (USB PD Table 6.47), used with [`EXTENDED`].
+/// Extended Message types (USB PD Table 6.56), used with [`EXTENDED`].
 pub mod extended {
     pub const STATUS: u16 = 0x02;
     pub const GET_MANUFACTURER_INFO: u16 = 0x06;
     pub const PPS_STATUS: u16 = 0x0c;
     pub const SINK_CAPABILITIES_EXTENDED: u16 = 0x0f;
 
-    /// Extended Message Header fields (USB PD Table 6.48).
+    /// Extended Message Header fields (USB PD Table 6.57).
     pub mod header {
         /// Chunked, bit 15.
         pub const CHUNKED: u16 = 0x8000;

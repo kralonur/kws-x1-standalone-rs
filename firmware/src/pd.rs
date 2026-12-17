@@ -441,7 +441,7 @@ pub fn attached_cc(observation: &Observation) -> Option<u8> {
 }
 
 /// Major PD revision from a message header's Specification Revision field
-/// (USB PD Table 6.1): 01b is 2.0, 10b is 3.x.
+/// (USB PD Table 6.2): 01b is 2.0, 10b is 3.x.
 fn header_revision(header: u16) -> Option<u8> {
     match ((header & fusb302_pd::header::SPEC_REVISION) >> 6) as u8 {
         fusb302_pd::header::REVISION_2 => Some(2),
@@ -489,7 +489,7 @@ fn type_c(rp: firmware_core::pd_sniff::Rp) -> Protocol {
     }
 }
 
-/// Enter Failed reason codes are defined by USB PD Table 6.49.
+/// Enter Failed reason codes are defined by USB PD Table 6.28.
 pub fn epr_notice(state: firmware_core::pd_spr::EprState) -> Option<&'static str> {
     use firmware_core::pd_spr::EprState;
     match state {
@@ -501,6 +501,7 @@ pub fn epr_notice(state: firmware_core::pd_spr::EprState) -> Option<&'static str
         EprState::Failed(4) => Some("EPR: source unavailable"),
         EprState::Failed(5) => Some("EPR: source PDO bit"),
         EprState::Failed(_) => Some("EPR: unknown failure"),
+        EprState::NotSupported => Some("EPR: not supported"),
         EprState::Timeout => Some("EPR: timeout / bad reply"),
         EprState::Deferred => Some("EPR: line busy, retry OK"),
         EprState::Spr | EprState::Active => None,

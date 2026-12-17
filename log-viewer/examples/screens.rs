@@ -55,7 +55,7 @@ const SYSTEM_BUTTON_GAP_MS: u32 = 18;
 /// The heartbeat dot's colour on a healthy bus (`ui`'s cyan).
 const HEARTBEAT: Rgb565 = Rgb565::new(6, 54, 31);
 
-/// Power Data Object fields (USB PD R3.2 Tables 6.9, 6.13 and 6.15): a
+/// Power Data Object fields (USB PD Tables 6.8, 6.10, 6.13 and 6.15): a
 /// fixed object's voltage in 50 mV units at bits 19..10 and current in
 /// 10 mA units at 9..0, and in the first object EPR Mode Capable at bit 23;
 /// an APDO's type at bits 31..28 (PPS 1100, SPR AVS 1110); PPS maximum and
@@ -98,12 +98,12 @@ const CHARGER: [u32; 6] = [
 const EPR_28V: u32 = fixed(28_000, 5_000);
 /// The charger in the AVS photo: an SPR AVS range of 9-20 V, 3 A up to
 /// 15 V and 5 A above. Its first object is not in the photo: every source
-/// offers vSafe5V as its first object (USB PD 6.4.1), assumed at 3 A.
+/// offers vSafe5V as its first object (USB PD §6.4.1.1), assumed at 3 A.
 const AVS_CHARGER: [u32; 2] = [fixed(5_000, 3_000), avs(3_000, 5_000)];
-/// PD 3.0 as the session records the charger's revision.
+/// PD 3.x as the session records the charger's revision.
 const PD3: u8 = 3;
-/// Source_Capabilities message header (USB PD Table 6.1): data message 1,
-/// from a Source and DFP, PD 3.0 (`10` at bits 7..6), its object count at
+/// Source_Capabilities message header (USB PD Table 6.2): data message 1,
+/// from a Source and DFP, PD 3.x (`10` at bits 7..6), its object count at
 /// bits 14..12.
 const SOURCE_CAPABILITIES: u16 = 1 | 1 << 5 | 0b10 << 6 | 1 << 8;
 const OBJECTS_SHIFT: u16 = 12;
@@ -118,7 +118,7 @@ const USB4_CABLE: [u32; 5] = [
     0x0001_0000,
     0x000A_4643,
 ];
-/// The reply's PD revision field: 2 is PD 3.0.
+/// The reply's PD revision field: 2 is PD 3.x.
 const CABLE_PD3_REVISION: u8 = 2;
 /// Intel's vendor ID, which identifies Thunderbolt Alt Mode.
 const THUNDERBOLT_SVID: u16 = firmware_core::cable_summary::THUNDERBOLT_SVID;
@@ -832,7 +832,7 @@ fn charger_battery(canvas: &mut Canvas) -> Result<()> {
         Answer, BatteryCapabilities, BatteryStatus, Capacity, Charging, SourceExtended,
     };
     /// Source Capabilities Extended Data Block length, and its byte holding
-    /// the fixed Battery count (low nibble; USB PD 3.2 Table 6.50).
+    /// the fixed Battery count (low nibble; USB PD Table 6.59).
     const SCEDB_LEN: usize = 24;
     const BATTERIES: usize = 22;
     let mut scedb = [0; SCEDB_LEN];
@@ -865,7 +865,7 @@ fn charger_battery(canvas: &mut Canvas) -> Result<()> {
     Ok(())
 }
 
-/// The Cable photos' list: the USB4 cable's E-marker, read under PD 3.0,
+/// The Cable photos' list: the USB4 cable's E-marker, read under PD 3.x,
 /// and its SVID list, Thunderbolt only. Shown from the first row starting
 /// with `heading`.
 fn cable_page(canvas: &mut Canvas, heading: &str) -> Result<()> {

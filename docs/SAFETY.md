@@ -43,22 +43,29 @@ All of these must authorize a transaction:
 
 New message support must be reviewed at every gate, not just the engine.
 
+USB PD R3.3 V1.0 Alerts (Table 6.25 and Table 7.9) can refresh cached
+answers. Update Power can arm Get_Source_Cap only with an established PD3
+SPR contract. Policy and native transmit gates check authorization separately.
+The reply goes through normal evaluation for the existing target; it cannot
+authorize a new voltage or mode. Update Discovery can repeat an existing scan
+at fixed 5 V but cannot start the first scan or request a move to 5 V.
+
 The explicit partner port scan is PD3-only and runs from an established SPR
 fixed 5 V contract; asked above it, the board first requests that contract
 through the ordinary selection path. Both policy and native TX gates require
 the requested scan; the native PHY also measures vSafe5V before each scan
 request and otherwise defers it unsent. Get_Sink_Cap is sent only to a source
-advertising dual-role power; USB PD R3.2 V1.2 section 7.5 and Table 7.4 let a
+advertising dual-role power; USB PD R3.3 V1.0 section 7.5 and Table 7.4 let a
 Sink-only port initiate it. SOP Discover Identity never uses the cable
 transport or changes VCONN. The scan uses bounded seven-object replies, keeps
 NAK/BUSY/timeout outcomes, and preserves the common SVDM version on later
 requests until Hard Reset. Identity waits the 50 ms maximum of
-tVDMSenderResponse (Table 7.9); another well-formed message in that window is
-a Protocol Error (Soft Reset) and a malformed response fails closed. Because
-the sink initiates Discover Identity, a received PD3 Structured VDM request is
-answered with one NAK at the received version (Table 7.2), authorized by both
-TX gates; Attention and responses get no reply. Identity requires the three mandatory VDOs; absent or unknown
-Product Type VDO layouts are never decoded. Confirmation of a power change and
+tVDMSenderResponse (Table 7.10); another well-formed message in that window is
+a Protocol Error (Soft Reset) and a malformed response fails closed. For PD3
+Structured VDM requests the sink sends one NAK at the received version,
+authorized by both TX gates (Table 7.2 and section 8.5). Attention and responses
+get no reply (section 8.6.6). Identity requires the three mandatory VDOs;
+absent or unknown Product Type VDO layouts are never decoded. Confirmation of a power change and
 cable inspection are blocked during the scan; reset/cancellation revokes
 pending scan work. Passthrough and cable-test boots cannot start it. No source
 operation, role swaps or new reset permissions are added. Calculated input
@@ -79,15 +86,16 @@ reset signaling. A changed configuration or any transmit evidence halts it.
 The hold diagnostic keeps Rd but does not start the policy engine.
 
 A boot into a saved silent mode stops the sink after the CC check: verified
-baseline, Rd on, automatic GoodCRC off, nothing transmitted. A source whose Source_Capabilities are never
-acknowledged stops PD after nCapsCount tries and stays at 5 V, where a USB-C
-charger may take Quick Charge requests on D+/D−. Under a PD contract the
-Quick Charge pages' OK, and the charger page's long OK (the full scan),
-enter one through the cable test's Hard Reset restart. After that Hard Reset
+baseline, Rd on, automatic GoodCRC off, nothing transmitted. After nCapsCount
+unacknowledged offers a source may switch to periodic idle offers (USB PD
+section 7.32.4). It stays at 5 V, where a USB-C charger may take Quick Charge
+requests on D+/D−. Under a PD contract the Quick Charge pages' OK and the
+charger page's long OK (the full scan) enter silent mode through the cable
+test's Hard Reset restart. After that Hard Reset
 a source that hears nothing within NoResponseTimer (4.5-5.5 s) may send up to
-nHardResetCount (2) more, then recover by detaching (USB PD R3.2 source
-policy engine; the Linux TCPM source does the same). Each costs the
-VBUS-powered meter a boot. A Quick Charge boot clears the saved silent mode
+nHardResetCount (2) more (USB PD section 7.31.5.4, Tables 7.10 and 7.12).
+Some sources then recover by detaching. Each reset costs the VBUS-powered
+meter a boot. A Quick Charge boot clears the saved silent mode
 when its probe finishes or is cancelled, or after 10 s if still pending. This
 leaves the current boot silent but prevents a later plug-in from running an
 old probe.
@@ -214,7 +222,8 @@ only in validated mandatory cases, the user-started cable test restart below
 and leaving a silent boot (above), never the optional SinkWaitCapTimer case
 and never as generic fault recovery. There is no Cable_Reset or power-role swap.
 After sent/received Hard Reset, the checked transition-to-default restores the
-baseline without changing Rd, observes VBUS below vSafe0V and back at vSafe5V,
+baseline without changing Rd, observes VBUS fall to vSafe0V and return to the
+local 4.5–5.5 V window (vSafe5V starts at 4.75 V, USB PD Table 4.9),
 then restarts the MCU. Because the meter is VBUS-powered, it may lose power first.
 BIST handling retains its separately armed and bounded path.
 A session that never heard the source (no packet received, nothing sent, no
@@ -224,7 +233,7 @@ and latches the bus.
 
 Sink-initiated AMS normally requires a quiet line, empty RX FIFO and, under PD3,
 SinkTxOK. **The board explicitly retains a nonstandard stale-SinkTxNG override**
-(USB PD R3.2 section 7.2): after a quiet 100 ms window, a final atomic quiet-line
+(USB PD section 7.2): after a quiet 100 ms window, a final atomic quiet-line
 and empty-FIFO sample permits sending. It is not a compliance claim or a default
 for other callers. Missing GoodCRC still follows the gated protocol-error path. With the meter's plug in the
 charger (Rp on both CCs) a quiet BC_LVL 1 is treated the same way: the
@@ -244,14 +253,16 @@ charger's own CC pin, so VCONN would be driven into the charger.
 The board's 51 ms receive and 1000 ms no-progress bounds, request limits,
 refresh intervals and UI confirmation behavior are unchanged.
 
-**EPR is explicitly confirmed and bounded** (USB PD 3.2 v1.1). The board
+**EPR is explicitly confirmed and bounded** (USB PD section 7.30). The board
 advertises EPR capability in its SPR RDO, EPR Sink Capabilities and SKEDB; the
 reserved Fixed Sink PDO bits remain clear. Only fixed 28 V and AVS at or below
 30 V/5 A are requestable. The EPR maximum PDP is bounded at 150 W. A real EPR
 cable is required; the fake marker remains 20 V/non-EPR.
 
 The offer query alone never enters EPR. Confirmation starts the ordered
-Enter/Ack/Succeeded handshake under one continuous entry timer. Independent
+Enter/Ack/Succeeded handshake under one continuous entry timer. A pre-Ack
+Not_Supported preserves the SPR contract (section 9.2.27.2.1). Another entry
+requires confirmation after at least 100 ms (section 7.4.5, Table 7.10). Independent
 policy and native wire gates review mode messages, bounded capability chunks,
 exact RDO/PDO copies and keep-alive exchanges. Every request in EPR mode is an
 EPR_Request. Exit first establishes an SPR-object contract; stopping first

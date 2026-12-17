@@ -42,7 +42,7 @@ use tx::{header_id, wire_sop};
 // SOP Source/DFP roles (Table 6.2). This sink never swaps either role.
 const SOURCE_DFP: u16 = header::POWER_ROLE | header::DATA_ROLE;
 
-/// Get_Battery_Cap, exactly one object (Tables 6.47, 6.53). Check the roles
+/// Get_Battery_Cap, exactly one object (Tables 6.56, 6.62). Check the roles
 /// before adapting a copy to the shared Sink/UFP request validator.
 fn source_battery_request(message: &[u8]) -> bool {
     let Ok(mut request) = <[u8; 6]>::try_from(message) else {
@@ -91,7 +91,7 @@ pub trait Platform {
     /// Source's receptacle (Rp on both CCs), that plug is the cable, so the
     /// port answers SOP' Discover Identity as a passive cable with these ID
     /// Header, Cert Stat, Product and Passive Cable VDOs (USB PD section
-    /// 6.4.4.3.1). `None` never answers SOP'.
+    /// 6.4.12.3). `None` never answers SOP'.
     const EMARKER: Option<[u32; 4]> = None;
     /// Whether `Config::trace_steps` is compiled in; setting this to `false`
     /// drops diagnostic-only paths (such as `probe_rp`) from release builds.
@@ -111,7 +111,7 @@ pub trait Platform {
 /// 0.8 ms (a 79% PD executor load measured at a 1 ms pause, with the screen
 /// starved), so this keeps the load near a sixth while a received message is
 /// still handled within about 5 ms, inside the 15 ms tReceiverResponse and
-/// the source's SenderResponseTimer (at least 27 ms, USB PD Table 7.9).
+/// the source's SenderResponseTimer (at least 27 ms, USB PD Table 7.10).
 pub const IDLE_POLL_MS: u32 = 4;
 /// Existing user stop gesture, in ms: hold Back for one second. A navigation
 /// tap must not start an EPR exit or stop servicing an SPR contract.
@@ -129,28 +129,28 @@ fn stop_hold_elapsed(since: &mut Option<u64>, requested: bool, now: u64) -> bool
 // per poll, with handshake margin; scaled to the idle poll pause.
 const POLL_BUDGET: u16 = 16_384 / IDLE_POLL_MS as u16;
 // Software bound on waiting for SinkTxOK before the AMS start is Deferred. Longer
-// than tSinkTx max (20 ms, Table 7.9): a Source that asserts SinkTxNG to start
+// than tSinkTx max (20 ms, Table 7.10): a Source that asserts SinkTxNG to start
 // its own AMS is normally seen as a received Message first. Not a spec timer.
 const SINK_TX_WAIT_MS: u64 = 100;
 /// Window after the Get_PPS_Status GoodCRC in which a PPS_Status or
-/// Not_Supported is its answer: the same selected tSenderResponse (Table 7.9)
+/// Not_Supported is its answer: the same selected tSenderResponse (Table 7.10)
 /// and GoodCRC origin as the engine's SenderResponseTimer.
 const PPS_STATUS_ANSWER_MS: u64 = usbpd_traits::SENDER_RESPONSE_MS;
 /// The same window for the answer to an information request (`pd_partner`)
-/// and to EPR_Get_Source_Cap.
+/// and to Get_Source_Cap or EPR_Get_Source_Cap.
 const QUERY_ANSWER_MS: u64 = usbpd_traits::SENDER_RESPONSE_MS;
-/// Maximum tReceiverResponse in ms (USB PD Table 7.9), from our query's GoodCRC.
+/// Maximum tReceiverResponse in ms (USB PD Table 7.10), from our query's GoodCRC.
 const RECEIVER_RESPONSE_MS: u64 = 15;
 /// Window after a Chunk request's GoodCRC for that Chunk: tChunkSenderResponse
-/// is 24-30 ms (Table 6.68); the engine's SenderResponseTimer bounds the whole
+/// is 24-30 ms (Table 7.10); the engine's SenderResponseTimer bounds the whole
 /// answer, so the same selected value is used.
 const CHUNK_ANSWER_MS: u64 = usbpd_traits::SENDER_RESPONSE_MS;
 /// Discover Identity ACK from a passive cable: header, VDM Header and four
-/// VDOs (USB PD section 6.4.4.3.1).
+/// VDOs (USB PD Figure 6.5).
 const EMARKER_REPLY_BYTES: usize = 2 + 5 * 4;
-/// Earliest valid tEnterEPR expiry (USB PD Table 6.71), measured from Enter GoodCRC.
+/// Earliest valid tEnterEPR expiry (USB PD Table 7.10), measured from Enter GoodCRC.
 const EPR_ENTER_MIN_MS: u64 = 450;
-/// Earliest tChunkSenderRequest expiry for a sent capability Chunk (Table 6.71).
+/// Earliest tChunkSenderRequest expiry for a sent capability Chunk (Table 7.10).
 const CHUNK_SENDER_REQUEST_MIN_MS: u64 = 24;
 
 pub use fusb302_driver::{Status, tx::GatedBus};
@@ -159,7 +159,7 @@ pub use fusb302_driver::{Status, tx::GatedBus};
 /// an empty RX FIFO, so no SOP Message arrived first (section 7.3). Under a PD3
 /// Explicit Contract also Rp = SinkTxOK, i.e. BC_LVL 3 (3 A) with COMP clear
 /// (sections 5.2.2, 7.2, Table 5.1); SinkTxNG, Rp default or an open line refuse.
-/// PD2 has no Rp signalling (PD2 V1.3 section 2.6.3).
+/// PD2 uses legacy DFP coordination, not SinkTxOK (PD §6.1.3).
 pub fn sink_tx_allowed(status0: u8, status1: u8, rp_required: bool) -> bool {
     let access = if rp_required {
         Access::StartPd3Contract
@@ -173,8 +173,8 @@ pub fn sink_tx_allowed(status0: u8, status1: u8, rp_required: bool) -> bool {
 /// A refused sample that is only SinkTxNG: quiet line, empty RX FIFO and Rp
 /// 1.5 A.
 ///
-/// **NOT STANDARD: deliberate deviation from USB PD section 7.2** ("the Sink
-/// Shall Not initiate an AMS" while Rp is SinkTxNG). This requires explicit
+/// **NOT STANDARD: deliberate deviation from USB PD section 7.2** (no Sink
+/// AMS after tSinkDelay while Rp remains SinkTxNG). This requires explicit
 /// caller policy; see `docs/SAFETY.md`.
 ///
 /// Why: the board's powered Rd acts like about 2.9 kΩ instead of 5.1 kΩ, so
@@ -184,10 +184,10 @@ pub fn sink_tx_allowed(status0: u8, status1: u8, rp_required: bool) -> bool {
 /// BC_LVL strictly blocks every voltage change, which commercial testers do
 /// not do.
 ///
-/// Why it is safe enough: SinkTxNG exists so a Source can start its own AMS
-/// without a collision, and the Source sends within tSinkTx (16-20 ms, Table
-/// 6.68) of asserting it. SinkTxNG that stays quiet, with nothing received, for
-/// the whole `SINK_TX_WAIT_MS` (100 ms) window is stale. The AMS start is then
+/// The Source must wait at least tSinkTx (16–20 ms, section 7.31.13.1,
+/// Table 7.10) before starting its AMS. This is not a deadline: treating
+/// SinkTxNG as stale after `SINK_TX_WAIT_MS` (100 ms) of silence is a local
+/// heuristic, not a guarantee against collisions. The AMS start is then
 /// sent only if one more atomic sample still shows a quiet line and an empty RX
 /// FIFO. A collision anyway would show up as a missing GoodCRC, handled as a
 /// Protocol Error (Soft_Reset, `docs/SAFETY.md`).
@@ -262,10 +262,10 @@ pub enum Error<E> {
     /// (one-shot trial); not sent.
     HardResetNeeded,
     /// After a Hard Reset, VBUS did not fall to vSafe0V or did not return to
-    /// vSafe5V in time (section 4.4.1).
+    /// the local 4.5–5.5 V window in time (see `recovery`).
     HardResetVbus,
-    /// After BIST Carrier Mode, VBUS was not at vSafe5V (4.5-5.5 V) for the
-    /// transition to default without Hard Reset (section 9.2.26.4.1.1).
+    /// After BIST Carrier Mode, VBUS was outside the local 4.5–5.5 V window
+    /// for transition to default without Hard Reset (section 9.2.28.1.1).
     BistCarrierVbus,
 }
 
@@ -273,7 +273,7 @@ use pd_protocol::pd_discovery::Phase as CablePhase;
 
 pub type Control<'a> = &'a dyn Fn(&mut pd::Observation, Option<&dyn pd_protocol::pd_svids::Store>);
 
-/// The Soft Reset or post-reset step in progress (sections 6.8.1, 7.7). While
+/// The Soft Reset or post-reset step in progress (sections 7.1.1, 7.7). While
 /// one is set it gates every transmission and the accepted received Messages.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ResetStep {
@@ -349,7 +349,7 @@ pub struct Session<'a, B: I2c, D, C, P: Platform> {
     // The VDM Header of the one NAK owed to a Structured VDM request.
     vdm_nak_reply: Option<u32>,
     // Object Position of the last acknowledged Request, and of the contract it
-    // established at PS_RDY: object 1 is the vSafe5V Fixed PDO (section 6.4.1).
+    // established at PS_RDY: object 1 is the vSafe5V Fixed PDO (section 6.4.1.1).
     requested_object: Option<u8>,
     contract_object: Option<u8>,
     // BIST Test Data Mode (section 6.4.3.1): CONTROL3 BIST_TMODE set, every
@@ -368,9 +368,9 @@ pub struct Session<'a, B: I2c, D, C, P: Platform> {
     pps_status_until: Option<u64>,
     // An information request acknowledged: its answer window and which request.
     query_until: Option<(u64, PartnerQuery)>,
-    // EPR_Get_Source_Cap or a Chunk request acknowledged: the answer window
-    // ends at this time, and the Chunk of EPR_Source_Capabilities due next.
-    epr_until: Option<u64>,
+    // PE_SNK_Get_Source_Cap answer deadline. No Chunk means an SPR answer;
+    // otherwise expect this Chunk of EPR_Source_Capabilities.
+    caps_until: Option<u64>,
     epr_chunk: Option<u8>,
     epr_wire: pd_protocol::pd_spr::EprWire,
     epr_ack_ms: Option<u64>,
@@ -473,7 +473,7 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
             caps_reply: false,
             pps_status_until: None,
             query_until: None,
-            epr_until: None,
+            caps_until: None,
             epr_chunk: None,
             epr_wire: pd_protocol::pd_spr::EprWire::new(),
             epr_ack_ms: None,
@@ -698,7 +698,7 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
         Ok(())
     }
     /// Discover Identity ACK as a passive cable plug (USB PD section
-    /// 6.4.4.3.1): Vendor_Defined from the Cable Plug, the request's
+    /// 6.4.12.3): Vendor_Defined from the Cable Plug, the request's
     /// revision, our SOP' MessageID; the request's VDM Header as ACK.
     fn emarker_reply(&self, request: u16, vdm: u32, vdos: [u32; 4]) -> [u8; EMARKER_REPLY_BYTES] {
         let header = header::data::VENDOR_DEFINED
@@ -876,7 +876,7 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
                 // Only Discover Identity is answered; other SOP' Messages get
                 // their GoodCRC and no reply, as from a cable without modes.
                 let request = frame.header();
-                // A cable Soft_Reset restarts the plug's MessageID (section 6.7.1.2).
+                // A cable Soft_Reset restarts the plug's MessageID (section 7.7).
                 if request & header::KIND_COUNT == header::control::SOFT_RESET {
                     self.emarker_id = 0;
                 }
@@ -975,7 +975,7 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
         let result = self.send_sop_once(bytes, sop).await;
         if matches!(result, Err(Error::Deferred)) {
             // Only an unsent EPR_Mode or EPR_KeepAlive advanced the EPR phase;
-            // the engine retries it from Ready (section 8.3.3.1).
+            // the engine retries it from Ready (section 9.2.4.7).
             if bytes.len() == 6
                 && matches!(
                     u16::from_le_bytes([bytes[0], bytes[1]]) & header::WITHOUT_ID,
@@ -1061,7 +1061,7 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
                         .all(|(raw, object)| *raw == object.to_le_bytes())
             });
         // PD3 Sink_Capabilities_Extended: one Chunked Chunk 0 of the exact
-        // 24-byte SKEDB padded with 00h to 7 Data Objects (Tables 6.48, 6.61).
+        // 24-byte SKEDB padded with 00h to 7 Data Objects (Tables 6.57, 6.70).
         let skedb_reply = sop == Sop::Partner
             && self.skedb_reply
             && self.tx_revision == header::REVISION_3
@@ -1167,7 +1167,7 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
                 _ => false,
             };
         // SOP' Soft_Reset before Discover Identity: Control, MessageID 0, PD3
-        // (pd_discovery::synchronize; sections 6.1.3.2, 7.1.1, 7.32.3).
+        // (pd_discovery::synchronize; sections 6.1.3.2, 7.1.1, 7.7).
         let cable_reset = sop == Sop::Cable
             && self.cable_phase == CablePhase::Reset
             && bytes
@@ -1266,6 +1266,16 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
                 result => result?,
             }
         }
+        // Update Power Capabilities: only the armed SPR request, never in EPR.
+        let spr_request = query_ready
+            && bytes.len() == 2
+            && header & header::WITHOUT_ID == pd_protocol::pd_spr::GET_SOURCE_CAP_HEADER
+            && !self.epr_wire.active()
+            && !self.epr_wire.busy()
+            && self
+                .config
+                .selection
+                .is_some_and(|s| s.source_refresh_armed());
         // EPR_Get_Source_Cap (`pd_spr::Limits::EPR_OFFER`): exactly its bytes,
         // as an information request, while policy has asked for the EPR offer.
         let epr_request = query_ready
@@ -1280,7 +1290,7 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
         // after the previous Chunk closed its window.
         let epr_chunk_request = sop == Sop::Partner
             && bytes.len() == 6
-            && self.epr_until.is_none()
+            && self.caps_until.is_none()
             && header & header::WITHOUT_ID == pd_protocol::pd_spr::EPR_CHUNK_REQUEST_HEADER
             && self.epr_chunk.is_some_and(|chunk| {
                 chunk > 0 && bytes[2..] == pd_protocol::pd_spr::epr_chunk_request(chunk)
@@ -1318,6 +1328,7 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
             || cable_identity
             || pps_status_query
             || query.is_some()
+            || spr_request
             || epr_request
             || (is_request
                 && self.config.persistent
@@ -1335,6 +1346,7 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
             && !sink_alert
             && !pps_status_query
             && query.is_none()
+            && !spr_request
             && !epr_request
             && !epr_chunk_request
             && !epr_signal
@@ -1346,7 +1358,7 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
         let expected_type = if cable_identity {
             header & header::WITHOUT_ID_REVISION
         } else if is_epr_power {
-            // USB PD EPR_Request: two objects, type 9 (Table 6.5).
+            // USB PD EPR_Request: two objects, type 9 (§6.4.8, Table 6.5).
             header::objects(2) | header::data::EPR_REQUEST
         } else if is_request {
             header::objects(1) | header::data::REQUEST
@@ -1385,7 +1397,7 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
         {
             return Err(Error::Request);
         }
-        // nRetryCount: 3 for PD 2.0 (revision 1), 2 for PD 3.x (revision 2).
+        // nRetryCount: 3 for legacy PD2 compatibility, 2 for PD3 (Table 7.12).
         let retries = match revision {
             1 => Retries::Three,
             2 => Retries::Two,
@@ -1584,12 +1596,12 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
                         query,
                     ));
                 }
-                if epr_request {
-                    self.epr_until = Some(t_ack + QUERY_ANSWER_MS);
-                    self.epr_chunk = Some(0);
+                if spr_request || epr_request {
+                    self.caps_until = Some(t_ack + QUERY_ANSWER_MS);
+                    self.epr_chunk = epr_request.then_some(0);
                 }
                 if epr_chunk_request {
-                    self.epr_until = Some(t_ack + CHUNK_ANSWER_MS);
+                    self.caps_until = Some(t_ack + CHUNK_ANSWER_MS);
                 }
                 if sop == Sop::Partner {
                     self.epr_traffic(t_ack);
@@ -1677,7 +1689,7 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
     fn answer_window_open(&self, now: u64) -> bool {
         self.query_until.is_some_and(|(until, _)| now < until)
             || self.pps_status_until.is_some_and(|until| now < until)
-            || self.epr_until.is_some_and(|until| now < until)
+            || self.caps_until.is_some_and(|until| now < until)
     }
     /// Get_Battery_Cap can cross Get_Source_Cap_Extended. With GoodCRC alone
     /// both packets may already be queued. With I_TXSENT, service RX through
@@ -1709,7 +1721,7 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
         self.request = None;
         self.pps_status_until = None;
         self.query_until = None;
-        self.epr_until = None;
+        self.caps_until = None;
         self.epr_chunk = None;
         self.epr_wire.soft_reset();
         self.status_reply = None;
@@ -2043,7 +2055,7 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
                     }
                     self.reset = None;
                 } else if self.reset == Some(ResetStep::WaitCapsAfterReset) {
-                    // Section 7.7: only fresh Source_Capabilities; another Message
+                    // Section 9.2.4.3: await fresh Source_Capabilities; another Message
                     // at this revision means Hard Reset.
                     if header & header::KIND != 1 && same_revision {
                         self.arm_hard_reset();
@@ -2063,7 +2075,7 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
                 {
                     // PE_SNK_Get_PPS_Status: only PD3 PPS_Status as one Chunk
                     // (Chunked, Chunk 0, no Chunk request, Data Size 4, two Data
-                    // Objects; Tables 6.48, 6.58; Extended Header bit 9 Reserved)
+                    // Objects; Tables 6.57, 6.67; Extended Header bit 9 Reserved)
                     // or Not_Supported. It is never answered. Another well-formed
                     // Message at this revision is a Protocol Error; a malformed
                     // PPS_Status fails closed.
@@ -2085,7 +2097,24 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
                         self.protocol_error()?;
                         return Ok(length);
                     }
-                } else if let Some(chunk) = self.epr_until.take().and_then(|until| {
+                } else if self.epr_chunk.is_none()
+                    && self.caps_until.take().is_some_and(|until| now < until)
+                {
+                    // Section 9.2.4.12: only SPR capabilities proceed to the
+                    // normal checked Request path for the established target.
+                    if !same_revision
+                        || header & header::KIND
+                            == pd_protocol::pd_spr::EPR_SOURCE_CAPABILITIES_KIND
+                    {
+                        return Err(Error::Peer);
+                    }
+                    if header & header::KIND != header::data::SOURCE_CAPABILITIES
+                        || header & header::OBJECT_COUNT == 0
+                    {
+                        self.protocol_error()?;
+                        return Ok(length);
+                    }
+                } else if let Some(chunk) = self.caps_until.take().and_then(|until| {
                     let chunk = self.epr_chunk.take();
                     chunk.filter(|_| now < until)
                 }) {
@@ -2188,7 +2217,7 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
                     && self.config.selection.is_none_or(|s| !s.request_in_flight())
                 {
                     use pd_protocol::pd_spr::{ReadyResponse, ready_response};
-                    // PE_BIST_Test_Mode (section 9.2.26.4.2.1), only at vSafe5V: the
+                    // PE_BIST_Test_Mode (section 9.2.28.2.1), only at vSafe5V: the
                     // FUSB302 BIST_TMODE keeps sending GoodCRC and clears the RX
                     // FIFO; Hard Reset restores CONTROL3 (restore_baseline).
                     use pd_protocol::pd_spr::{BistRequest, bist_request};

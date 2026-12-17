@@ -154,12 +154,12 @@ parts they behave as.
   Dedicated Charging Port Controller** data sheet, SLVSBY8D (June 2020), from
   [ti.com](https://www.ti.com/lit/ds/symlink/tps2514.pdf): divider and 1.2 V
   modes (sections 8.3.3 and 8.3.4) and their output voltages (section 7.5).
-- **USB PD:** **Universal Serial Bus Power Delivery Specification**, Release 3.2,
-  Version 1.2 (August 19, 2026), from the
+- **USB PD:** **Universal Serial Bus Power Delivery Specification**, Release 3.3,
+  Version 1.0 (October 16, 2026), from the
   [USB-IF document library](https://www.usb.org/document-library/usb-power-delivery).
-  Bare `section`/`Table` numbers in PD code refer to this revision; it is a
-  reorganization of Version 1.1, so V1.1 numbers must not be reused. PD 2.0
-  behaviour cites Release 2.0, Version 1.3 (January 12, 2017) as `PD2 V1.3`.
+  Bare section, table and figure numbers in PD code refer to this release.
+  The message header still encodes PD 3.x as `10b` (Table 6.2). PD2 denotes
+  legacy wire behavior for interoperability (section 6.1.3).
 
 </details>
 

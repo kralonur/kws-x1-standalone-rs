@@ -223,8 +223,8 @@ impl Receiver {
                     .map_err(Error::Frame)?;
                     Outcome::Packet(Packet { bytes, length })
                 }
-                // PD Table 6.48: only this error guarantees an intact CRC and
-                // a known next boundary. Do not lose a coalesced GoodCRC.
+                // Ignore invalid chunk numbers (PD Table 6.57). Only this error
+                // preserves CRC and framing, so keep any coalesced GoodCRC.
                 Err(ReadError::Frame(FrameError::InvalidChunkNumber)) => Outcome::IgnoredChunk,
                 Err(ReadError::Frame(error)) => return Err(Error::Fifo(error)),
                 Err(ReadError::Bus(source)) => {

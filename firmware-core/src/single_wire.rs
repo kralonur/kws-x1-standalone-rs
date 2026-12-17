@@ -19,7 +19,7 @@ pub fn followed(mv: u16, vbus_mv: u16) -> bool {
 }
 
 /// VBUS window in mV that counts as the default 5 V output: vSafe5V's
-/// 5.5 V maximum (USB PD), with the minimum widened to 4.5 V for cable
+/// 5.5 V maximum (USB PD Table 4.9), with the minimum widened to 4.5 V for cable
 /// drop. Application policy: read-only detection must never raise VBUS, and
 /// adapter evidence is only shown at this output.
 pub const DEFAULT_VBUS_MV: core::ops::RangeInclusive<u16> = 4_500..=5_500;

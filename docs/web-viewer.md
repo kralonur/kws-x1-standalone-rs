@@ -43,6 +43,12 @@ without using GitHub Pages.
 | **Charging Logs** | Pick a session to see a voltage/current chart and, if present, decoded USB PD traffic. **Download CSV** saves the selected stream. PD traffic is recorded only in passthrough, and routine packets are intentionally omitted. |
 | **Storage** | Shows sector usage and the contents of `STATUS.TXT`. This tab and **Snapshots** require `STORAGE.BIN`; opening a standalone CSV shows just that log. |
 
+In PD logs, **PD 3.x** describes the message header, not the exact minor
+revision. A captured Revision message gives both revision and version, such
+as **R3.3 V1.0**. Alert summaries list simultaneous events, including updates
+to power, information, revision and discovery. **VCONN powered** comes from
+a partner Status message, not a cable Status message.
+
 **Export all (.zip)** saves the session CSVs, `STATUS.TXT`, and every readable
 snapshot as WebP and TXT, including full-list WebPs when available. It ignores
 view filters and does **not** include the original `STORAGE.BIN`; keep that file

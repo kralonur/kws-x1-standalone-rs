@@ -36,7 +36,7 @@ pub const REQUEST_MA: u32 = 100;
 /// object's Maximum Current; PD objects never exceed 5 A, so 12 A never binds.
 pub const MAX_CURRENT_MA: u32 = 12_000;
 pub const PPS_REFRESH_MS: u64 = 4_000;
-/// Highest SPR fixed voltage in mV (USB PD Table 6.9); above it a fixed
+/// Highest SPR fixed voltage in mV (USB PD Table 3.1); above it a fixed
 /// profile needs EPR Mode.
 const SPR_FIXED_MAX_MV: u16 = 20_000;
 /// The only contract a cable query or port scan starts from: fixed 5 V, at the
@@ -50,7 +50,7 @@ const QUERY_MV: u16 = 5_000;
 /// leave only readings taken after PS_RDY; a stale higher one fails the
 /// cable query or defers the port scan. Rounded up.
 const FIVE_VOLT_SETTLE_MS: u64 = 300;
-/// Fixed supply PDO units: 50 mV voltage, 10 mA maximum current (USB PD Table 6.9).
+/// Fixed supply PDO units: 50 mV voltage, 10 mA maximum current (Tables 6.8, 6.10).
 const FIXED_VOLTAGE_UNIT_MV: u16 = 50;
 const FIXED_CURRENT_UNIT_MA: u16 = 10;
 /// SPR PPS APDO voltage unit: 100 mV (USB PD Table 6.13).
@@ -144,7 +144,7 @@ impl shared::Limits for BoardLimits {
     // Trigger mode needs 9-20 V for full function (Table 6.9).
     const HIGHER_CAPABILITY: bool = true;
     const UNCONSTRAINED_POWER: bool = false;
-    // Powered from VBUS only: no battery, no own supply (Table 6.61 bit 1).
+    // Powered from VBUS only: no battery, no own supply (Table 6.70, byte 17 bit 1).
     const SINK_POWER_MODES: u8 = 0b0000_0010;
     const FIXED_TARGETS: &'static [u16] = &[5_000, 9_000, 12_000, 15_000, 20_000, 28_000];
     const PPS_REFRESH_MS: u64 = PPS_REFRESH_MS;
@@ -157,7 +157,7 @@ impl shared::Limits for BoardLimits {
     // inside the board's 4-30 V rating.
     const SPR_AVS: bool = true;
     fn status() -> Option<[u8; 7]> {
-        // Table 6.51: DC input (VBUS), no battery; temperature reporting and
+        // Table 6.60: DC input (VBUS), no battery; temperature reporting and
         // power-state change reporting unsupported. No qualified fault events.
         Some([0, 2, 0, 0, 0, 0, 0])
     }
@@ -230,7 +230,7 @@ impl Selection {
     }
     /// The meter's own plug sits in the charger: there is no cable, so no EPR
     /// capable one, and the charger answers EPR entry with Enter Failed (USB PD
-    /// 3.2 section 6.4.10.1 step 4). EPR profiles are then never previewed.
+    /// section 7.30.1.2, step 10b). EPR profiles are then never previewed.
     pub fn set_plug_in_charger(&self, plugged: bool) {
         self.plug_in_charger.set(plugged);
     }

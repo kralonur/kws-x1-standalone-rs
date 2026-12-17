@@ -80,7 +80,7 @@ point the way it flows (they follow the screen rotation).
 
 | Page | Shows | Buttons |
 | ---- | ----- | ------- |
-| **Overview** | voltage, current, power; the highest of each since boot while a live page shows (`MAX`); protocol (`USB`, `TYPE-C`, `PD 2.0`, `PD 3.0`, `PPS`, `AVS`, `QC 2.0`, `QC 3.0`, `FCP`, `FCP/SCP`, `SCP`, `AFC`, `DIVIDER`, `1.2V DCP`, `BC1.2`) with the CC pin and contract; flow chevrons; heartbeat dot; `REC`/`REC V/I`/`LOG FULL` badge when logging | hold OK: reset `MAX`; Back: settings; hold Left + Right: toggle recording |
+| **Overview** | voltage, current, power; the highest of each since boot while a live page shows (`MAX`); protocol (`USB`, `TYPE-C`, `PD 2.0`, `PD 3.x`, `PPS`, `AVS`, `QC 2.0`, `QC 3.0`, `FCP`, `FCP/SCP`, `SCP`, `AFC`, `DIVIDER`, `1.2V DCP`, `BC1.2`) with the CC pin and contract; flow chevrons; heartbeat dot; `REC`/`REC V/I`/`LOG FULL` badge when logging | hold OK: reset `MAX`; Back: settings; hold Left + Right: toggle recording |
 | **Lines** | D+, D-, CC1 and CC2 voltages | |
 | **Energy** | charge (Ah), energy (Wh) and the time since the last reset; how the totals are kept | hold OK: reset the totals |
 | **Graph** | power, voltage or current over the last 1, 2, 5 or 10 minutes; the latest second's and the window's highest voltage, current and power | OK, Left/Right choose power, voltage or current, OK, Left/Right change the window, OK done; Back closes; hold OK: clear the graph |
@@ -93,7 +93,7 @@ point the way it flows (they follow the screen rotation).
 | **SCP** | identification, then the set voltage and current limit, the live output; `ACTIVE`, `SETTING`, `STOPPING` or `FAILED` | OK tests adapter-type registers; after a detection with ratings, OK, Left/Right voltage (20 mV, 100 mV held), OK, current limit (50 mA, 250 mA held), OK applies; Back cancels an edit, then leaves the page with the output still in force; hold OK: stop the output, or rescan when none runs; PD must stop first |
 | **FCP** | identification, then the voltages the charger lists and `OFF`, the status on the requested row (`WAIT`, `SETTING`, `ACTIVE`, `STOPPING`); under a PD contract only `PD MODE` | OK tests the charger, then opens the choice at the voltage in force, else the first; Left/Right choose, OK requests and closes the choice, Back closes it; the request stays in force on other screens until `OFF`; hold OK: stop the output, or rescan when none runs; PD must stop first |
 | **AFC** | identification, then 5 V, 9 V, 12 V and `OFF`, the status on the requested row; under a PD contract only `PD MODE` | as FCP |
-| **PD Session** | sink: session state, CC levels, the source's offer and the port check (a dual-role device's sink PDOs and identity). Passthrough: CC pin, Rp level and the latest PD messages | OK to scroll; hold OK: port check (drops to fixed 5 V first, PD 3.0 only) |
+| **PD Session** | sink: session state, CC levels, the source's offer and the port check (a dual-role device's sink PDOs and identity). Passthrough: CC pin, Rp level and the latest PD messages | OK to scroll; hold OK: port check (drops to fixed 5 V first, PD 3.x only) |
 | **Charger** | the offer (`*` = needs a 5 A cable), the charger's identity, maker and peak ratings, power status and source info, the battery of a power bank or a phone powering the meter, QC, SCP, FCP and AFC results | OK to scroll; hold OK: full scan (Quick Charge, SCP/FCP identification, AFC voltage tests, PD, EPR, and the 5 A cable test with the plug in the charger) |
 | **Cable** | the cable's e-marker: a readable summary (type, speed, rating, length, alt modes, maker), identity, ratings, status and modes | OK to scroll; hold OK to read the e-marker (drops to fixed 5 V first) |
 | **System** | serial number, firmware version, estimated meter temperature, I2C bus state and counters, frame and button timing, stack use, `LAST RESET:` cause | OK to scroll |
@@ -391,7 +391,9 @@ use in the `PROTOCOL` strip along the bottom. The meter starts on it.
   - `QC 3.0`: this meter's requested step voltage (`7.40V`), not a
     measurement. Check VBUS on the QC 3.0 page.
   - `PD`: the charger sent an offer, no contract known yet.
-  - `PD 2.0` / `PD 3.0`: fixed PD contract and its PD revision.
+  - `PD 2.0` / `PD 3.x`: fixed PD contract and the revision family in the
+    message header. For the exact revision, see `REV` on the Charger page
+    when the partner answers Get_Revision.
   - `PPS`: a PPS contract.
   - `AVS`: an SPR AVS contract.
   - `QC 2.0` / `QC 3.0` again: Quick Charge another device drives, read from
@@ -595,7 +597,7 @@ charger's fixed profiles, to request one.
   failed, the PD screens show its state here instead: `EPR: entering mode`,
   `EPR: returning to SPR`, `EPR: cable not capable`, `EPR: VCONN failed`,
   `EPR: RDO bit missing`, `EPR: source unavailable`, `EPR: source PDO bit`,
-  `EPR: unknown failure`, `EPR: timeout / bad reply` or
+  `EPR: unknown failure`, `EPR: not supported`, `EPR: timeout / bad reply` or
   `EPR: line busy, retry OK`.
 
 #### 7. PPS
@@ -628,7 +630,7 @@ programmable ranges, to request a voltage and current limit.
 <img src="../pictures/avs_screen.webp" width="480" alt="AVS screen">
 
 This is the **AVS** screen (tab `AVS` in Trigger): the charger's
-adjustable voltage ranges (USB PD 3.2), to request a voltage. Unlike PPS, the
+adjustable voltage ranges (USB PD Tables 4.3 and 4.4), to request a voltage. Unlike PPS, the
 charger does not limit the current: the meter asks for the most the range
 allows at the set voltage. SPR AVS runs from 9 V, at most 100 W; EPR AVS from
 15 V up to 30 V, at most 150 W and 5 A, and needs a real EPR cable.
@@ -893,12 +895,14 @@ Scroll to `PORT CHECK` for the outcomes, then `SINK PDOS (ACCEPTS)`,
   bit is set.
 - `DISCOVER IDENTITY`: VID, PID, bcdDevice, XID, the UFP and DFP product
   types, USB device and host, `MODAL` (the device offers alternate modes as a
-  UFP) and `CONN` (receptacle or plug).
-- `UFP VDO`, when a known UFP v1.2 or v1.3 layout was received: the highest
+  UFP) and `CONN` (receptacle or plug). A DFP v1.3 VDO can also report
+  `DFP SPEED`. `USB3 X1` / `USB3 X2` is the USB 3.2 lane count, not USB4.
+- `UFP VDO`, when a known layout was received: the highest
   USB speed, USB 2.0, Billboard, USB 3.2 and USB4 device support, and
   `ALT MODES`: `TBT3`, `RECONFIG` (modes that reconfigure the connector's
   signals, such as DisplayPort) and `NO RECONFIG` (modes that do not), with
-  the VBUS and VCONN needs of those modes.
+  the VBUS and VCONN needs of those modes. Legacy UFP v1.0 reports mode
+  support but not the VBUS and VCONN requirements shown here.
 
 <img src="../pictures/pd_input_identity_screen.webp" width="480" alt="Port check scrolled to the phone's identity">
 
@@ -1061,7 +1065,9 @@ for SCP. The results survive the scan's PD restart.
 
 `IDENTITY`, `PEAKS AND MAKER` and `POWER STATUS` are the charger's answers
 to PD queries, so a charger that made no PD offer shows `CHARGER MUST
-SUPPORT PD` in each.
+SUPPORT PD` in each. A charger can send an Alert when its capabilities or
+status change. The meter asks for the affected information again without
+selecting a different voltage or entering EPR.
 
 - `REV:3.1 V1.8`: the charger's PD revision and version.
 - `EXT CAPS:` the outcome of asking for its extended capabilities.
@@ -1090,7 +1096,7 @@ SUPPORT PD` in each.
 - `STATUS:` then `T:` internal temperature (`N/A`, `<2C`, or `°C`) and `N:`
   how many status answers so far.
 - `IN:` `DC`, `AC` or `INT`, then any active protections: `OCP`, `OTP`,
-  `OVP`, `CL`.
+  `OVP`, `CL`. `VC` means the partner reports being powered by VCONN.
 - `TEMP:` `NORMAL`, `WARNING`, `OVERTEMP` or `N/A`; `LIM:CPXET` power
   limited by Cable, other Ports, eXternal power, Events, Temperature.
 
@@ -1123,9 +1129,9 @@ first, then asks the cable. It scrolls (OK) through several sections.
 
 - `HOLD OK TO ASK AT 5V`, `DISCOVERY IN PROGRESS`, `NO DISCOVERY YET`,
   `PD HALTED SEE PD PAGE`, `NO VALID IDENTITY`.
-- After OK is held without a PD 3.0 contract: `NO PD ON THIS PORT` or
-  `PD 2.0 ON THIS PORT`, then `E-MARKER NOT READ` and `NEEDS A PD 3.0 PORT`.
-  The cable can only be asked under a PD 3.0 contract; a USB-A port never
+- After OK is held without a PD 3.x contract: `NO PD ON THIS PORT` or
+  `PD 2.0 ON THIS PORT`, then `E-MARKER NOT READ` and `NEEDS A PD 3.x PORT`.
+  The cable can only be asked under a PD 3.x contract; a USB-A port never
   has PD, even on a PD charger.
 - `METER PLUG IN CHARGER:` then `ACTS AS 5A CABLE` (in the test) or
   `NOT ACTING AS 5A CABLE` / `5A TEST: CHARGER PAGE`.
@@ -1338,7 +1344,7 @@ This is the **Overview** screen (tab `OVERVIEW` in Monitor) with a charger
 and a device on either side of the meter. The protocol and status come from
 the messages the meter overheard: in the screenshot the charger has sent
 its offer and no contract has followed yet (`PD`, `CC1 offer, 5V`); once
-the device requests one it reads like `PD 3.0`, `CC2 9V 3.00A`. The
+the device requests one it reads like `PD 3.x`, `CC2 9V 3.00A`. The
 chevrons show which way power flows.
 
 #### 2. Ripple in passthrough
@@ -1452,7 +1458,7 @@ What this firmware does **not** do, for now:
 - **Passthrough only listens.** It cannot change or inject anything between
   the charger and the device, and stops listening for good after a Hard Reset,
   a receive overflow or a malformed frame (until the next power-up).
-- **Cable reading runs at fixed 5 V, needs a PD 3.0 charger and the right
+- **Cable reading runs at fixed 5 V, needs a PD 3.x charger and the right
   orientation.** Above 5 V, hold OK drops to 5 V first. VCONN reaches only one
   CC pin, so a cable on the other side reads `TURN CABLE OVER`.
 - **The 5 A cable test is non-standard**, and works only with the meter's plug
