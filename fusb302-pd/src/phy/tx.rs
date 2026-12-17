@@ -1,66 +1,31 @@
-//! Identity and acknowledgement evidence owned by one in-flight transmission.
-use crate::header;
+//! Convert protocol addresses to controller ordered sets.
+use fusb302_driver::Sop as Address;
 use pd_protocol::pd_rx::Sop;
 
-// USB PD message header: MessageID occupies bits 11:9.
+// PD Table 6.2: MessageID occupies bits 11:9.
 const MESSAGE_ID_SHIFT: u32 = 9;
-// USB PD MessageID is a three-bit field, wrapping through values zero to seven.
 const MESSAGE_ID_MASK: u16 = 7;
 
-pub(super) struct PendingTx {
-    message_id: u16,
-    sop: Sop,
-    soft_reset: bool,
-    // Hardware I_RETRYFAIL for this transmission, not permission to retry.
-    pub(super) retry_failed: bool,
-    goodcrc_at: Option<u64>,
+pub(super) fn header_id(header: u16) -> u16 {
+    (header >> MESSAGE_ID_SHIFT) & MESSAGE_ID_MASK
 }
 
-impl PendingTx {
-    pub(super) fn new(sop: Sop, header: u16) -> Self {
-        Self {
-            message_id: Self::header_id(header),
-            sop,
-            soft_reset: header & header::KIND_COUNT == header::control::SOFT_RESET,
-            retry_failed: false,
-            goodcrc_at: None,
-        }
-    }
-
-    pub(super) fn header_id(header: u16) -> u16 {
-        (header >> MESSAGE_ID_SHIFT) & MESSAGE_ID_MASK
-    }
-
-    /// I_SOFTRST can describe our own transmission only for Soft_Reset with ID zero.
-    pub(super) fn reset_with_zero_id(&self) -> bool {
-        self.soft_reset && self.message_id == 0
-    }
-
-    /// Record only matching GoodCRC; duplicates cannot move the timer origin.
-    pub(super) fn acknowledge(
-        &mut self,
-        sop: Sop,
-        header: u16,
-        now_ms: impl FnOnce() -> u64,
-    ) -> bool {
-        if header & header::KIND_COUNT != header::control::GOOD_CRC
-            || sop != self.sop
-            || Self::header_id(header) != self.message_id
-        {
-            return false;
-        }
-        self.goodcrc_at.get_or_insert(now_ms());
-        true
-    }
-
-    pub(super) fn acknowledged_at(&self) -> Option<u64> {
-        self.goodcrc_at
+pub(super) fn wire_sop(sop: Sop) -> Address {
+    match sop {
+        Sop::Partner => Address::Partner,
+        Sop::Cable => Address::Cable,
+        Sop::CableDoublePrime => Address::CableDoublePrime,
+        Sop::Debug => Address::Debug,
+        Sop::DebugDoublePrime => Address::DebugDoublePrime,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::header;
+    use fusb302_driver::{Sop, register::interrupta};
+    use fusb302_wire::transport::Pending as PendingTx;
 
     #[test]
     fn only_matching_goodcrc_can_acknowledge_and_duplicates_keep_the_origin() {
@@ -69,10 +34,16 @@ mod tests {
         // Cover all per-channel MessageIDs; roles/revision do not change identity.
         for sop in [Sop::Partner, Sop::Cable, Sop::CableDoublePrime] {
             for id in 0..=MESSAGE_ID_MASK {
-                let mut tx = PendingTx::new(sop, id << MESSAGE_ID_SHIFT);
-                let goodcrc = (id << MESSAGE_ID_SHIFT) | header::control::GOOD_CRC;
-                let wrong_id =
-                    (((id + 1) & MESSAGE_ID_MASK) << MESSAGE_ID_SHIFT) | header::control::GOOD_CRC;
+                let mut tx = PendingTx::new(sop, id << MESSAGE_ID_SHIFT, 0);
+                let role = if sop == Sop::Partner {
+                    0
+                } else {
+                    header::POWER_ROLE
+                };
+                let goodcrc = (id << MESSAGE_ID_SHIFT) | header::control::GOOD_CRC | role;
+                let wrong_id = (((id + 1) & MESSAGE_ID_MASK) << MESSAGE_ID_SHIFT)
+                    | header::control::GOOD_CRC
+                    | role;
                 assert!(!tx.acknowledge(sop, wrong_id, || panic!(
                     "unmatched ACK must not sample time"
                 )));
@@ -88,28 +59,48 @@ mod tests {
                     (id << MESSAGE_ID_SHIFT) | header::control::SOFT_RESET,
                     || panic!("non-GoodCRC must not sample time")
                 ));
-                assert_eq!(tx.acknowledged_at(), None);
+                assert!(tx.observe_irq(interrupta::I_TXSENT));
+                assert_eq!(tx.confirmed_at(0, 0), None);
                 assert!(tx.acknowledge(sop, goodcrc, || 20));
                 assert!(tx.acknowledge(sop, goodcrc | ROLES_AND_REVISION, || 30));
-                assert_eq!(tx.acknowledged_at(), Some(20));
+                assert_eq!(tx.confirmed_at(30, 0), Some(20));
             }
         }
+    }
+
+    // A local plug reply reverses the normal cable direction. Neither a
+    // same-direction GoodCRC nor contradictory retry evidence can complete it.
+    #[test]
+    fn plug_reply_requires_a_port_ack_and_consistent_interrupts() {
+        let mut tx = PendingTx::new(Sop::Cable, header::POWER_ROLE, 0);
+        let ack = header::control::GOOD_CRC;
+        assert!(!tx.acknowledge(Sop::Cable, ack | header::POWER_ROLE, || 1));
+        assert!(tx.acknowledge(Sop::Cable, ack, || 2));
+        assert!(!tx.observe_irq(interrupta::I_RETRYFAIL));
+        assert_eq!(
+            tx.confirmed_at(30, fusb302_driver::register::status1::TX_EMPTY),
+            None
+        );
     }
 
     #[test]
     fn own_soft_reset_requires_control_encoding_and_message_id_zero() {
         for sop in [Sop::Partner, Sop::Cable, Sop::CableDoublePrime] {
-            assert!(PendingTx::new(sop, header::control::SOFT_RESET).reset_with_zero_id());
+            assert!(PendingTx::new(sop, header::control::SOFT_RESET, 0).reset_with_zero_id());
             for id in 1..=MESSAGE_ID_MASK {
                 assert!(
-                    !PendingTx::new(sop, (id << MESSAGE_ID_SHIFT) | header::control::SOFT_RESET)
-                        .reset_with_zero_id()
+                    !PendingTx::new(
+                        sop,
+                        (id << MESSAGE_ID_SHIFT) | header::control::SOFT_RESET,
+                        0
+                    )
+                    .reset_with_zero_id()
                 );
             }
             // Data-object count one, then extended bit set: neither is a control reset.
             for non_control in [1 << 12, 1 << 15] {
                 assert!(
-                    !PendingTx::new(sop, non_control | header::control::SOFT_RESET)
+                    !PendingTx::new(sop, non_control | header::control::SOFT_RESET, 0)
                         .reset_with_zero_id()
                 );
             }

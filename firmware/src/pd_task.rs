@@ -320,7 +320,9 @@ fn sniff_stop(
         }
         pd_sniff::Error::Rx(pd_service::Error::HardReset) => Stop::HardReset,
         pd_sniff::Error::Rx(pd_service::Error::RxFull) => Stop::Overflow,
-        pd_sniff::Error::Rx(pd_service::Error::Frame(_)) => Stop::Frame,
+        pd_sniff::Error::Rx(pd_service::Error::Fifo(_) | pd_service::Error::Frame(_)) => {
+            Stop::Frame
+        }
         pd_sniff::Error::Rx(
             pd_service::Error::UnexpectedTransmission | pd_service::Error::TransmissionFault,
         ) => Stop::UnexpectedTx,

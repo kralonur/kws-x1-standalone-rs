@@ -51,8 +51,8 @@ SECTIONS
   .upper : ALIGN(4)
   {
     __supper = .;
-    *(.text.*_5usbpd* .text.*_12usbpd_traits* .text.*_11pd_protocol* .text.*_10fusb302_pd* .text.*_8firmware7pd_task* .text.*_8microfft* .text.*_11qc_protocol* .text.*_21single_wire_protocols*);
-    *(.rodata.*_5usbpd* .rodata.*_12usbpd_traits* .rodata.*_11pd_protocol* .rodata.*_10fusb302_pd* .rodata.*_8firmware7pd_task* .rodata.*_8microfft* .rodata.*_11qc_protocol* .rodata.*_21single_wire_protocols*);
+    *(.text.*_5usbpd* .text.*_12usbpd_traits* .text.*_11pd_protocol* .text.*_10fusb302_pd* .text.*_14fusb302_driver* .text.*_8firmware7pd_task* .text.*_8microfft* .text.*_11qc_protocol* .text.*_21single_wire_protocols*);
+    *(.rodata.*_5usbpd* .rodata.*_12usbpd_traits* .rodata.*_11pd_protocol* .rodata.*_10fusb302_pd* .rodata.*_14fusb302_driver* .rodata.*_8firmware7pd_task* .rodata.*_8microfft* .rodata.*_11qc_protocol* .rodata.*_21single_wire_protocols*);
     /* These logger RX entry points are called only by the verified upper PD task. */
     *(.text.*_8firmware6logger9pd_packet* .text.*_8firmware6logger10pd_stopped*);
     /* Recording, page snapshots and the button task run only after the upper

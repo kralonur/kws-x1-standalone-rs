@@ -29,7 +29,7 @@ KWS_INSTALLER_MANUFACTURER=ci-only.invalid \
   cargo clippy --locked -p firmware --all-features --target thumbv7em-none-eabihf -- -D warnings
 cargo test --locked -p firmware-image --lib
 cargo test --locked -p firmware-pack --test cli
-cargo test --locked -p fusb302-pd --lib
+cargo test --locked -p fusb302-session --lib --tests
 cargo test --locked -p firmware-core --lib --tests
 cargo test --locked -p log-viewer --lib --example screens
 ```
@@ -399,13 +399,21 @@ and hardware qualification remain separate from this port.
 ## Layout
 
 Rust 2024 firmware using Embassy on HC32. The application and FUSB302 adapter
-are local; the HAL, PAC, portable PD policy and PD engine are pinned Git
+are local; the HAL, PAC, controller crates, PD policy and PD engine are pinned Git
 dependencies. No external source snapshots are maintained here.
 
 The native PHY and policy engine use the same pinned Git `usbpd-traits`; no
-crates.io patch is needed. `fusb302-pd` has no controller driver dependency: its
-register map, bit fields and FIFO tokens come directly from the
-[data sheet](../README.md#hardware-reference-documents).
+crates.io patch is needed. The local `fusb302-session` package retains the
+`fusb302_pd` library name. It uses `fusb302-driver` for snapshots, power,
+SOP filters, retries, CC routing, gated TX, BIST, resets and individual
+read-clear interrupts. The session retains switch write ordering and exact
+readback, including the flush that clears cable filters. The external
+`fusb302-pd` (aliased as `fusb302-wire`) provides completed FIFO reads,
+live line arbitration, cable route validation and TX confirmation.
+Pin both controller crates to the same full Git revision in `Cargo.toml`.
+The session remains the sole interrupt owner. It supplies independent voltage
+supervision, the board-specific Rp exception, cable policy and reset sequencing.
+Do not run a second transport on the same FIFO.
 
 - `firmware/`: startup, peripheral ownership, async tasks, meter/UI and PD routing.
 - `firmware-core/`: board limits, buttons and navigation, panel geometry,
@@ -443,6 +451,7 @@ by full Git revision, and every library is usable on its own.
 | ---------- | -------- |
 | [kws-x1-standalone-rs](https://github.com/kralonur/kws-x1-standalone-rs) | firmware for a USB-C power meter, built on the libraries below |
 | [hc32f460-rs](https://github.com/kralonur/hc32f460-rs) | `hc32f460-pac` and `hc32f460-hal`: peripheral access crate and Embassy HAL for the HC32F460 MCU |
+| [fusb302-rs](https://github.com/kralonur/fusb302-rs) | `fusb302-driver` and `fusb302-pd`: asynchronous controller access and USB PD transport |
 | [embedded-charging-protocols-rs](https://github.com/kralonur/embedded-charging-protocols-rs) | `pd-protocol`, `qc-protocol` and `single-wire-protocols`: allocation-free, `no_std`, hardware-independent USB PD sink engine, Quick Charge, and SCP, FCP and Samsung AFC |
 | [usbpd](https://github.com/kralonur/usbpd) | fork of [elagil/usbpd](https://github.com/elagil/usbpd): the `usbpd` policy engine and the `usbpd-traits` PHY interface |
 
@@ -450,11 +459,11 @@ by full Git revision, and every library is usable on its own.
 
 - **Another HC32F460 board:** use `hc32f460-rs` as it is, and take pin
   setup, clocks and the task layout from `firmware/src/main.rs`.
-- **Another MCU with a FUSB302:** `fusb302-pd` depends only on
+- **Another MCU with a FUSB302:** `fusb302-session` uses the controller crates above,
   `embedded-hal-async` I2C, `pd-protocol` and `usbpd-traits`. Implement its
   `Platform` trait (power-on register baseline, measure setting, limits,
   timeouts) and the gated bus for your board.
 - **Another PD controller:** implement `usbpd-traits` for it and drive
-  `pd-protocol` as `fusb302-pd` does.
+  `pd-protocol` as `fusb302-session` does.
 - **Board-specific and not portable as is:** the panel setup, the flash
   layout, the bootloader image format and the `firmware-pack` validation policy.

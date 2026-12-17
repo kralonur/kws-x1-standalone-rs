@@ -1,9 +1,10 @@
 //! Cable inspection routing, receive timing and discovery transport.
 use super::{CablePhase, Clock, Error, GatedBus, Platform, Session, Waiter};
-use crate::config::ConfigRegister;
+use crate::config::Setting;
 use crate::header::{self, vdm};
-use crate::register::{self, control1, switches0};
 use crate::service as pd_service;
+use fusb302_driver::{cc::Cc, register::Readable};
+use fusb302_wire::cable;
 use pd_protocol::pd_discovery;
 use pd_protocol::pd_rx::Sop;
 use pd_protocol::pd_spr::Supply;
@@ -103,9 +104,9 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
         {
             return Err(Error::Request);
         }
-        let original_switch = match self.observation.selected_cc {
-            Some(1) => switches0::PDWN1 | switches0::PDWN2 | switches0::MEAS_CC1,
-            Some(2) => switches0::PDWN1 | switches0::PDWN2 | switches0::MEAS_CC2,
+        let active = match self.observation.selected_cc {
+            Some(1) => Cc::Cc1,
+            Some(2) => Cc::Cc2,
             _ => return Err(Error::Orientation),
         };
         let mut report = CableReport {
@@ -117,16 +118,18 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
             last_rx_id: last_id,
         };
         // Inspection topology is authorized by the board profile, not inferred.
-        if self.observation.selected_cc != Some(P::INSPECTION_CC) {
+        if active as u8 != P::INSPECTION_CC {
             // Nothing was sent: no stale reason from an earlier inspection.
             self.trace().cable_modes.sync = pd_protocol::pd_cable_modes::Sync::NotSent;
             self.trace().cable_active = false;
             self.trace().cable_report = Some(report);
             return Ok(report);
         }
+        let original_switch =
+            cable::inspection_baseline(active, P::INSPECTION_SWITCHES0).ok_or(Error::Request)?;
         self.cable_safe5().await?;
-        if self.byte(register::SWITCHES0).await? != original_switch
-            || self.byte(register::CONTROL1).await? != 0
+        if self.byte(Readable::Switches0).await? != original_switch
+            || self.byte(Readable::Control1).await? != cable::PARTNER.bits()
         {
             return Err(Error::Request);
         }
@@ -149,14 +152,13 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
 
         // Apply the board-authorized inspection routing; no role negotiation is
         // added by this transport. Any direct-VCONN deviation belongs to its profile.
-        self.checked(ConfigRegister::Switches0, P::INSPECTION_SWITCHES0)
+        self.checked(Setting::Switches0(P::INSPECTION_SWITCHES0))
             .await?;
         self.trace().vconn_on = true;
         // Wait 50 ms for cable controller to power up and stabilize (tVCONNStable)
         let inspected = match self.vconn_settle().await {
             Ok(()) => {
-                self.checked(ConfigRegister::Control1, control1::ENSOP1)
-                    .await?;
+                self.checked(Setting::Control1(cable::FIRST_PLUG)).await?;
                 pd_discovery::inspect(self, next_id, last_id, requested_mode, previous_report).await
             }
             Err(error) => Err(error),
@@ -180,9 +182,8 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
             Err(error) => return Err(error),
         };
 
-        self.checked(ConfigRegister::Control1, 0).await?;
-        self.checked(ConfigRegister::Switches0, original_switch)
-            .await?;
+        self.checked(Setting::Control1(cable::PARTNER)).await?;
+        self.checked(Setting::Switches0(original_switch)).await?;
         self.trace().vconn_on = false;
         self.cable_phase = CablePhase::Idle;
         self.trace().cable_active = false;
@@ -288,7 +289,6 @@ impl<B: GatedBus, D: Waiter, C: Clock, P: Platform> pd_discovery::Transport
         self.cable_safe5().await
     }
     async fn select_second(&mut self) -> Result<(), Self::Error> {
-        self.checked(ConfigRegister::Control1, control1::ENSOP2)
-            .await
+        self.checked(Setting::Control1(cable::SECOND_PLUG)).await
     }
 }

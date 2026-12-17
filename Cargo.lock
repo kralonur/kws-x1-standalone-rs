@@ -571,7 +571,7 @@ dependencies = [
  "embedded-hal-async",
  "firmware-core",
  "firmware-image",
- "fusb302-pd",
+ "fusb302-session",
  "git-version",
  "hc32f460-hal",
  "hc32f460-pac",
@@ -588,7 +588,7 @@ dependencies = [
 name = "firmware-core"
 version = "0.1.0"
 dependencies = [
- "fusb302-pd",
+ "fusb302-session",
  "heatshrink",
  "libm",
  "microfft",
@@ -662,10 +662,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
+name = "fusb302-driver"
+version = "0.1.0"
+source = "git+https://github.com/kralonur/fusb302-rs?rev=307ad66055625a91af8d9793965036bb6b90a558#307ad66055625a91af8d9793965036bb6b90a558"
+dependencies = [
+ "embedded-hal-async",
+ "thiserror",
+]
+
+[[package]]
 name = "fusb302-pd"
+version = "0.1.0"
+source = "git+https://github.com/kralonur/fusb302-rs?rev=307ad66055625a91af8d9793965036bb6b90a558#307ad66055625a91af8d9793965036bb6b90a558"
+dependencies = [
+ "crc",
+ "embedded-hal-async",
+ "fusb302-driver",
+ "thiserror",
+ "usbpd-traits",
+]
+
+[[package]]
+name = "fusb302-session"
 version = "0.1.0"
 dependencies = [
  "embedded-hal-async",
+ "fusb302-driver",
+ "fusb302-pd",
  "pd-protocol",
  "usbpd-traits",
 ]
@@ -914,7 +937,7 @@ dependencies = [
  "anyhow",
  "embedded-graphics",
  "firmware-core",
- "fusb302-pd",
+ "fusb302-session",
  "git-version",
  "image-webp",
  "meter-ui",
