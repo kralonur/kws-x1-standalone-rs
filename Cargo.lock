@@ -664,7 +664,7 @@ checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 [[package]]
 name = "fusb302-driver"
 version = "0.1.0"
-source = "git+https://github.com/kralonur/fusb302-rs?rev=bf1354ce60d51fa15683b576000c9554738d11b8#bf1354ce60d51fa15683b576000c9554738d11b8"
+source = "git+https://github.com/kralonur/fusb302-rs?rev=80ad80c0506f1ed6a4988435ca8cf64b1cd8453f#80ad80c0506f1ed6a4988435ca8cf64b1cd8453f"
 dependencies = [
  "embedded-hal-async",
  "thiserror",
@@ -673,7 +673,7 @@ dependencies = [
 [[package]]
 name = "fusb302-pd"
 version = "0.1.0"
-source = "git+https://github.com/kralonur/fusb302-rs?rev=bf1354ce60d51fa15683b576000c9554738d11b8#bf1354ce60d51fa15683b576000c9554738d11b8"
+source = "git+https://github.com/kralonur/fusb302-rs?rev=80ad80c0506f1ed6a4988435ca8cf64b1cd8453f#80ad80c0506f1ed6a4988435ca8cf64b1cd8453f"
 dependencies = [
  "crc",
  "embedded-hal-async",
@@ -1133,7 +1133,7 @@ checksum = "a513e167849a384b7f9b746e517604398518590a9142f4846a32e3c2a4de7b11"
 [[package]]
 name = "pd-protocol"
 version = "0.1.0"
-source = "git+https://github.com/kralonur/embedded-charging-protocols-rs?rev=57493aa914b10bbd766cfdfbbb927d38dd3d3cda#57493aa914b10bbd766cfdfbbb927d38dd3d3cda"
+source = "git+https://github.com/kralonur/embedded-charging-protocols-rs?rev=2b5226fc5f4e729a23afe86cf91feb1145851498#2b5226fc5f4e729a23afe86cf91feb1145851498"
 dependencies = [
  "usbpd",
  "usbpd-traits",
@@ -1190,7 +1190,7 @@ dependencies = [
 [[package]]
 name = "qc-protocol"
 version = "0.1.0"
-source = "git+https://github.com/kralonur/embedded-charging-protocols-rs?rev=57493aa914b10bbd766cfdfbbb927d38dd3d3cda#57493aa914b10bbd766cfdfbbb927d38dd3d3cda"
+source = "git+https://github.com/kralonur/embedded-charging-protocols-rs?rev=2b5226fc5f4e729a23afe86cf91feb1145851498#2b5226fc5f4e729a23afe86cf91feb1145851498"
 
 [[package]]
 name = "quick-error"
@@ -1377,7 +1377,7 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 [[package]]
 name = "single-wire-protocols"
 version = "0.1.0"
-source = "git+https://github.com/kralonur/embedded-charging-protocols-rs?rev=57493aa914b10bbd766cfdfbbb927d38dd3d3cda#57493aa914b10bbd766cfdfbbb927d38dd3d3cda"
+source = "git+https://github.com/kralonur/embedded-charging-protocols-rs?rev=2b5226fc5f4e729a23afe86cf91feb1145851498#2b5226fc5f4e729a23afe86cf91feb1145851498"
 dependencies = [
  "crc",
  "thiserror",
@@ -1588,8 +1588,8 @@ dependencies = [
 
 [[package]]
 name = "usbpd"
-version = "3.1.0"
-source = "git+https://github.com/kralonur/usbpd?rev=3cc44517fde9d567712335ea1db45d7ab182f48a#3cc44517fde9d567712335ea1db45d7ab182f48a"
+version = "4.0.0"
+source = "git+https://github.com/kralonur/usbpd?rev=599547121e8ca0eee1ba776de86ede92dcee4a4f#599547121e8ca0eee1ba776de86ede92dcee4a4f"
 dependencies = [
  "byteorder",
  "embassy-futures",
@@ -1602,8 +1602,8 @@ dependencies = [
 
 [[package]]
 name = "usbpd-traits"
-version = "2.1.0"
-source = "git+https://github.com/kralonur/usbpd?rev=3cc44517fde9d567712335ea1db45d7ab182f48a#3cc44517fde9d567712335ea1db45d7ab182f48a"
+version = "3.0.0"
+source = "git+https://github.com/kralonur/usbpd?rev=599547121e8ca0eee1ba776de86ede92dcee4a4f#599547121e8ca0eee1ba776de86ede92dcee4a4f"
 dependencies = [
  "thiserror",
 ]
