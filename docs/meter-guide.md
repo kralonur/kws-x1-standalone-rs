@@ -227,7 +227,7 @@ holding **Left + Right**. Moving the slider alone does not retry export.
   are omitted.
 - `STATUS.TXT` shows storage use. `No clean-stop marker` describes the log
   format; it does not mean that recording stopped with an error.
-- `STORAGE.BIN` is a copy of the log journal (40 KiB in v0.14.0). It contains
+- `STORAGE.BIN` is a copy of the log journal (40 KiB). It contains
   the saved sessions and snapshots. `firmware.X1C` is a different file used
   for flashing.
 
@@ -246,9 +246,12 @@ You can start a new recording without unplugging.
 
 ### Upgrading from older firmware
 
-Firmware v0.14.0 cannot export PD logs recorded before the format change, and
-older firmware cannot export the compressed logs. v0.14.0 also uses the first
-of the previous six log sectors for code, so updating can overwrite log data.
+Firmware v0.15.0 uses the same log format and storage area as v0.14.0.
+If you're upgrading from v0.13.x or earlier, the update can overwrite log
+data because the first of the six original log sectors now holds code.
+Firmware v0.14.0 and newer cannot export PD logs recorded before that change.
+Older versions cannot export compressed PD logs.
+
 Copy the whole drive **before updating**. If legacy PD sectors remain,
 **Info → System → Charging Logs** shows `OLD LOG FORMAT - CLEAR` and
 `STATUS.TXT` lists them as `PD OLD`. Clear logs only after verifying your backup;
@@ -605,7 +608,9 @@ charger's fixed profiles, to request one.
 <img src="../pictures/pps_screen.webp" width="480" alt="PPS screen">
 
 This is the **PPS** screen (tab `PPS` in Trigger): the charger's
-programmable ranges, to request a voltage and current limit.
+programmable ranges, to request a voltage and current limit. If the charger
+offers PPS up to 21 V, requests above 20 V within that range stay in SPR.
+They do not require EPR mode.
 
 - **`PPS RANGE`**: each PPS range the charger offers, a line each (the card
   takes one or two), for example `3.30-21.00V  5.00A`: the voltage range and
