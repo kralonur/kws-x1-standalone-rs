@@ -18,5 +18,5 @@ microfft = { workspace = true, features = ["size-1024"] }
 pd-protocol.workspace = true
 qc-protocol.workspace = true
 single-wire-protocols.workspace = true
-usbpd.workspace = true
+usbpd = { workspace = true, default-features = false, features = ["epr"] }
 

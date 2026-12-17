@@ -25,8 +25,8 @@ embedded-graphics = "0.8.2"
 embedded-hal-async = "1.0.0"
 firmware-core = { path = "firmware-core" }
 firmware-image = { path = "firmware-image" }
-fusb302-driver = { git = "https://github.com/kralonur/fusb302-rs", rev = "307ad66055625a91af8d9793965036bb6b90a558" }
-fusb302-wire = { package = "fusb302-pd", git = "https://github.com/kralonur/fusb302-rs", rev = "307ad66055625a91af8d9793965036bb6b90a558" }
+fusb302-driver = { git = "https://github.com/kralonur/fusb302-rs", rev = "0b8dcf93d405eda3d7020d522bff3dbf54574e6e" }
+fusb302-wire = { package = "fusb302-pd", git = "https://github.com/kralonur/fusb302-rs", rev = "0b8dcf93d405eda3d7020d522bff3dbf54574e6e" }
 fusb302-pd = { package = "fusb302-session", path = "fusb302-pd" }
 git-version = "0.3.9"
 hc32f460-hal = { git = "https://github.com/kralonur/hc32f460-rs", rev = "3fad3613a2d3774d34dc76448b3bbc9ce7b50f42" }
@@ -42,20 +42,20 @@ meter-ui = { path = "meter-ui" }
 microfft = { version = "0.6.0", default-features = false }
 object = "0.41.1"
 panic-halt = "1.0.0"
-pd-protocol = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "27720b34e71d3a828b7f8d926849c651951923fc" }
-qc-protocol = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "27720b34e71d3a828b7f8d926849c651951923fc" }
+pd-protocol = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "b8759d853d2c5c38f8e9429ec9534f6c13d08bb4" }
+qc-protocol = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "b8759d853d2c5c38f8e9429ec9534f6c13d08bb4" }
 serde = "1.0.230"
 serde-wasm-bindgen = "0.6.5"
 serde_json = "1.0.157"
 sha2 = "0.11.3"
-single-wire-protocols = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "27720b34e71d3a828b7f8d926849c651951923fc" }
+single-wire-protocols = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "b8759d853d2c5c38f8e9429ec9534f6c13d08bb4" }
 tempfile = "3.27.0"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 u8g2-fonts = "0.9.1"
 usb-device = { version = "0.3.3", default-features = false }
-usbpd = { git = "https://github.com/kralonur/usbpd", rev = "7691208b68055c378230a7a231131a1709a0e2f8" }
-usbpd-traits = { git = "https://github.com/kralonur/usbpd", rev = "7691208b68055c378230a7a231131a1709a0e2f8" }
+usbpd = { git = "https://github.com/kralonur/usbpd", rev = "714d82a71269d744ab0dba531b58970cb118a7fb" }
+usbpd-traits = { git = "https://github.com/kralonur/usbpd", rev = "714d82a71269d744ab0dba531b58970cb118a7fb" }
 wasm-bindgen = "0.2.130"
 
 # Size optimization keeps the application below the preserved graphics bank.
