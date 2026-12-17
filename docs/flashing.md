@@ -12,9 +12,10 @@ manual reconnect or a manufacturer flag. Keep USB connected until **Overview**
 appears.
 
 **Before updating, [copy the CHARGE LOG drive](meter-guide.md#export-to-a-computer).**
-Firmware v0.14.0 changes the PD log format and can overwrite part of the old
-log area. The [Web Viewer](web-viewer.md) opens `STORAGE.BIN` and CSV exports;
-it does not install firmware. The flasher opens `firmware.X1C`, not `STORAGE.BIN`.
+If you're upgrading from v0.13.x or earlier, the update can overwrite part of
+the old log area. [The PD log format changed in v0.14.0](meter-guide.md#upgrading-from-older-firmware).
+The [Web Viewer](web-viewer.md) opens `STORAGE.BIN` and CSV exports; it does
+not install firmware. The flasher opens `firmware.X1C`, not `STORAGE.BIN`.
 
 ## Download and prerequisites
 

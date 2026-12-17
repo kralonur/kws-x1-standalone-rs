@@ -24,13 +24,16 @@ including [Charging Logs](docs/meter-guide.md#charging-log-screens),
 
 - **Live monitoring:** voltage, current, power, direction, peaks, energy/charge
   counters (optional flash memory), 1–10 minute graph, and bus ripple with FFT.
-- **Trigger controls:** USB PD (fixed up to 28 V EPR, PPS, SPR/EPR AVS), Quick
-  Charge 2.0/3.0, SCP, FCP, and Samsung AFC. Some chargers need to be
-  reconnected when [returning to PD after SCP](docs/protocols.md#returning-to-pd-after-scp).
+- **Trigger controls:** USB PD (fixed up to 28 V EPR, [PPS up to 21 V](docs/meter-guide.md#7-pps),
+  SPR/EPR AVS), Quick Charge 2.0/3.0, SCP, FCP, and [Samsung AFC at 5, 9 or 12 V](docs/protocols.md#afc).
+  Some chargers need to be reconnected when [returning to PD after SCP](docs/protocols.md#returning-to-pd-after-scp).
 - **Passive passthrough:** listens to PD traffic between charger and device
   without transmitting or acknowledging.
-- **Inspection:** charger capability scans (including e-marker/5 A cable test),
-  battery status, cable e-marker decoding, and line voltages (D+/D−/CC1/CC2).
+- **[Charger scans](docs/meter-guide.md#15-charger):** check Quick Charge and
+  AFC voltages on VBUS and inspect USB PD capabilities. The meter refreshes
+  affected readings when a charger sends a USB PD 3.3 Alert.
+- **Inspection:** battery status, cable e-marker decoding, a 5 A cable test,
+  and line voltages (D+/D−/CC1/CC2).
 - **[Charging Logs](#charging-logs):** flash-backed voltage/current and passive
   PD recordings, page snapshots, and a browser viewer for read-only USB exports.
 
