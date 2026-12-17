@@ -2340,7 +2340,10 @@ impl<'a, B: GatedBus, D: Waiter, C: Clock, P: Platform> Session<'a, B, D, C, P> 
                 // Park for that select only from Ready. While an answer window is
                 // open the engine awaits the answer, not the next due work (a
                 // request stays due until its outcome), and must still read it.
+                // EPR replies such as KeepAlive_Ack have their own wire state;
+                // parking on a queued button press would hide the reply.
                 if !self.answer_window_open(self.clock.now_ms())
+                    && !self.epr_wire.busy()
                     && (selection.has_pending()
                         || selection.refresh_due()
                         || selection.pps_status_due()
