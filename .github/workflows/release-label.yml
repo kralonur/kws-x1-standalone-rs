@@ -1,0 +1,35 @@
+name: Label pull requests for release notes
+
+on:
+  # Label fork PRs using metadata only. Never check out or run PR code here.
+  pull_request_target:
+    types: [opened, reopened, edited]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  label:
+    if: github.event.action != 'edited' || github.event.changes.title != null
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Add a missing release category
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          case "$TITLE" in
+            feat:*|perf:*) label=enhancement ;;
+            fix:*) label=bug ;;
+            docs:*) label=documentation ;;
+            *) exit 0 ;; # .github/release.yml groups the rest under Maintenance.
+          esac
+
+          # Respect an existing category and leave unrelated labels untouched.
+          if jq -e 'any(.pull_request.labels[].name;
+            . == "enhancement" or . == "bug" or . == "documentation"
+          )' "$GITHUB_EVENT_PATH" >/dev/null; then
+            exit 0
+          fi
+          gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels" -f "labels[]=$label" --silent
