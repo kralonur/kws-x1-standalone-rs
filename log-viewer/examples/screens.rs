@@ -1899,6 +1899,24 @@ mod tests {
         assert!(!text.contains("AFC DETECTED"));
     }
 
+    // The probe still checks 12 V and 20 V after a missed 9 V request.
+    #[test]
+    fn charger_does_not_hide_later_qc_checks_when_9v_fails() {
+        let report = qc_protocol::detect::Report {
+            v12: true,
+            ..Default::default()
+        };
+        let rows = ui::qc_charger_lines(
+            Some(firmware_core::settings::QcFindings::Detected(report)),
+            ui::QcMode::Pd,
+            0,
+        );
+        assert!(rows[1].starts_with(b"ENTRY OK, 9V UNVERIFIED"));
+        assert!(rows[3].starts_with(b"9V   NO"));
+        assert!(rows[4].starts_with(b"12V  YES"));
+        assert!(rows[5].starts_with(b"20V  NO"));
+    }
+
     // After the PD restart there is no live status to explain a failed probe.
     #[test]
     fn charger_keeps_probe_reasons_without_live_status() {
