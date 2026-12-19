@@ -32,8 +32,10 @@ pub enum Failure {
     DriveLevel,
     Vbus,
     Clock,
-    /// No answer to the first exchange, after its retries.
+    /// The first exchange timed out. Older scans include silent discovery here.
     Silent,
+    /// Neither SCP/FCP discovery group sampled D− high in a response window.
+    NoPing,
     Wire(single_wire_protocols::Error<core::convert::Infallible>),
     Control(single_wire_protocols::control::ControlError<core::convert::Infallible>),
 }
@@ -75,6 +77,7 @@ impl Failure {
             Failure::Silent => 4,
             Failure::NoShort => 5,
             Failure::NoRelease => 6,
+            Failure::NoPing => 7,
             Failure::Wire(error) => 0x10 | error_code(error),
             Failure::Control(ControlError::Wire(error)) => 0x20 | error_code(error),
             Failure::Control(ControlError::Request(_)) => 0x30,
@@ -96,6 +99,7 @@ impl Failure {
                 Self::Silent,
                 Self::NoShort,
                 Self::NoRelease,
+                Self::NoPing,
             ]
             .get(usize::from(kind))?,
             (1, error) => Self::Wire(wire_error(error)?),
