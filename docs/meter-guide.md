@@ -1001,8 +1001,9 @@ Quick Charge reports nothing itself, so these show the result of the full
 scan or the last Quick Charge test, measured on VBUS:
 
 - **2.0**: the class (`CLASS A, UP TO 12V` or `CLASS B, UP TO 20V`), then
-  `YES` or `NO` for each fixed voltage, `5V` to `20V`. `NOT SUPPORTED`
-  when the charger took no 9 V.
+  `YES` or `NO` for each fixed voltage, `5V` to `20V`. If the handshake
+  succeeded but the output did not follow the 9 V request, the class is
+  replaced by `ENTRY OK, 9V UNVERIFIED`. The 12 V and 20 V results still show.
 - **3.0**: `SUPPORTED` with `RANGE 3.6-12V` (up to 20 V for Class B) and
   `STEP 0.2V`, or `NOT SUPPORTED` / `NO 0.2V STEPS`.
 

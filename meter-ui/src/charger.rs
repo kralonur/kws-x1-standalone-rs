@@ -350,11 +350,9 @@ pub fn qc_charger_lines(findings: Option<QcFindings>, mode: QcMode, section: u32
     match findings {
         Some(QcFindings::Detected(report)) if section == 0 => {
             line(b"QUICK CHARGE 2.0");
-            if !report.v9 {
-                line(b"NOT SUPPORTED");
-                return rows;
-            }
-            line(if report.v20 {
+            line(if !report.v9 {
+                b"ENTRY OK, 9V UNVERIFIED"
+            } else if report.v20 {
                 b"CLASS B, UP TO 20V"
             } else {
                 b"CLASS A, UP TO 12V"
