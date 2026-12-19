@@ -114,6 +114,17 @@ to restart the source as at attach. The PHY refuses it once anything was
 received. The checked transition-to-default follows. If the voltage drop
 or return cannot be verified, the meter reports the failed stage and
 requires a replug; it does not retry the reset.
+
+Only the saved full scan retries an early Quick Charge entry failure. If
+the initial short was seen but D− did not stay low, the meter releases both
+lines. It waits for the line driver to report idle and for 10 s of silent
+boot uptime (nCapsCount × maximum tTypeCSendSourceCap). This is not proof
+that PD offers have stopped. The retry requires a new default VBUS reading
+and the complete handshake; no D+/D− threshold or drive interval changes.
+The wait can resume after one power cycle. Before retrying or resuming the
+wait, the meter schedules SCP with the first failure so another restart
+cannot repeat the wait.
+
 The full scan retains QC, then runs read-only SCP and FCP identification
 and checks AFC at 5 V, 9 V and 12 V. It saves the current stage and completed results
 (including available SCP ratings) for source restarts and the PD/cable boot.

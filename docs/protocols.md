@@ -176,8 +176,8 @@ again (a charger ignored fixed requests sent straight from continuous mode),
 9, 12 and 20 V, and ends at 5 V. The checked requests all raise the output,
 so a slowly falling VBUS cannot hide the steps. **It puts up to 20 V on the
 output port**, so disconnect anything that cannot take that first. It ends
-in `NO CHARGING PORT` (D+ and D− are not shorted) or `NO QUICK CHARGE` (D−
-never went low) when the charger has no Quick Charge.
+in `NO CHARGING PORT` if the meter did not see the initial D+/D− short or
+`NO QUICK CHARGE` if it saw the short but could not confirm D− stayed low.
 
 **Fixed voltages (2.0).** After the test the QC 2.0 choice opens at 5 V:
 Left/Right choose among the voltages the charger took, and OK requests one and
@@ -211,8 +211,11 @@ proof of negotiation. Without sufficient evidence the row shows `SENT`.
 charger ignores Quick Charge under a PD contract, so the meter:
 
 1. Restarts the charger with a Hard Reset into a boot with PD silent, and
-   runs the Quick Charge test on the QC 2.0 screen (it may restart once or
-   twice more first; it carries on). Back abandons the scan.
+   runs the Quick Charge test on the QC 2.0 screen. If D− follows D+ but
+   fails to go low while the charger may still be trying PD, the meter
+   releases both lines and retries entry once at 10 s into the silent boot.
+   A power cycle can resume the wait once. Another interruption, or a reset
+   during the retry, carries the first failure into step 2. Back cancels.
 2. Keeps the QC result, reads the SCP type and rating registers and the FCP
    voltage list and rated power, then detects AFC at 5 V and tests 9 V and
    12 V. It releases the data lines and verifies default VBUS after each

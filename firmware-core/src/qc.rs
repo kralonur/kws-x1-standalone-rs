@@ -14,6 +14,8 @@ pub enum Status {
     Off,
     /// D+ held at 0.6 V, waiting for the charger to release D−.
     Entering,
+    /// Full scan only: lines released, seconds left before another handshake.
+    RetryIn(u8),
     Failed(Failure),
     /// Fixed request and its transition evidence, if available.
     Active(Voltage, Option<Outcome>),
