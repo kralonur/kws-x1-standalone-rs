@@ -10,6 +10,7 @@ pub use port::{port_lines, port_sections, widen};
 use firmware_core::pd_cable::CableStatus;
 use firmware_core::pd_sniff::Supply;
 use firmware_core::pd_spr::{Advertised, Supply as SessionSupply};
+use firmware_core::settings::NextBoot;
 
 use crate::line_adc::LineVoltages;
 use crate::ui::{self, Protocol};
@@ -281,6 +282,36 @@ pub fn type_c_current(observation: &Observation, lines: Option<LineVoltages>) ->
         }
     }
     .map(type_c)
+}
+
+/// A saved full scan cannot start on this attachment if the PD reset timed
+/// out. Show recovery instead of offering another scan of the same session.
+pub fn scan_restart_lines(observation: &Observation, next_boot: NextBoot) -> Option<ui::Lines> {
+    use fusb302_pd::observation::ResetTimeout;
+
+    if !matches!(next_boot, NextBoot::ScanQuickCharge { .. }) {
+        return None;
+    }
+    let timeout = observation.spr.as_ref()?.reset_timeout?;
+    let mut rows = [[b' '; 24]; 8];
+    put(&mut rows[0], b"PD RESET FAILED");
+    match timeout {
+        ResetTimeout::NoDrop { lowest_mv } => {
+            put(&mut rows[1], b"NO DROP BELOW 0.8V");
+            put(&mut rows[2], b"MIN VBUS: --.--V");
+            decimal2(&mut rows[2], 10, lowest_mv);
+        }
+        ResetTimeout::NoReturn { last_mv } => {
+            put(&mut rows[1], b"5V DID NOT RETURN");
+            put(&mut rows[2], b"LAST VBUS: --.--V");
+            decimal2(&mut rows[2], 11, last_mv);
+        }
+    }
+    put(&mut rows[3], b"DISCONNECT ANY LOAD");
+    put(&mut rows[4], b"UNPLUG THE METER");
+    put(&mut rows[5], b"RECONNECT TO SAME PORT");
+    put(&mut rows[6], b"SCAN RESUMES ON POWER-UP");
+    Some(rows)
 }
 
 /// The charger's offer and this meter's preview and contract, for the

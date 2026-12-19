@@ -891,6 +891,19 @@ fn draw_view(
                     top,
                     scrolling,
                 ),
+                Detail::Charger
+                    if let Some(rows) =
+                        pd::scan_restart_lines(&observation, input.settings.next_boot) =>
+                {
+                    ui::draw_detail(
+                        canvas,
+                        header,
+                        detail,
+                        &mut core::iter::once(rows),
+                        0,
+                        scrolling,
+                    )
+                }
                 Detail::Charger => {
                     // The PD offer, Quick Charge, then the rest of
                     // what the charger said.

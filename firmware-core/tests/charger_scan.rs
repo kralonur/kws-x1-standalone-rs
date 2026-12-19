@@ -162,9 +162,16 @@ fn pd_full_scan_still_restarts_into_its_pd_stage() {
             then_cable_test: false
         }
     );
-    let mut resumed = Navigation::new(Page::resume(Screen::Qc2, true), input.settings);
+    // If the reset stalls, QC must wait for the saved PD-silent boot.
+    assert_eq!(input.page, CHARGER);
+    assert_eq!(input.qc_request(), None);
+    let page = Page::resume(
+        input.settings.resume.unwrap(),
+        input.settings.next_boot.silent(),
+    );
+    let mut resumed = Navigation::new(page, input.settings);
     resumed.set_silent(true, false);
-    resumed.update(0);
+    assert_eq!(resumed.update(0).0.qc_request(), Some(QcTarget::Detect));
     resumed.finish_probe(REPORT);
     assert_eq!(resumed.finish_scan(QcFindings::Detected(REPORT)), None);
     let input = resumed.update(0).0;
