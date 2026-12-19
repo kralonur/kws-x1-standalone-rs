@@ -196,7 +196,12 @@ setpoint instead.
 
 The Quick Charge 3.0 steps on its page go up to 12 V, or 20 V after a
 probe found Class B, and enter and leave continuous mode through a 5 V
-request; Quick Charge 2.0 offers only the voltages the probe saw followed.
+request. The Quick Charge 2.0 probe offers a higher voltage only after
+VBUS rises from below the ±5% band into it and passes the protocol's
+midpoint check. A partial rise cannot enable a higher setpoint or Class B.
+An unmatched request allows 310 ms beyond the 610 ms transition budget
+for the monitor's current average and one fresh average (two groups of
+64 bus/shunt pairs at 1.21 ms per conversion, INA electrical characteristics).
 The Quick Charge probe runs when Quick Charge first starts in a boot (OK on
 a Quick Charge page, or the switch out of PD that OK there asks for), on a
 long OK on the charger page without PD, and in the full scan; each page

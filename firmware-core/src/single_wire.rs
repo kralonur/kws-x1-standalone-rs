@@ -9,8 +9,7 @@ pub const MAX_MV: u16 = 30_000;
 pub const MAX_MA: u16 = 5_000;
 
 /// Application VBUS acceptance tolerance, ±5% of the requested voltage.
-/// Unlike QC's halfway heuristic, an SCP, FCP or AFC output must reach its
-/// setpoint.
+/// Used for SCP, FCP and AFC outputs and to qualify fixed QC probe results.
 const VBUS_TOLERANCE_PERCENT: u32 = 5;
 
 pub fn followed(mv: u16, vbus_mv: u16) -> bool {

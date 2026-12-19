@@ -462,8 +462,7 @@ pub struct Qc2 {
 
 /// The Quick Charge 2.0 tab, laid out as the fixed PD profiles: one row per
 /// voltage and an off row, the choice framed, the status on its row.
-/// Voltages the probe found the charger ignores are greyed out and cannot be
-/// chosen.
+/// Unverified voltages are greyed out and cannot be chosen.
 pub fn draw_qc2<D: Target>(target: &mut D, header: &Header<'_>, page: &Qc2) {
     let &Qc2 {
         preview,
@@ -493,7 +492,7 @@ pub fn draw_qc2<D: Target>(target: &mut D, header: &Header<'_>, page: &Qc2) {
             (_, Voltage::V20, None) => "Class B only",
             (true, ..) => "",
             (false, Voltage::V20, _) => "needs Class B",
-            (false, ..) => "charger ignored it",
+            (false, ..) => "not verified",
         };
         selector_row(
             target,

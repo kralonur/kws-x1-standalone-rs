@@ -354,8 +354,10 @@ pub fn qc_charger_lines(findings: Option<QcFindings>, mode: QcMode, section: u32
                 b"ENTRY OK, 9V UNVERIFIED"
             } else if report.v20 {
                 b"CLASS B, UP TO 20V"
-            } else {
+            } else if report.v12 {
                 b"CLASS A, UP TO 12V"
+            } else {
+                b"VERIFIED UP TO 9V"
             });
             let fixed: [(&[u8], bool); 4] = [
                 (b"5V ", true),
