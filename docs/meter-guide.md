@@ -958,6 +958,13 @@ about itself, plus QC tests and SCP, FCP and AFC identification. The PD
 parts are the charger's claims; legacy results come from active probes. It
 scrolls (OK) through the parts; a long offer takes two screens.
 
+**`PD RESET FAILED`** before a full scan means the meter did not see VBUS
+drop below 0.8 V or did not see 5 V return. The scan is saved, but Quick
+Charge has not started. Disconnect any load, unplug the meter, wait for it
+to power off and reconnect it to the **same charger port**. The scan resumes
+automatically. To save the reset diagnostics, take a PD Session snapshot
+before unplugging.
+
 **`CAPABILITIES`**
 
 - **One row per offered object**, numbered by its position:

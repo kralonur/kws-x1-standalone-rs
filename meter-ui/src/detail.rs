@@ -139,6 +139,8 @@ impl DetailState {
             target,
             header,
             match (scrolling, self.view.end > 0) {
+                // The reset notice replaces the scrolling Charger list.
+                (true, false) if page == Detail::Charger => "OK done",
                 (true, _) => "< > scroll  OK done",
                 (false, true) => match page {
                     Detail::Charger => "< > tabs  OK scroll  hold OK scan",
@@ -147,7 +149,6 @@ impl DetailState {
                     _ => "< > tabs  OK scroll",
                 },
                 (false, false) => match page {
-                    Detail::Charger => "< > tabs  hold OK scan",
                     Detail::Pd if sink => "< > tabs  hold OK scan",
                     Detail::Cable => "< > tabs  hold OK read",
                     _ => "< > tabs  BACK groups",

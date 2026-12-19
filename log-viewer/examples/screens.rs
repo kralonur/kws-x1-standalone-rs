@@ -1771,6 +1771,40 @@ mod tests {
         }
     }
 
+    // A retained PD offer used to hide a failed scan restart on Charger.
+    #[test]
+    fn charger_shows_reconnect_only_for_a_saved_scan_with_a_reset_timeout() {
+        use firmware_core::settings::NextBoot;
+        use fusb302_pd::observation::ResetTimeout;
+
+        let mut observation = five_volt_session();
+        let scan = NextBoot::ScanQuickCharge {
+            then_cable_test: true,
+        };
+        assert!(pd::scan_restart_lines(&observation, scan).is_none());
+        observation.phase = Phase::Failed;
+        for (timeout, reason, voltage) in [
+            (
+                ResetTimeout::NoDrop { lowest_mv: 5_140 },
+                "NO DROP BELOW 0.8V",
+                "MIN VBUS: 05.14V",
+            ),
+            (
+                ResetTimeout::NoReturn { last_mv: 120 },
+                "5V DID NOT RETURN",
+                "LAST VBUS: 00.12V",
+            ),
+        ] {
+            observation.spr.as_mut().unwrap().reset_timeout = Some(timeout);
+            assert!(pd::scan_restart_lines(&observation, NextBoot::Normal).is_none());
+            let rows = pd::scan_restart_lines(&observation, scan).unwrap();
+            assert!(rows[0].starts_with(b"PD RESET FAILED"));
+            assert!(rows[1].starts_with(reason.as_bytes()));
+            assert!(rows[2].starts_with(voltage.as_bytes()));
+            assert!(rows[5].starts_with(b"RECONNECT TO SAME PORT"));
+        }
+    }
+
     #[test]
     fn charger_keeps_pd_query_tabs_and_asks_for_pd_without_an_offer() {
         let mut observation = Observation::new();
