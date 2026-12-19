@@ -1,8 +1,7 @@
 name: Label pull requests for release notes
 
 on:
-  # Label fork PRs using metadata only. Never check out or run PR code here.
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, edited]
 
 permissions:
@@ -10,7 +9,11 @@ permissions:
 
 jobs:
   label:
-    if: github.event.action != 'edited' || github.event.changes.title != null
+    # Fork and Dependabot runs get a read-only token. Label those PRs manually.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]' &&
+      (github.event.action != 'edited' || github.event.changes.title != null)
     runs-on: ubuntu-24.04
     steps:
       - name: Add a missing release category
