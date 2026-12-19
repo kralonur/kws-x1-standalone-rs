@@ -150,6 +150,98 @@ fn cancelled_rescan_discards_the_previous_afc_adapter() {
     assert_eq!(input.qc_request(), None);
 }
 
+fn silent_scan() -> Navigation {
+    let mut nav = Navigation::new(CHARGER, Settings::default());
+    nav.set_selectable(true);
+    nav.set_cable_test(true, false);
+    let saved = hold_ok(&mut nav).0.settings;
+    let mut nav = Navigation::new(Page::resume(saved.resume.unwrap(), true), saved);
+    nav.set_silent(true, false);
+    nav
+}
+
+// An early D− timeout must not permanently skip QC while the source can
+// still be offering PD. No voltage request is authorized during the wait.
+#[test]
+fn early_no_entry_in_a_silent_scan_releases_the_lines_before_one_retry() {
+    let mut nav = silent_scan();
+    // Neither a missing initial short nor a late timeout warrants a retry.
+    for (settled, failure) in [(false, Failure::NotDcp), (true, Failure::NoEntry)] {
+        let mut other = nav;
+        other.set_silent(true, settled);
+        other.finish_scan(QcFindings::Failed(failure));
+        assert!(matches!(
+            other.update(0).0.qc_request(),
+            Some(QcTarget::Scp(_))
+        ));
+    }
+
+    let missed = QcFindings::Failed(Failure::NoEntry);
+    nav.finish_scan(missed);
+    let waiting = nav.update(0).0;
+    assert_eq!(waiting.qc_request(), None);
+    assert_eq!(waiting.page, Page::resume(Screen::Qc2, true));
+    assert_eq!(waiting.settings.resume, Some(Screen::Qc2));
+    assert_eq!(waiting.settings.qc_findings, Some(missed));
+
+    // The old failed status can be sampled again. Neither it nor an
+    // early Off can rearm QC or start SCP.
+    nav.finish_scan(missed);
+    nav.qc_released();
+    assert_eq!(nav.update(0).0.qc_request(), None);
+    let mut cancelled = nav;
+    for _ in 0..DEFAULT_THRESHOLD {
+        cancelled.update(BACK);
+    }
+    let stopped = cancelled.update(0).0;
+    assert_eq!(stopped.settings.next_boot, NextBoot::Normal);
+    assert_eq!(stopped.qc_request(), None);
+
+    nav.set_silent(true, true);
+    nav.finish_scan(missed);
+    assert_eq!(nav.update(0).0.qc_request(), None);
+    nav.qc_released();
+    let retry = nav.update(0).0;
+    assert_eq!(retry.qc_request(), Some(QcTarget::Detect));
+    assert_eq!(retry.settings.resume, Some(Screen::Scp));
+    nav.finish_probe(REPORT);
+    nav.finish_scan(QcFindings::Detected(REPORT));
+    let scp = nav.update(0).0;
+    assert_eq!(scp.settings.qc_findings, Some(QcFindings::Detected(REPORT)));
+    assert!(matches!(scp.qc_request(), Some(QcTarget::Scp(_))));
+}
+
+// A source restart must not spend the retry during another PD offer.
+// A second restart must not trap the meter in the countdown.
+#[test]
+fn power_loss_can_resume_the_qc_wait_only_once() {
+    let mut nav = silent_scan();
+    let missed = QcFindings::Failed(Failure::NoEntry);
+    nav.finish_scan(missed);
+    let waiting = nav.update(0).0;
+    let saved = Settings::decode(waiting.settings.persistent().encode()).unwrap();
+    let mut rebooted = Navigation::new(Page::resume(saved.resume.unwrap(), true), saved);
+    rebooted.set_silent(true, false);
+    rebooted.qc_released();
+    let resumed = rebooted.update(0).0;
+    assert_eq!(resumed.qc_request(), None);
+    assert_eq!(resumed.page, waiting.page);
+    assert_eq!(resumed.settings.resume, Some(Screen::Scp));
+    let mut interrupted = Navigation::new(Page::resume(Screen::Scp, true), resumed.settings);
+    assert!(matches!(
+        interrupted.update(0).0.qc_request(),
+        Some(QcTarget::Scp(_))
+    ));
+
+    rebooted.set_silent(true, true);
+    rebooted.qc_released();
+    assert_eq!(rebooted.update(0).0.qc_request(), Some(QcTarget::Detect));
+    rebooted.finish_scan(missed);
+    let failed = rebooted.update(0).0;
+    assert_eq!(failed.settings.qc_findings, Some(missed));
+    assert!(matches!(failed.qc_request(), Some(QcTarget::Scp(_))));
+}
+
 #[test]
 fn pd_full_scan_still_restarts_into_its_pd_stage() {
     let mut nav = Navigation::new(CHARGER, Settings::default());

@@ -45,6 +45,7 @@ fn qc2_pill(status: Status, request: Voltage) -> Option<(Voltage, &'static str, 
         Status::Active(voltage, None) => (voltage, "SENT", ORANGE),
         Status::AtTarget(voltage) => (voltage, "IN RANGE", CYAN),
         Status::Off
+        | Status::RetryIn(_)
         | Status::Stepping(_)
         | Status::Detecting(_)
         | Status::Detected(_)
@@ -529,6 +530,13 @@ pub fn draw_probe<D: Target>(target: &mut D, header: &Header<'_>, status: Status
             ("NO CHARGING PORT", "D+ and D- are not shorted", MAGENTA)
         }
         Status::Failed(Failure::NoEntry) => ("NO QUICK CHARGE", "D- stayed high", MAGENTA),
+        Status::RetryIn(seconds) => {
+            step = Label::new()
+                .push(b"Retrying QC in ")
+                .fixed(u32::from(seconds), 0)
+                .push(b"s");
+            ("D- STAYED HIGH", step.as_str(), ORANGE)
+        }
         Status::Detecting(stage) => (
             "TESTING THE CHARGER",
             match stage {

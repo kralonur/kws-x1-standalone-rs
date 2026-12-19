@@ -98,7 +98,7 @@ pub async fn run(
 /// (200 ms, USB PD Tables 7.10 and 7.12). This covers a full interval of
 /// tNoResponse (at most 5.5 s), not a guarantee that offers stop: a source
 /// may continue at tTypeCSendSourceCapIdle (§7.32.4).
-const SILENT_SETTLED: Duration = Duration::from_secs(10);
+pub(crate) const SILENT_SETTLED: Duration = Duration::from_secs(10);
 
 /// Bound the wait for a legacy supply to return to 5 V before any PHY
 /// writes. Same application budget as the single-wire shutdown.

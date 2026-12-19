@@ -541,7 +541,12 @@ pub async fn meter_task(
                     ripple_reading: ripple_reading.as_ref(),
                     ripple_reference,
                     ripple_clock_hz,
-                    qc_status,
+                    qc_status: if input.scan.waiting_for_qc_retry() {
+                        let wait = crate::pd_task::SILENT_SETTLED.as_secs();
+                        qc_drive::Status::RetryIn(wait.saturating_sub(now.as_secs()) as u8)
+                    } else {
+                        qc_status
+                    },
                     qc_findings,
                     carried_scp: &carried_scp,
                     carried_fcp,

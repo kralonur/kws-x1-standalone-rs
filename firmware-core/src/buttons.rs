@@ -1017,8 +1017,9 @@ impl Input {
         if self.passthrough || self.pd_active {
             return None;
         }
-        if let Some(target) = self.scan.qc_request() {
-            return Some(target);
+        // A paused scan owns the probe page but deliberately drives nothing.
+        if self.scan.is_running() {
+            return self.scan.qc_request();
         }
         match self.page {
             Page::Open(Open::Probe(_)) => Some(QcTarget::Detect),
@@ -1075,6 +1076,8 @@ pub struct Navigation {
     /// This boot keeps PD silent (`NextBoot::silent`): no session takes PD
     /// commands but the restart.
     silent: bool,
+    /// The silent boot is still inside the source's PD retry window.
+    pd_settling: bool,
     /// Last row the shown detail list can start at, as the renderer laid it
     /// out.
     list_end: u16,
@@ -1091,7 +1094,7 @@ impl Navigation {
         let mut navigation = Self::default();
         navigation.input.page = page;
         navigation.input.settings = settings;
-        navigation.input.scan = ChargerScan::from_boot(page, settings);
+        navigation.input.scan = ChargerScan::from_boot(page, &mut navigation.input.settings);
         navigation
     }
 
@@ -1169,6 +1172,7 @@ impl Navigation {
     /// later plug-in starts with PD again.
     pub fn set_silent(&mut self, silent: bool, settled: bool) {
         self.silent = silent;
+        self.pd_settling = silent && !settled;
         if settled && self.input.settings.next_boot == NextBoot::QuickCharge {
             self.input.settings.set_next_boot(NextBoot::Normal, None);
         }
@@ -1206,14 +1210,23 @@ impl Navigation {
         }
     }
 
-    /// Finish a Charger-page test's QC stage and advance to SCP.
+    /// Only a fresh idle driver can start another handshake. In particular,
+    /// a cached failure from before the wait must not end the retry.
+    pub fn qc_released(&mut self) {
+        if self.silent && !self.pd_settling {
+            self.input.scan.retry_qc(&mut self.input.settings);
+        }
+    }
+
+    /// Finish a Charger-page test's QC stage or defer one early entry miss.
     pub fn finish_scan(&mut self, findings: QcFindings) -> Option<PdCommand> {
         let next_scp = self.input.scp_attempt.wrapping_add(1);
-        if !self
-            .input
-            .scan
-            .finish_qc(&mut self.input.settings, findings, next_scp)
-        {
+        if !self.input.scan.finish_qc(
+            &mut self.input.settings,
+            findings,
+            self.pd_settling,
+            next_scp,
+        ) {
             return None;
         }
         if !self.input.scan.is_persisted() {

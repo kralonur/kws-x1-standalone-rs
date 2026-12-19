@@ -1243,6 +1243,7 @@ mod tests {
             ("qc3 untested", qc3_untested),
             ("probe", probe),
             ("probe no qc", probe_failed),
+            ("probe retry", probe_retry),
             ("scp", scp),
             ("scp output", scp_output),
             ("scp failed", scp_failed),
@@ -1433,6 +1434,16 @@ mod tests {
             canvas,
             &tabs(Tab::Qc3, Level::Tabs, false, &mut strip),
             QcStatus::Detecting(qc_protocol::detect::Stage::StepUp(2)),
+        );
+        Ok(())
+    }
+
+    fn probe_retry(canvas: &mut Canvas) -> Result<()> {
+        let mut strip = Vec::new();
+        ui::draw_probe(
+            canvas,
+            &tabs(Tab::Qc2, Level::Tabs, false, &mut strip),
+            QcStatus::RetryIn(8),
         );
         Ok(())
     }

@@ -17,6 +17,9 @@ use crate::settings::{
     AfcFindings, FcpFindings, NextBoot, QcFindings, ScpFindings, Screen, Settings,
 };
 
+/// With the QC resume screen, this finding marks a pending entry retry.
+const EARLY_MISS: QcFindings = QcFindings::Failed(qc_protocol::qc2::Failure::NoEntry);
+
 /// Whether the scan stays in this boot or persists across a PD-silent reboot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScanMode {
@@ -32,6 +35,8 @@ pub enum ScanMode {
 pub enum ScanStage {
     /// Probing Quick Charge 2.0 / 3.0 on D+/D−.
     Qc,
+    /// Both lines released until the source has had time to give up on PD.
+    WaitForQcRetry,
     /// Probing Huawei SCP on D+/D−.
     Scp { attempt: u8 },
     /// Probing Huawei FCP on D+/D−.
@@ -81,9 +86,15 @@ pub enum ChargerScan {
 impl ChargerScan {
     /// Restore a persisted scan from boot settings (or a local Charger probe
     /// when constructed directly on its page), else start idle.
-    pub fn from_boot(page: Page, settings: Settings) -> Self {
+    pub fn from_boot(page: Page, settings: &mut Settings) -> Self {
         if let NextBoot::ScanQuickCharge { then_cable_test } = settings.next_boot {
             let stage = match settings.resume {
+                Some(Screen::Qc2) if settings.qc_findings == Some(EARLY_MISS) => {
+                    // Resume the wait once. If the source cycles power again
+                    // before it settles, keep the first result and move on.
+                    settings.resume = Some(Screen::Scp);
+                    ScanStage::WaitForQcRetry
+                }
                 Some(Screen::Scp) => ScanStage::Scp { attempt: 0 },
                 Some(Screen::Fcp) => ScanStage::Fcp { attempt: 0 },
                 Some(Screen::Afc) => ScanStage::Afc { attempt: 0 },
@@ -151,7 +162,7 @@ impl ChargerScan {
             return None;
         };
         Some(match stage {
-            ScanStage::Qc => match mode {
+            ScanStage::Qc | ScanStage::WaitForQcRetry => match mode {
                 ScanMode::Local => Page::Open(Open::Probe(QcPage::Charger)),
                 ScanMode::Persisted { .. } => Page::Open(Open::Probe(QcPage::Qc2)),
             },
@@ -168,11 +179,33 @@ impl ChargerScan {
         };
         Some(match stage {
             ScanStage::Qc => QcTarget::Detect,
+            ScanStage::WaitForQcRetry => return None,
             ScanStage::Scp { attempt } => QcTarget::Scp(attempt),
             ScanStage::Fcp { attempt } => QcTarget::Fcp(attempt),
             ScanStage::Afc { attempt } => QcTarget::AfcScan(attempt),
             ScanStage::CancellingAfc { attempt, .. } => QcTarget::AfcCancel(attempt),
         })
+    }
+
+    pub fn waiting_for_qc_retry(self) -> bool {
+        matches!(
+            self,
+            Self::Running {
+                stage: ScanStage::WaitForQcRetry,
+                ..
+            }
+        )
+    }
+
+    /// The silent wait elapsed and the line driver acknowledged release.
+    pub(crate) fn retry_qc(&mut self, settings: &mut Settings) {
+        if let Self::Running { stage, .. } = self
+            && *stage == ScanStage::WaitForQcRetry
+        {
+            // A reset during the second handshake must not start a third.
+            settings.resume = Some(Screen::Scp);
+            *stage = ScanStage::Qc;
+        }
     }
 
     /// Begin a local (non-PD) Charger scan in RAM.
@@ -193,12 +226,12 @@ impl ChargerScan {
         );
     }
 
-    /// Complete the QC stage and advance to SCP. Returns `false` if the scan
-    /// is not currently in `ScanStage::Qc`.
+    /// Returns true only when the QC stage advances to SCP.
     pub fn finish_qc(
         &mut self,
         settings: &mut Settings,
         findings: QcFindings,
+        pd_settling: bool,
         next_scp_attempt: u8,
     ) -> bool {
         let Self::Running {
@@ -208,6 +241,20 @@ impl ChargerScan {
         else {
             return false;
         };
+        // The first QC entry window can end during the source's PD retries.
+        // Save the miss without advancing past QC until the retry starts.
+        if pd_settling
+            && matches!(mode, ScanMode::Persisted { .. })
+            && findings == EARLY_MISS
+            && settings.qc_findings.is_none()
+        {
+            settings.qc_findings = Some(findings);
+            *self = Self::Running {
+                mode,
+                stage: ScanStage::WaitForQcRetry,
+            };
+            return false;
+        }
         settings.clear_findings();
         settings.qc_findings = Some(findings);
         if matches!(mode, ScanMode::Persisted { .. }) {

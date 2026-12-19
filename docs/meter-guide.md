@@ -683,8 +683,10 @@ the requests.
 - **`TESTING THE CHARGER`**: the test runs, with the step it is on
   (`Quick Charge handshake`, `asking for 9V`, `QC 3.0 continuous mode`,
   `QC 3.0 steps +0.40V`, `back to 5V`). It ends in `NO CHARGING PORT` /
-  `D+ and D- are not shorted` or `NO QUICK CHARGE` / `D- stayed high` when
-  the charger has no Quick Charge.
+  `D+ and D- are not shorted` or `NO QUICK CHARGE` / `D- stayed high` if the
+  meter cannot verify entry. During a full scan after leaving PD,
+  `D- STAYED HIGH` / `Retrying QC in …s` means the meter will try the
+  handshake once more. Keep the load disconnected. Back cancels the scan.
 - **Hint row**: `< > tabs  OK choose a voltage`, then while choosing
   `< > choose  OK request  BACK cancel`, and `< > tabs  OK change` once a
   request runs. Until the charger follows it: `< > tabs  handshake`,
