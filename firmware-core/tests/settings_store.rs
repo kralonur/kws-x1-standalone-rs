@@ -774,6 +774,55 @@ fn timer_mode_survives_reopening_and_a_new_sector() {
     assert_eq!(Store::open().1, Some(Settings::default()));
 }
 
+// A full scan changes stage and reboots before the user can save a Charger
+// snapshot. Neither a missed handshake nor a timeout rules out support.
+#[test]
+fn scan_preserves_inconclusive_probe_reasons_only_for_this_attachment() {
+    use firmware_core::settings::{FcpFindings, NextBoot, ScpFindings, Screen, Settings};
+    use firmware_core::single_wire::Failure;
+    use settings_store::Store;
+    use single_wire_protocols::Error;
+
+    let _turn = flash_turn();
+    flash::reset(flash::BLANK, usize::MAX);
+    let (mut store, _) = Store::open();
+    let scan = Settings {
+        next_boot: NextBoot::ScanQuickCharge {
+            then_cable_test: false,
+        },
+        resume: Some(Screen::Fcp),
+        scp_findings: Some(ScpFindings::failed(Failure::NoRelease)),
+        ..Default::default()
+    };
+    assert!(store.save(scan));
+    let (mut store, mut resumed) = Store::open_for_boot();
+    assert_eq!(
+        resumed.scp_findings,
+        Some(ScpFindings::Failed(Failure::NoRelease))
+    );
+    resumed.fcp_findings = Some(FcpFindings::failed(Failure::Silent));
+    resumed.set_next_boot(NextBoot::ScanPd, None);
+    assert!(store.save(resumed));
+    let (mut store, results) = Store::open_for_boot();
+    assert_eq!(results.scp_findings, scan.scp_findings);
+    assert_eq!(
+        results.fcp_findings,
+        Some(FcpFindings::Failed(Failure::Silent))
+    );
+    assert_eq!(results.scp_ratings, None);
+
+    assert!(store.save(Settings::default()));
+    assert_eq!(Store::open().1, Some(Settings::default()));
+    assert_eq!(
+        ScpFindings::failed(Failure::Wire(Error::NotScp)),
+        ScpFindings::Absent
+    );
+    assert_eq!(
+        FcpFindings::failed(Failure::Wire(Error::NotFcp)),
+        FcpFindings::Absent
+    );
+}
+
 // A half-written ratings group must not display a mix of two chargers' limits.
 #[test]
 fn scp_ratings_survive_reboot_but_an_incomplete_group_is_not_reported() {

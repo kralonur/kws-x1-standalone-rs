@@ -9,10 +9,12 @@ pub(super) fn single_wire_error(error: firmware_core::single_wire::Failure) -> &
     use single_wire_protocols::Error;
     match error {
         Failure::Entry => "LEGACY ENTRY FAILED",
+        Failure::NoShort => "D- DID NOT FOLLOW D+",
+        Failure::NoRelease => "D- STAYED HIGH",
         Failure::DriveLevel => "LINE LEVEL CHECK FAILED",
         Failure::Vbus => "VBUS CHECK FAILED",
         Failure::Clock => "MICROSECOND CLOCK FAILED",
-        Failure::Silent => "NO DIGITAL RESPONSE",
+        Failure::Silent => "FIRST EXCHANGE TIMEOUT",
         Failure::Control(error) => match error {
             single_wire_protocols::control::ControlError::Wire(error) => {
                 single_wire_error(Failure::Wire(error))
@@ -24,7 +26,7 @@ pub(super) fn single_wire_error(error: firmware_core::single_wire::Failure) -> &
         Failure::Wire(error) => match error {
             Error::Transport(never) => match never {},
             Error::Timing => "EDGE TIMING FAILED",
-            Error::Timeout => "NO DIGITAL RESPONSE",
+            Error::Timeout => "TRANSACTION TIMEOUT",
             Error::Framing => "INVALID SYNC OR PING",
             Error::Parity => "PARITY CHECK FAILED",
             Error::Crc => "CRC CHECK FAILED",
@@ -124,9 +126,11 @@ pub fn scp_charger_lines(
                 line(b"RATINGS NOT AVAILABLE");
             }
         }
-        Some(ScpFindings::Unverified) => {
+        Some(ScpFindings::Unverified | ScpFindings::Failed(_)) => {
             line(b"SCP NOT VERIFIED");
-            if let Some(firmware_core::single_wire::Status::Failed(error)) = status {
+            if let Some(ScpFindings::Failed(error)) = findings {
+                line(single_wire_error(error).as_bytes());
+            } else if let Some(firmware_core::single_wire::Status::Failed(error)) = status {
                 line(single_wire_error(error).as_bytes());
             }
             line(b"SUPPORT NOT DETERMINED");
@@ -145,7 +149,8 @@ pub fn scp_charger_lines(
 }
 
 /// The charger page's FCP section, after SCP's and laid out the same: the
-/// test's findings, with the voltages and the reason when this boot ran it.
+/// test's findings and any saved failure, with the full list of voltages
+/// when this boot ran it.
 pub fn fcp_charger_lines(
     findings: Option<FcpFindings>,
     adapter: Option<single_wire_protocols::fcp::Adapter>,
@@ -196,9 +201,11 @@ pub fn fcp_charger_lines(
                 line(power.as_str().as_bytes());
             }
         }
-        Some(FcpFindings::Unverified) => {
+        Some(FcpFindings::Unverified | FcpFindings::Failed(_)) => {
             line(b"FCP NOT VERIFIED");
-            if let Some(failure) = failure {
+            if let Some(FcpFindings::Failed(error)) = findings {
+                line(single_wire_error(error).as_bytes());
+            } else if let Some(failure) = failure {
                 line(failure.as_bytes());
             }
             line(b"SUPPORT NOT DETERMINED");

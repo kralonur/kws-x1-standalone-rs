@@ -6,6 +6,7 @@ use firmware_core::calibration::{FIELDS, Found};
 use firmware_core::settings::{
     AfcFindings, FcpFindings, NextBoot, ScpFindings, Settings, TimerMode,
 };
+use firmware_core::single_wire::Failure;
 use single_wire_protocols::scp::Capabilities;
 
 use crate::flash::{
@@ -29,7 +30,8 @@ const SEAL_OFFSET: usize = 4;
 /// SCP rating record: tag in bits 31..24, field index in 23..16, and
 /// the reported u16 value in 15..0 (zero for an absent optional rating).
 const SCP_TAG: u32 = 0x53;
-/// A reserved field index invalidates the rating group.
+/// A reserved field index invalidates the rating group. Its unused low
+/// byte carries the failure code plus one (zero for an ordinary clear).
 const SCP_CLEAR: usize = 0xff;
 /// Four range bounds, two steps, and rated power.
 const SCP_FIELDS: usize = 7;
@@ -51,6 +53,14 @@ fn single_records(settings: Settings) -> [u32; SINGLES] {
     records
 }
 
+/// A failed probe has a reason instead of a ratings group.
+fn scp_evidence(settings: Settings) -> Option<Result<Capabilities, Failure>> {
+    match settings.scp_findings {
+        Some(ScpFindings::Failed(error)) => Some(Err(error)),
+        _ => settings.scp_ratings.map(Ok),
+    }
+}
+
 /// Where the next record goes, and what was last attempted versus verified.
 pub struct Store {
     /// Sector base and next record (the sector end when full).
@@ -58,7 +68,7 @@ pub struct Store {
     attempted: Settings,
     /// Last verified single-word records on flash, matching [`single_records`].
     saved_records: [u32; SINGLES],
-    saved_scp_ratings: Option<Capabilities>,
+    saved_scp: Option<Result<Capabilities, Failure>>,
     status: Status,
 }
 
@@ -68,6 +78,7 @@ struct Records {
     settings: Option<Settings>,
     calibration: Found,
     scp_ratings: Option<Capabilities>,
+    scp_failure: Option<Failure>,
     fcp: Option<Option<FcpFindings>>,
     afc: Option<Option<AfcFindings>>,
     timer: Option<TimerMode>,
@@ -92,6 +103,10 @@ impl Records {
         .then(|| Settings {
             calibration: self.calibration.calibration(),
             scp_ratings: self.scp_ratings,
+            scp_findings: match (self.settings.and_then(|s| s.scp_findings), self.scp_failure) {
+                (Some(ScpFindings::Unverified), Some(error)) => Some(ScpFindings::Failed(error)),
+                (findings, _) => findings,
+            },
             fcp_findings: self.fcp.flatten(),
             afc_findings: self.afc.flatten(),
             timer_mode: self.timer.unwrap_or_default(),
@@ -117,6 +132,11 @@ fn scan(base: usize, found: &mut Records) -> usize {
             let field = (word >> 16 & 0xff) as usize;
             if field == 0 || field == SCP_CLEAR {
                 found.scp_ratings = None;
+                found.scp_failure = if field == SCP_CLEAR && check == !word {
+                    Failure::from_saved_code(word as u8)
+                } else {
+                    None
+                };
                 next_rating = 0;
             }
             // Only a complete, consecutive group can supply ratings.
@@ -151,6 +171,9 @@ fn scan(base: usize, found: &mut Records) -> usize {
                 } else if let Some(settings) = Settings::decode(word) {
                     if settings.scp_findings != Some(ScpFindings::Confirmed) {
                         found.scp_ratings = None;
+                    }
+                    if settings.scp_findings != Some(ScpFindings::Unverified) {
+                        found.scp_failure = None;
                     }
                     found.settings = Some(settings);
                 }
@@ -245,7 +268,7 @@ fn legacy(skip: Option<usize>) -> (Records, Option<(usize, usize)>) {
     (found, next)
 }
 
-/// Clearing a silent scan may also clear FCP, AFC and the ratings group.
+/// Clearing a silent scan may also clear FCP, AFC and SCP ratings or failure.
 /// Leave room for all those records, not just the boot-mode word.
 fn clear_slots(settings: Settings) -> usize {
     if !settings.next_boot.silent() {
@@ -253,7 +276,7 @@ fn clear_slots(settings: Settings) -> usize {
     }
     1 + usize::from(settings.fcp_findings.is_some())
         + usize::from(settings.afc_findings.is_some())
-        + usize::from(settings.scp_ratings.is_some())
+        + usize::from(scp_evidence(settings).is_some())
 }
 
 impl Store {
@@ -273,7 +296,7 @@ impl Store {
             next,
             attempted,
             saved_records: single_records(attempted),
-            saved_scp_ratings: attempted.scp_ratings,
+            saved_scp: scp_evidence(attempted),
             status: Status::Saved,
         };
         (store, loaded)
@@ -306,7 +329,7 @@ impl Store {
     /// latest legacy claim still depends on.
     fn obsolete(&self, base: usize) -> bool {
         let saved = legacy(Some(base)).0.loaded().unwrap_or_default();
-        single_records(saved) == self.saved_records && saved.scp_ratings == self.saved_scp_ratings
+        single_records(saved) == self.saved_records && scp_evidence(saved) == self.saved_scp
     }
 
     fn pair(&self, active: usize) -> Result<Pair, Status> {
@@ -429,9 +452,10 @@ impl Store {
         }
         let word_clears_scp = singles[0] != self.saved_records[0]
             && settings.scp_findings != Some(ScpFindings::Confirmed);
-        let scp_dirty = settings.scp_ratings != self.saved_scp_ratings
-            || (word_clears_scp && settings.scp_ratings.is_some());
-        if let Some(cap) = settings.scp_ratings {
+        let evidence = scp_evidence(settings);
+        let scp_dirty =
+            evidence != self.saved_scp || (word_clears_scp && settings.scp_ratings.is_some());
+        if let Some(Ok(cap)) = evidence {
             let ratings = [
                 cap.min_mv,
                 cap.max_mv,
@@ -448,7 +472,11 @@ impl Store {
                 );
             }
         } else {
-            push(SCP_TAG << 24 | (SCP_CLEAR as u32) << 16, scp_dirty);
+            let reason = match evidence {
+                Some(Err(error)) => error.saved_code(),
+                _ => 0,
+            };
+            push(SCP_TAG << 24 | (SCP_CLEAR as u32) << 16 | reason, scp_dirty);
         }
         let all = &all[..all_count];
         let changed = &changed[..changed_count];
@@ -483,7 +511,7 @@ impl Store {
             }
         }
         self.saved_records = singles;
-        self.saved_scp_ratings = settings.scp_ratings;
+        self.saved_scp = evidence;
         self.status = Status::Saved;
         true
     }

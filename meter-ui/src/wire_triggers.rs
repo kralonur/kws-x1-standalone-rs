@@ -190,7 +190,7 @@ pub fn draw_scp<D: Target>(target: &mut D, header: &Header<'_>, scp: &Scp) {
             target,
             match findings {
                 Some(ScpFindings::Confirmed) => "SCP DETECTED",
-                Some(ScpFindings::Unverified) => "SCP NOT VERIFIED",
+                Some(ScpFindings::Unverified | ScpFindings::Failed(_)) => "SCP NOT VERIFIED",
                 Some(ScpFindings::Absent) => "NO SCP",
                 None => "SCP NOT TESTED",
             },
@@ -316,6 +316,7 @@ pub fn draw_afc<D: Target>(target: &mut D, header: &Header<'_>, page: &Afc) {
 
 /// What tells the fixed-voltage single-wire tabs apart.
 struct WireText {
+    protocol: firmware_core::single_wire::Protocol,
     accent: Rgb565,
     pd: &'static str,
     switch: &'static str,
@@ -327,6 +328,7 @@ struct WireText {
 }
 
 const FCP_TEXT: WireText = WireText {
+    protocol: firmware_core::single_wire::Protocol::Fcp,
     accent: FCP_ACCENT,
     pd: "PD must stop before FCP detection",
     switch: "< > tabs  OK switch to FCP detection",
@@ -338,6 +340,7 @@ const FCP_TEXT: WireText = WireText {
 };
 
 const AFC_TEXT: WireText = WireText {
+    protocol: firmware_core::single_wire::Protocol::Afc,
     accent: AFC_ACCENT,
     pd: "PD must stop before AFC detection",
     switch: "< > tabs  OK switch to AFC detection",
@@ -405,7 +408,7 @@ fn draw_levels<D: Target>(target: &mut D, header: &Header<'_>, page: &Levels) {
         notice(
             target,
             match failure {
-                Some(error) if error.absent() => text.absent,
+                Some(error) if error.absent(text.protocol) => text.absent,
                 Some(_) => text.unverified,
                 None => text.untested,
             },

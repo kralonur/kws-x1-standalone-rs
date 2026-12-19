@@ -120,15 +120,7 @@ pub async fn button_task(
             )) => navigation.finish_fcp(attempt, FcpFindings::detected(adapter), Some(adapter)),
             Some(qc_drive::Status::Fcp(attempt, single_wire_drive::Status::Failed(failure))) => {
                 navigation.fail_fcp_output(attempt);
-                navigation.finish_fcp(
-                    attempt,
-                    if failure.absent() {
-                        FcpFindings::Absent
-                    } else {
-                        FcpFindings::Unverified
-                    },
-                    None,
-                )
+                navigation.finish_fcp(attempt, FcpFindings::failed(failure), None)
             }
             Some(qc_drive::Status::Afc(
                 attempt,
@@ -141,7 +133,7 @@ pub async fn button_task(
                 navigation.fail_afc_output(attempt);
                 navigation.finish_afc(
                     attempt,
-                    if failure.absent() {
+                    if failure.absent(single_wire_drive::Protocol::Afc) {
                         AfcFindings::Absent
                     } else {
                         AfcFindings::Unverified
@@ -150,14 +142,7 @@ pub async fn button_task(
             }
             Some(qc_drive::Status::Scp(attempt, single_wire_drive::Status::Failed(failure))) => {
                 navigation.fail_scp_output(attempt);
-                navigation.finish_scp(
-                    attempt,
-                    if failure.absent() {
-                        ScpFindings::Absent
-                    } else {
-                        ScpFindings::Unverified
-                    },
-                )
+                navigation.finish_scp(attempt, ScpFindings::failed(failure))
             }
             _ => None,
         };

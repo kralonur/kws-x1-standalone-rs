@@ -330,7 +330,10 @@ impl Run {
                 None => State::Failed(Failure::DriveLevel),
                 Some(lines) => match handshake.poll(now_ms, lines.dm_mv) {
                     Progress::Waiting(handshake) => State::Entering(handshake),
-                    Progress::Failed(_) => State::Failed(Failure::Entry),
+                    Progress::Failed(reason) => State::Failed(match reason {
+                        qc_protocol::qc2::Failure::NotDcp => Failure::NoShort,
+                        qc_protocol::qc2::Failure::NoEntry => Failure::NoRelease,
+                    }),
                     Progress::Ready(_) => {
                         drive.wire(dp, None);
                         State::Promoting(now_ms)

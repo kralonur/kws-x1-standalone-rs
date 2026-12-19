@@ -55,41 +55,6 @@ fn qc_offer(values: &mut Values, qc: QcOffer) {
     }));
 }
 
-fn wire_error(error: single_wire_protocols::Error<core::convert::Infallible>) -> u8 {
-    use single_wire_protocols::Error;
-    match error {
-        Error::Transport(never) => match never {},
-        Error::Timing => 0,
-        Error::Timeout => 1,
-        Error::Framing => 2,
-        Error::Parity => 3,
-        Error::Crc => 4,
-        Error::Nack => 5,
-        Error::Ack => 6,
-        Error::NotScp => 7,
-        Error::NotFcp => 8,
-    }
-}
-
-/// A single-wire failure: its kind in the high nibble, a wire error in the
-/// low one. Request errors all read the same on screen.
-fn wire_failure(failure: firmware_core::single_wire::Failure) -> u8 {
-    use firmware_core::single_wire::Failure;
-    use single_wire_protocols::control::ControlError;
-    match failure {
-        Failure::Entry => 0,
-        Failure::DriveLevel => 1,
-        Failure::Vbus => 2,
-        Failure::Clock => 3,
-        Failure::Silent => 4,
-        Failure::Wire(error) => 0x10 | wire_error(error),
-        Failure::Control(ControlError::Wire(error)) => 0x20 | wire_error(error),
-        Failure::Control(ControlError::Request(_)) => 0x30,
-        Failure::Control(ControlError::Readback) => 0x31,
-        Failure::Control(ControlError::Protection) => 0x32,
-    }
-}
-
 /// A single-wire status as a tag and failure. The pages draw the output
 /// and adapter only from their own fields, so neither is kept.
 fn wire_status(values: &mut Values, status: Option<firmware_core::single_wire::Status>) {
@@ -102,7 +67,7 @@ fn wire_status(values: &mut Values, status: Option<firmware_core::single_wire::S
         Some(Status::Output { applied, .. }) => (4 + applied as u8, 0),
         Some(Status::Stopping) => (6, 0),
         Some(Status::Stopped | Status::AfcScanned(_)) => (7, 0),
-        Some(Status::Failed(failure)) => (8, wire_failure(failure)),
+        Some(Status::Failed(failure)) => (8, failure.code()),
     };
     values.u8(tag).u8(failure);
 }
@@ -189,7 +154,7 @@ pub fn record_scp(snapshot: &mut Snapshot, page: &Scp) {
     values
         .u8(page.probing as u8)
         .u8(page.mode as u8)
-        .u8(option(page.findings.map(|f| f as u8)));
+        .u8(option(page.findings.map(|f| f.snapshot_code())));
     wire_status(&mut values, page.status);
     scp_adapter(
         &mut values,

@@ -1899,6 +1899,19 @@ mod tests {
         assert!(!text.contains("AFC DETECTED"));
     }
 
+    // After the PD restart there is no live status to explain a failed probe.
+    #[test]
+    fn charger_keeps_probe_reasons_without_live_status() {
+        use firmware_core::settings::FcpFindings;
+        use firmware_core::single_wire::Failure;
+        let scp = ui::scp_charger_lines(Some(ScpFindings::failed(Failure::NoShort)), None, None);
+        assert!(scp[1].starts_with(b"SCP NOT VERIFIED"));
+        assert!(scp[2].starts_with(b"D- DID NOT FOLLOW D+"));
+        let fcp = ui::fcp_charger_lines(Some(FcpFindings::failed(Failure::Silent)), None, None);
+        assert!(fcp[1].starts_with(b"FCP NOT VERIFIED"));
+        assert!(fcp[2].starts_with(b"FIRST EXCHANGE TIMEOUT"));
+    }
+
     #[test]
     fn scp_display_distinguishes_evidence_from_an_output_contract() {
         for (findings, expected) in [

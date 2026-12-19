@@ -26,7 +26,10 @@ pub const DEFAULT_VBUS_MV: core::ops::RangeInclusive<u16> = 4_500..=5_500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
+    /// Older snapshots did not distinguish the two entry failures.
     Entry,
+    NoShort,
+    NoRelease,
     DriveLevel,
     Vbus,
     Clock,
@@ -37,20 +40,106 @@ pub enum Failure {
 }
 
 impl Failure {
-    /// The adapter showed it lacks the protocol: no BC1.2 short or no
-    /// reaction to the entry handshake, no answer at all, a type that is not
-    /// programmable or no FCP voltages. Other failures leave support
-    /// undetermined.
-    pub fn absent(self) -> bool {
+    /// A missed entry or first register read is not a negative register
+    /// response. AFC tests a ping sequence rather than reading registers.
+    pub fn absent(self, protocol: Protocol) -> bool {
+        use single_wire_protocols::Error;
         matches!(
-            self,
-            Self::Entry
-                | Self::Silent
-                | Self::Wire(
-                    single_wire_protocols::Error::NotScp | single_wire_protocols::Error::NotFcp
+            (protocol, self),
+            (Protocol::Scp, Self::Wire(Error::NotScp))
+                | (Protocol::Fcp, Self::Wire(Error::NotFcp))
+                | (
+                    Protocol::Afc,
+                    Self::Entry | Self::NoShort | Self::NoRelease | Self::Silent
                 )
         )
     }
+
+    /// Flash reserves zero for older scans without a failure reason.
+    pub fn saved_code(self) -> u32 {
+        u32::from(self.code()) + 1
+    }
+
+    pub fn from_saved_code(code: u8) -> Option<Self> {
+        Self::from_code(code.checked_sub(1)?)
+    }
+
+    /// A single-wire failure: its kind in the high nibble, a wire error in the
+    /// low one. Request errors all read the same on screen.
+    pub fn code(self) -> u8 {
+        use single_wire_protocols::control::ControlError;
+        match self {
+            Failure::Entry => 0,
+            Failure::DriveLevel => 1,
+            Failure::Vbus => 2,
+            Failure::Clock => 3,
+            Failure::Silent => 4,
+            Failure::NoShort => 5,
+            Failure::NoRelease => 6,
+            Failure::Wire(error) => 0x10 | error_code(error),
+            Failure::Control(ControlError::Wire(error)) => 0x20 | error_code(error),
+            Failure::Control(ControlError::Request(_)) => 0x30,
+            Failure::Control(ControlError::Readback) => 0x31,
+            Failure::Control(ControlError::Protection) => 0x32,
+        }
+    }
+
+    /// Decode a snapshot or saved scan failure. Code zero is the old
+    /// undifferentiated entry failure.
+    pub fn from_code(code: u8) -> Option<Self> {
+        use single_wire_protocols::control::{ControlError, RequestError};
+        Some(match (code >> 4, code & 0xf) {
+            (0, kind) => *[
+                Self::Entry,
+                Self::DriveLevel,
+                Self::Vbus,
+                Self::Clock,
+                Self::Silent,
+                Self::NoShort,
+                Self::NoRelease,
+            ]
+            .get(usize::from(kind))?,
+            (1, error) => Self::Wire(wire_error(error)?),
+            (2, error) => Self::Control(ControlError::Wire(wire_error(error)?)),
+            (3, 0) => Self::Control(ControlError::Request(RequestError::Range)),
+            (3, 1) => Self::Control(ControlError::Readback),
+            (3, 2) => Self::Control(ControlError::Protection),
+            _ => return None,
+        })
+    }
+}
+
+fn error_code(error: single_wire_protocols::Error<core::convert::Infallible>) -> u8 {
+    use single_wire_protocols::Error;
+    match error {
+        Error::Transport(never) => match never {},
+        Error::Timing => 0,
+        Error::Timeout => 1,
+        Error::Framing => 2,
+        Error::Parity => 3,
+        Error::Crc => 4,
+        Error::Nack => 5,
+        Error::Ack => 6,
+        Error::NotScp => 7,
+        Error::NotFcp => 8,
+    }
+}
+
+fn wire_error(code: u8) -> Option<single_wire_protocols::Error<core::convert::Infallible>> {
+    use single_wire_protocols::Error;
+    [
+        Error::Timing,
+        Error::Timeout,
+        Error::Framing,
+        Error::Parity,
+        Error::Crc,
+        Error::Nack,
+        Error::Ack,
+        Error::NotScp,
+        Error::NotFcp,
+    ]
+    .get(usize::from(code))
+    .copied()
 }
 
 /// The single-wire protocol a trigger runs.

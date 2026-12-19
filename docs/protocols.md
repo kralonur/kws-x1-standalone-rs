@@ -56,7 +56,9 @@ Even after successful detection, the meter checks D+ and D− again before
 activating the output. `LINE LEVEL CHECK FAILED` means the meter could not
 read the lines, D+ was outside 2.6–3.0 V, or idle D− was above 0.6 V.
 The meter stops before sending the output request. Neither `EDGE TIMING FAILED`
-nor `NO DIGITAL RESPONSE` proves that the charger lacks SCP.
+nor `FIRST EXCHANGE TIMEOUT` proves that the charger lacks SCP. The
+Charger snapshot keeps the reason for an inconclusive SCP or FCP probe
+even after the scan restarts into PD.
 
 The portable detector lives in the `scp` module of `single-wire-protocols`
 in the charging-protocols workspace. Its source is selected in the root
@@ -110,7 +112,7 @@ sends AFC's 5 V request (`0x08`) over the same electrical interface, but
 with AFC-specific framing. Detection requires the complete response-ping
 sequence, not just one ping. As in Samsung's driver, response data is skipped
 rather than interpreted as an acknowledgement or capability byte. Nothing
-answering the initial ping shows `NO AFC` with `NO DIGITAL RESPONSE`; an
+answering the initial ping shows `NO AFC` with `FIRST EXCHANGE TIMEOUT`; an
 incomplete exchange leaves support unverified. Back stops the probe. The
 result also shows on the Charger page. In Full Scan, after FCP, a successful
 5 V exchange is followed by separate 9 V and 12 V requests, checked against
