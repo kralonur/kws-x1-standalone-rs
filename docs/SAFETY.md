@@ -142,10 +142,14 @@ unanswered absolute writes (never a NACK), and ends on any mismatch,
 fault or missed setpoint by releasing the lines to the charger's D+
 protection and 2 s watchdog. A stop restores ordinary output mode and holds
 the lines from Quick Charge until VBUS is back at 5 V, for at most 4 s.
-A ping alone is not identification. The adapter verifies 5 V before
-entry, checks its D+ drive at 2.6–3.0 V and D− idle low before transmitting,
-and verifies 5 V after releasing the lines. The opposite D+ resistor-pair
-encoding is not assumed correct: the ADC gate must validate it each attempt.
+A ping alone is not identification. For SCP and FCP the meter verifies
+5 V before entry and after releasing the lines. It checks default VBUS,
+D+ at 2.6–3.0 V and D− idle low on each detection step that transmits.
+Only a timeout without a single D− high sample on the first step permits
+another group of three discovery pings. The meter yields between groups,
+so cancellation and the electrical checks still apply. The opposite D+
+resistor-pair encoding is not assumed correct: the ADC gate must validate
+it each attempt.
 
 This AFC path performs no register reads: detection sends the 5 V request, which a
 charger already at its default output keeps, and VBUS must still be at 5 V

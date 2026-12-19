@@ -21,6 +21,13 @@ checks its D+ drive against 2.6–3.0 V, then reads adapter type 0x7E, with
 three attempts. Rated power is shown only when the charger reports it. Back
 stops the probe.
 
+For SCP and FCP, initial discovery can send up to six unanswered pings
+([draft Appendix B](https://qxb-img-osscache.qixin.com/standards/cffee4628ca228767edbc6482c25ca32.pdf),
+Table B.4, `Nretry`). If the first three time out without any D− high
+sample, the meter yields, checks VBUS and both lines again, then tries
+one more group. Even a partial reply prevents that extra group. This does
+not add retries to register commands or AFC.
+
 ### Output control
 
 When the charger reports complete ratings (voltage and current ranges, both

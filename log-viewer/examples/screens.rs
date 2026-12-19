@@ -1246,7 +1246,15 @@ mod tests {
             ("probe retry", probe_retry),
             ("scp", scp),
             ("scp output", scp_output),
-            ("scp failed", scp_failed),
+            ("scp failed", |canvas| {
+                scp_failed(
+                    canvas,
+                    single_wire_drive::Failure::Wire(single_wire_protocols::Error::Crc),
+                )
+            }),
+            ("scp no ping", |canvas| {
+                scp_failed(canvas, single_wire_drive::Failure::NoPing)
+            }),
             ("scp probing", scp_probing),
             ("fcp", fcp),
             ("fcp choosing", fcp_choosing),
@@ -1493,16 +1501,14 @@ mod tests {
         )
     }
 
-    fn scp_failed(canvas: &mut Canvas) -> Result<()> {
+    fn scp_failed(canvas: &mut Canvas, failure: single_wire_drive::Failure) -> Result<()> {
         scp_page(
             canvas,
             ui::Scp {
                 probing: false,
                 mode: QcMode::Plain,
                 findings: Some(ScpFindings::Unverified),
-                status: Some(single_wire_drive::Status::Failed(
-                    single_wire_drive::Failure::Wire(single_wire_protocols::Error::Crc),
-                )),
+                status: Some(single_wire_drive::Status::Failed(failure)),
                 selection: None,
                 focus: None,
                 active: false,
@@ -1954,6 +1960,9 @@ mod tests {
         let fcp = ui::fcp_charger_lines(Some(FcpFindings::failed(Failure::Silent)), None, None);
         assert!(fcp[1].starts_with(b"FCP NOT VERIFIED"));
         assert!(fcp[2].starts_with(b"FIRST EXCHANGE TIMEOUT"));
+        let silent = ui::fcp_charger_lines(Some(FcpFindings::failed(Failure::NoPing)), None, None);
+        assert!(silent[1].starts_with(b"FCP NOT VERIFIED"));
+        assert!(silent[2].starts_with(b"NO PING RESPONSE"));
     }
 
     #[test]

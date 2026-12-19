@@ -811,6 +811,15 @@ fn scan_preserves_inconclusive_probe_reasons_only_for_this_attachment() {
     );
     assert_eq!(results.scp_ratings, None);
 
+    // A silent discovery must not inherit the previous exchange timeout.
+    let silent = Settings {
+        scp_findings: Some(ScpFindings::failed(Failure::NoPing)),
+        fcp_findings: Some(FcpFindings::failed(Failure::NoPing)),
+        ..results
+    };
+    assert!(store.save(silent));
+    assert_eq!(Store::open_for_boot().1, silent);
+
     assert!(store.save(Settings::default()));
     assert_eq!(Store::open().1, Some(Settings::default()));
     assert_eq!(

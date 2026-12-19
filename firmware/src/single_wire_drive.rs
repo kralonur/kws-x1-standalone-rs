@@ -7,7 +7,7 @@ use core::ops::RangeInclusive;
 use cortex_m::peripheral::{DWT, SYST};
 use qc_protocol::qc2::{Handshake, Level, Progress};
 use single_wire_protocols::{
-    Transport, afc,
+    Error, Transport, afc,
     control::{ControlError, RequestError},
     fcp,
 };
@@ -74,24 +74,33 @@ impl Detection {
         }
     }
 
-    /// The adapter answered, so a later timeout is not silence.
-    fn answered(&self) -> bool {
-        match self {
+    fn poll(&mut self, phy: &mut Phy<'_>, first: bool) -> Result<Option<Adapter>, Failure> {
+        let result = match self {
+            Self::Scp(detection) => detection.poll(phy).map(|a| a.map(Adapter::Scp)),
+            Self::Fcp(detection) => detection.poll(phy).map(|a| a.map(Adapter::Fcp)),
+            Self::Afc(detection) => detection.poll(phy).map(|a| a.map(Adapter::Afc)),
+        };
+        let Err(Error::Timeout) = result else {
+            return result.map_err(Failure::Wire);
+        };
+
+        let answered = match self {
             Self::Scp(detection) => detection.answered(),
             Self::Fcp(detection) => detection.answered(),
-            Self::Afc(detection) => detection.answered(),
+            Self::Afc(_) => return Err(Failure::Silent),
+        };
+        if answered {
+            Err(Failure::Wire(Error::Timeout))
+        } else if phy.saw_high {
+            Err(Failure::Silent)
+        } else if first {
+            // Table B.4 Nretry: five retries on initial discovery. A silent
+            // poll sends three pings. Yield before one more group; no D−
+            // high means no register command could have been sent yet.
+            Ok(None)
+        } else {
+            Err(Failure::NoPing)
         }
-    }
-
-    fn poll(
-        &mut self,
-        phy: &mut Phy<'_>,
-    ) -> Result<Option<Adapter>, single_wire_protocols::Error<Infallible>> {
-        Ok(match self {
-            Self::Scp(detection) => detection.poll(phy)?.map(Adapter::Scp),
-            Self::Fcp(detection) => detection.poll(phy)?.map(Adapter::Fcp),
-            Self::Afc(detection) => detection.poll(phy)?.map(Adapter::Afc),
-        })
     }
 }
 
@@ -201,7 +210,10 @@ enum State {
     Entering(Handshake),
     Promoting(u64),
     /// Identification and ratings, one register read per step.
-    Detecting(Detection),
+    Detecting {
+        detection: Detection,
+        first: bool,
+    },
     Checking(Adapter),
     Detected(Adapter),
     Output {
@@ -343,21 +355,30 @@ impl Run {
             State::Promoting(since) if now_ms.saturating_sub(since) < DP_SETTLE_MS => {
                 State::Promoting(since)
             }
-            State::Promoting(_) if !at_default => State::Failed(Failure::Vbus),
-            State::Promoting(_) if !valid_lines => State::Failed(Failure::DriveLevel),
-            State::Promoting(_) => State::Detecting(Detection::new(self.protocol)),
-            State::Detecting(mut detection) => {
-                let result = match Phy::new(drive, adc.dm_input(), dp) {
-                    Some(mut phy) => detection.poll(&mut phy).map_err(|error| match error {
-                        single_wire_protocols::Error::Timeout if !detection.answered() => {
-                            Failure::Silent
-                        }
-                        error => Failure::Wire(error),
-                    }),
-                    None => Err(Failure::Clock),
-                };
+            // The line task yields between steps. Check the measurements from
+            // the step that actually transmits, not just the end of promotion.
+            State::Promoting(_) | State::Detecting { .. } if !at_default => {
+                State::Failed(Failure::Vbus)
+            }
+            State::Promoting(_) | State::Detecting { .. } if !valid_lines => {
+                State::Failed(Failure::DriveLevel)
+            }
+            State::Promoting(_) => State::Detecting {
+                detection: Detection::new(self.protocol),
+                first: true,
+            },
+            State::Detecting {
+                mut detection,
+                first,
+            } => {
+                let result = Phy::new(drive, adc.dm_input(), dp)
+                    .ok_or(Failure::Clock)
+                    .and_then(|mut phy| detection.poll(&mut phy, first));
                 match result {
-                    Ok(None) => State::Detecting(detection),
+                    Ok(None) => State::Detecting {
+                        detection,
+                        first: false,
+                    },
                     Ok(Some(adapter)) => {
                         // Identification alone releases the lines. An output
                         // request keeps D+ asserted into the session.
@@ -476,7 +497,7 @@ impl Run {
         };
         match self.state {
             State::Releasing(_) | State::Entering(_) | State::Promoting(_) => Status::Entering,
-            State::Detecting(_) | State::Checking(_) => Status::Reading,
+            State::Detecting { .. } | State::Checking(_) => Status::Reading,
             State::Detected(adapter) => Status::Detected(adapter),
             State::Output {
                 ref session,
@@ -604,6 +625,8 @@ struct Phy<'a> {
     drive: &'a mut DataDrive,
     dp: WireDp,
     receiver: DmInput<'a>,
+    /// Any sampled D− high, even a malformed or incomplete response ping.
+    saw_high: bool,
     start: u32,
     cycles_per_us: u32,
     basepri: u8,
@@ -650,6 +673,7 @@ impl<'a> Phy<'a> {
             drive,
             dp,
             receiver,
+            saw_high: false,
             start,
             cycles_per_us,
             basepri,
@@ -664,7 +688,9 @@ impl Transport for Phy<'_> {
         Ok(())
     }
     fn sample(&mut self) -> Result<bool, Infallible> {
-        Ok(self.receiver.high())
+        let high = self.receiver.high();
+        self.saw_high |= high;
+        Ok(high)
     }
     fn now_us(&self) -> u32 {
         // A bounded detection finishes well before one 32-bit counter wrap.

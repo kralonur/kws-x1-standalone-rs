@@ -1033,8 +1033,10 @@ stays on **Charger** across the scan restart and appears in its snapshot:
 
 - `D- DID NOT FOLLOW D+`: the meter did not see the initial BC1.2 short.
 - `D- STAYED HIGH`: the meter saw the short but did not see D− stay low.
-- `FIRST EXCHANGE TIMEOUT`: entry succeeded, but the first register
-  transaction timed out after retries. This does not rule out SCP.
+- `NO PING RESPONSE`: entry succeeded, but the meter never sampled D− high
+  while waiting for the charger's discovery pings.
+- `FIRST EXCHANGE TIMEOUT`: the meter saw activity on D−, but the first
+  register exchange timed out. Older scans also used this for silence.
 - Other reasons identify a line, VBUS, timing or reply check that failed.
 
 The result and any reported voltage, current, step and power ratings survive

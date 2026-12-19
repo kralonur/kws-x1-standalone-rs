@@ -15,6 +15,7 @@ pub(super) fn single_wire_error(error: firmware_core::single_wire::Failure) -> &
         Failure::Vbus => "VBUS CHECK FAILED",
         Failure::Clock => "MICROSECOND CLOCK FAILED",
         Failure::Silent => "FIRST EXCHANGE TIMEOUT",
+        Failure::NoPing => "NO PING RESPONSE",
         Failure::Control(error) => match error {
             single_wire_protocols::control::ControlError::Wire(error) => {
                 single_wire_error(Failure::Wire(error))
