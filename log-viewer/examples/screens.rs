@@ -1910,6 +1910,21 @@ mod tests {
         assert!(!text.contains("AFC DETECTED"));
     }
 
+    #[test]
+    fn charger_does_not_claim_12v_for_a_9v_only_result() {
+        let report = qc_protocol::detect::Report {
+            v9: true,
+            ..Default::default()
+        };
+        let rows = ui::qc_charger_lines(
+            Some(firmware_core::settings::QcFindings::Detected(report)),
+            ui::QcMode::Pd,
+            0,
+        );
+        assert!(rows[1].starts_with(b"VERIFIED UP TO 9V"));
+        assert!(rows[4].starts_with(b"12V  NO"));
+    }
+
     // The probe still checks 12 V and 20 V after a missed 9 V request.
     #[test]
     fn charger_does_not_hide_later_qc_checks_when_9v_fails() {

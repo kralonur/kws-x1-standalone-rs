@@ -88,7 +88,7 @@ point the way it flows (they follow the screen rotation).
 | **PD Profiles** | the charger's fixed profiles, `ACTIVE` on the one in force; with PD off for QC/SCP only `LEGACY MODE` | OK, Left/Right to choose, OK requests it, Back cancels; in `LEGACY MODE` OK switches back to PD |
 | **PPS** | the charger's PPS ranges, the set voltage and current limit, the live output; `ACTIVE` or `NOT APPLIED`; with PD off for QC/SCP only `LEGACY MODE` | OK, Left/Right voltage (20 mV, 100 mV held), OK, current limit (50 mA, 250 mA held), OK requests; in `LEGACY MODE` OK switches back to PD |
 | **AVS** | the charger's eligible SPR and EPR AVS ranges, the set voltage and the current the meter asks for at it, the live output; `ACTIVE` or `NOT APPLIED`; with PD off for QC/SCP only `LEGACY MODE` | OK, Left/Right voltage (100 mV, 500 mV held), OK requests; in `LEGACY MODE` OK switches back to PD |
-| **QC 2.0** | 5, 9, 12 and 20 V and `OFF`, the voltages the charger ignored greyed out, the status on its row; under a PD contract only `PD MODE` | OK tests the charger, then opens at 5 V with the choice open (under a PD contract it first switches the charger out of PD); Left/Right choose, OK requests and closes the choice, Back closes it; the request stays in force on other screens until `OFF` |
+| **QC 2.0** | 5, 9, 12 and 20 V and `OFF`, unverified voltages greyed out, the status on its row; under a PD contract only `PD MODE` | OK tests the charger, then opens at 5 V with the choice open (under a PD contract it first switches the charger out of PD); Left/Right choose, OK requests and closes the choice, Back closes it; the request stays in force on other screens until `OFF` |
 | **QC 3.0** | the step range, the set voltage, VBUS, D+ and D−; under a PD contract only `PD MODE` | OK tests the charger, then starts continuous mode at 5 V (under a PD contract it first switches the charger out of PD); Left/Right move it by 0.2 V (repeats held); OK or Back closes it; the steps stay in force on other screens until `OFF` on QC 2.0 |
 | **SCP** | identification, then the set voltage and current limit, the live output; `ACTIVE`, `SETTING`, `STOPPING` or `FAILED` | OK tests adapter-type registers; after a detection with ratings, OK, Left/Right voltage (20 mV, 100 mV held), OK, current limit (50 mA, 250 mA held), OK applies; Back cancels an edit, then leaves the page with the output still in force; hold OK: stop the output, or rescan when none runs; PD must stop first |
 | **FCP** | identification, then the voltages the charger lists and `OFF`, the status on the requested row (`WAIT`, `SETTING`, `ACTIVE`, `STOPPING`); under a PD contract only `PD MODE` | OK tests the charger, then opens the choice at the voltage in force, else the first; Left/Right choose, OK requests and closes the choice, Back closes it; the request stays in force on other screens until `OFF`; hold OK: stop the output, or rescan when none runs; PD must stop first |
@@ -669,8 +669,8 @@ fixed voltages, to request one. It is laid out as the PD Profiles screen;
 the requests.
 
 - **Rows**: 5, 9, 12 and 20 V, then `OFF` (`plain USB`). Before the test
-  20 V reads `Class B only`; after it a voltage the charger ignored is greyed
-  out with `charger ignored it` (`needs Class B` on 20 V) and cannot be
+  20 V reads `Class B only`; after it an unverified voltage is greyed
+  out with `not verified` (`needs Class B` on 20 V) and cannot be
   chosen. The choice is framed. The charger page lists the test's full
   result.
 - **Status pill** on the row it concerns: `WAIT` (handshake), `SETTING`
@@ -1003,9 +1003,10 @@ Quick Charge reports nothing itself, so these show the result of the full
 scan or the last Quick Charge test, measured on VBUS:
 
 - **2.0**: the class (`CLASS A, UP TO 12V` or `CLASS B, UP TO 20V`), then
-  `YES` or `NO` for each fixed voltage, `5V` to `20V`. If the handshake
-  succeeded but the output did not follow the 9 V request, the class is
-  replaced by `ENTRY OK, 9V UNVERIFIED`. The 12 V and 20 V results still show.
+  `YES` or `NO` for each fixed voltage, `5V` to `20V`. A higher voltage
+  needs a measured rise into its ±5% band. If only 9 V passed, the heading
+  reads `VERIFIED UP TO 9V`. If the handshake succeeded but 9 V did not
+  pass, it reads `ENTRY OK, 9V UNVERIFIED`. The 12 V and 20 V results still show.
 - **3.0**: `SUPPORTED` with `RANGE 3.6-12V` (up to 20 V for Class B) and
   `STEP 0.2V`, or `NOT SUPPORTED` / `NO 0.2V STEPS`.
 
