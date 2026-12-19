@@ -4,6 +4,7 @@
 
 use crate::afc::{ScanReport, VoltageCheck};
 use crate::calibration::Calibration;
+use crate::single_wire::{Failure as WireFailure, Protocol};
 use qc_protocol::detect::Report;
 use qc_protocol::qc2::Failure;
 use single_wire_protocols::scp::Capabilities;
@@ -313,19 +314,33 @@ const SCP_MASK: u32 = 0b11;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScpFindings {
     Unverified,
+    /// The settings word says unverified; the ratings clear record keeps the reason.
+    Failed(WireFailure),
     Confirmed,
     /// The adapter showed it has no SCP.
     Absent,
 }
 
 impl ScpFindings {
-    fn encode(value: Option<Self>) -> u32 {
-        match value {
-            None => 0,
-            Some(Self::Unverified) => 1,
-            Some(Self::Confirmed) => 2,
-            Some(Self::Absent) => 3,
+    pub fn failed(error: WireFailure) -> Self {
+        if error.absent(Protocol::Scp) {
+            Self::Absent
+        } else {
+            Self::Failed(error)
         }
+    }
+
+    /// The SCP tab snapshot carries the failure separately in its status.
+    pub fn snapshot_code(self) -> u8 {
+        match self {
+            Self::Unverified | Self::Failed(_) => 0,
+            Self::Confirmed => 1,
+            Self::Absent => 2,
+        }
+    }
+
+    fn encode(value: Option<Self>) -> u32 {
+        value.map_or(0, |finding| u32::from(finding.snapshot_code()) + 1)
     }
 
     fn decode(bits: u32) -> Option<Option<Self>> {
@@ -344,6 +359,7 @@ impl ScpFindings {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FcpFindings {
     Unverified,
+    Failed(WireFailure),
     /// The adapter showed it has no FCP.
     Absent,
     /// The highest voltage the adapter lists in mV, and its rated power in
@@ -357,13 +373,22 @@ pub enum FcpFindings {
 /// FCP findings record: tag in the top byte, the kind in bits 17..16 (0 for
 /// none), then for a detection the top voltage in 100 mV and the rated power
 /// in 500 mW (0 for none) in bits 15..8 and 7..0, the units the adapter
-/// reports them in (`single_wire_protocols::fcp`).
+/// reports them in (`single_wire_protocols::fcp`). For an unverified probe
+/// the unused low byte holds the failure code plus one (zero on older scans).
 const FCP_RECORD_TAG: u32 = 0xfc;
 const FCP_KIND_SHIFT: u32 = 16;
 const FCP_STEP_MV: u16 = 100;
 const FCP_POWER_STEP_MW: u32 = 500;
 
 impl FcpFindings {
+    pub fn failed(error: WireFailure) -> Self {
+        if error.absent(Protocol::Fcp) {
+            Self::Absent
+        } else {
+            Self::Failed(error)
+        }
+    }
+
     /// What detecting `adapter` found.
     pub fn detected(adapter: single_wire_protocols::fcp::Adapter) -> Self {
         Self::Detected {
@@ -374,18 +399,21 @@ impl FcpFindings {
 
     /// The flash record keeping `findings`.
     pub fn record(findings: Option<Self>) -> u32 {
-        let (kind, mv, mw) = match findings {
-            None => (0, 0, None),
-            Some(Self::Unverified) => (1, 0, None),
-            Some(Self::Absent) => (2, 0, None),
+        let (kind, data) = match findings {
+            None => (0, 0),
+            Some(Self::Unverified) => (1, 0),
+            Some(Self::Failed(error)) => (1, error.saved_code()),
+            Some(Self::Absent) => (2, 0),
             Some(Self::Detected {
                 max_mv,
                 max_power_mw,
-            }) => (3, max_mv, max_power_mw),
+            }) => {
+                let mv = u32::from(max_mv / FCP_STEP_MV).min(0xff);
+                let power = max_power_mw.map_or(0, |mw| (mw / FCP_POWER_STEP_MW).min(0xff));
+                (3, mv << 8 | power)
+            }
         };
-        let mv = u32::from(mv / FCP_STEP_MV).min(0xff);
-        let power = mw.map_or(0, |mw| (mw / FCP_POWER_STEP_MW).min(0xff));
-        FCP_RECORD_TAG << 24 | kind << FCP_KIND_SHIFT | mv << 8 | power
+        FCP_RECORD_TAG << 24 | kind << FCP_KIND_SHIFT | data
     }
 
     /// Unpack [`Self::record`]: `None` unless `word` is one.
@@ -396,7 +424,9 @@ impl FcpFindings {
         let (mv, power) = ((word >> 8 & 0xff) as u16, word & 0xff);
         Some(match word >> FCP_KIND_SHIFT & 0b11 {
             0 => None,
-            1 => Some(Self::Unverified),
+            1 => Some(
+                WireFailure::from_saved_code(word as u8).map_or(Self::Unverified, Self::Failed),
+            ),
             2 => Some(Self::Absent),
             _ => Some(Self::Detected {
                 max_mv: mv * FCP_STEP_MV,
@@ -771,6 +801,7 @@ mod tests {
         for findings in [
             None,
             Some(FcpFindings::Unverified),
+            Some(FcpFindings::Failed(WireFailure::NoShort)),
             Some(FcpFindings::Absent),
             Some(FcpFindings::Detected {
                 max_mv: 12_000,

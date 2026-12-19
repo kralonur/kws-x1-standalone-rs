@@ -189,7 +189,6 @@ mod values {
     use firmware_core::snapshot::Reader;
     use qc_protocol::detect::{Outcome, Report, Stage};
     use qc_protocol::qc2::{Failure, Voltage};
-    use std::convert::Infallible;
 
     fn flag(r: &mut Reader<'_>) -> Option<bool> {
         Some(r.u8()? != 0)
@@ -373,43 +372,6 @@ mod values {
         Some(some.then_some(lines))
     }
 
-    fn wire_error(code: u8) -> Option<single_wire_protocols::Error<Infallible>> {
-        use single_wire_protocols::Error;
-        [
-            Error::Timing,
-            Error::Timeout,
-            Error::Framing,
-            Error::Parity,
-            Error::Crc,
-            Error::Nack,
-            Error::Ack,
-            Error::NotScp,
-            Error::NotFcp,
-        ]
-        .get(usize::from(code))
-        .copied()
-    }
-
-    fn wire_failure(code: u8) -> Option<Failure1> {
-        use single_wire_protocols::control::{ControlError, RequestError};
-        Some(match (code >> 4, code & 0xf) {
-            (0, kind) => *[
-                Failure1::Entry,
-                Failure1::DriveLevel,
-                Failure1::Vbus,
-                Failure1::Clock,
-                Failure1::Silent,
-            ]
-            .get(usize::from(kind))?,
-            (1, error) => Failure1::Wire(wire_error(error)?),
-            (2, error) => Failure1::Control(ControlError::Wire(wire_error(error)?)),
-            (3, 0) => Failure1::Control(ControlError::Request(RequestError::Range)),
-            (3, 1) => Failure1::Control(ControlError::Readback),
-            (3, 2) => Failure1::Control(ControlError::Protection),
-            _ => return None,
-        })
-    }
-
     /// A single-wire status. The pages never draw a detected adapter or an
     /// output from it, so stand-ins fill those.
     fn wire_status(r: &mut Reader<'_>, adapter: Option<WireAdapter>) -> Option<Option<WireStatus>> {
@@ -428,7 +390,7 @@ mod values {
             },
             6 => WireStatus::Stopping,
             7 => WireStatus::Stopped,
-            8 => WireStatus::Failed(wire_failure(failure)?),
+            8 => WireStatus::Failed(Failure1::from_code(failure)?),
             _ => return None,
         }))
     }

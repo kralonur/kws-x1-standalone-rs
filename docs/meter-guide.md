@@ -1022,14 +1022,19 @@ and returns to Charger info without opening the trigger controls.
 Always present. `SCP DETECTED` requires
 programmable-adapter type registers with checked framing, parity and CRC,
 and a measured 5 V output. Reported low/high-voltage modes are capabilities,
-not a negotiated output or current allowance. `NO SCP` means the charger
-showed it has none: no reaction to the entry handshake, no answer to the
-first read (`NO DIGITAL RESPONSE`), or a type that is not programmable
-(`TYPE NOT PROGRAMMABLE`). `SCP NOT VERIFIED` means the test itself went
-wrong (a damaged reply, timing, or a VBUS or line check); it includes the
-live failure reason and does not mean unsupported. `NOT TESTED YET`
-means no result. The result and any reported voltage, current, step and
-power ratings survive scan restarts alongside QC. `RATINGS NOT AVAILABLE`
+not a negotiated output or current allowance. `NO SCP` means the adapter
+type check did not identify a programmable adapter. `NOT TESTED YET` means
+no result. `SCP NOT VERIFIED` means the probe was inconclusive. The reason
+stays on **Charger** across the scan restart and appears in its snapshot:
+
+- `D- DID NOT FOLLOW D+`: the meter did not see the initial BC1.2 short.
+- `D- STAYED HIGH`: the meter saw the short but did not see D− stay low.
+- `FIRST EXCHANGE TIMEOUT`: entry succeeded, but the first register
+  transaction timed out after retries. This does not rule out SCP.
+- Other reasons identify a line, VBUS, timing or reply check that failed.
+
+The result and any reported voltage, current, step and power ratings survive
+scan restarts alongside QC. `RATINGS NOT AVAILABLE`
 means the summary has type confirmation but no usable ratings. A new normal
 attachment does not inherit a previous charger's SCP proof.
 
@@ -1038,9 +1043,9 @@ attachment does not inherit a previous charger's SCP proof.
 Always present, after SCP. `FCP DETECTED` lists the charger's voltages
 (`VOUT: 5.2 / 9.0 / 12.0V`) and `MAX POWER` when it reports one. After the
 full scan's restart, the highest voltage (`VOUT: UP TO 12.0V`) and reported
-power are retained, not the full voltage list. `NO FCP`, `FCP NOT VERIFIED`
-and `NOT TESTED YET` mean what they do for SCP. The result is kept in its own flash record beside the settings
-and carried through the scan like SCP's.
+power are retained, not the full voltage list. `NO FCP` means the register
+check found no valid FCP voltage list. `FCP NOT VERIFIED` keeps the reason
+for an inconclusive probe, as for SCP. `NOT TESTED YET` means no result.
 
 **`SAMSUNG AFC`**
 
@@ -1053,8 +1058,9 @@ request ran. Manual detection alone shows `9V/12V NOT TESTED`.
 Back cancels the AFC scan and checks the return to 5 V before restarting PD.
 If the meter cannot confirm 5 V, the Charger page opens with `5V RETURN NOT VERIFIED`
 and asks you to unplug and reconnect instead. No reply byte or current rating is
-inferred. `NO AFC`, `AFC NOT VERIFIED` and `NOT TESTED YET` mean what they do
-for SCP. The results survive the scan's PD restart.
+inferred. `NO AFC` means entry failed or the first ping exchange timed out.
+`AFC NOT VERIFIED` means another check failed. `NOT TESTED YET` means no
+result. The results survive the scan's PD restart.
 
 **`IDENTITY`**
 
