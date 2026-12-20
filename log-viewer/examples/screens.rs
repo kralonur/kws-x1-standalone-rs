@@ -1445,7 +1445,10 @@ mod tests {
         // 45 W at the start, then a 37.5 W peak, on a 50 W axis.
         assert!(canvas.0[48 * 240 + 4..48 * 240 + 10].contains(&green));
         assert!(canvas.0[62 * 240 + 102..62 * 240 + 110].contains(&green));
-        assert!(canvas.0[131 * 240 + 226..131 * 240 + 234].contains(&green));
+        // Last 30 s start at 108 mA (1.620 W). The plot shows that
+        // bucket's maximum, even though NOW has tapered to 101 mA.
+        assert_eq!(three_hour_history().recent(GraphWindow::Hour3).last().flatten().unwrap().mw, 1620);
+        assert!(canvas.0[130 * 240 + 233] == green);
     }
 
     #[test]
