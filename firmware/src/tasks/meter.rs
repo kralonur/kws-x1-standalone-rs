@@ -171,6 +171,7 @@ pub async fn meter_task(
         .seconds()
         .map(|seconds| Instant::now() + embassy_time::Duration::from_secs(seconds));
     let mut dirty = true;
+    let mut graph_pixel = 0;
     // Last raw readings, `None` until the first read; a changed reading
     // redraws the meter page.
     let mut last_raw_v: Option<u16> = None;
@@ -510,6 +511,11 @@ pub async fn meter_task(
             dirty |= view == View::Overview;
         }
 
+        if matches!(view, View::Graph(_)) {
+            let pixel = ui::graph_pixel(input.graph_window, Instant::now().as_millis());
+            dirty |= pixel != graph_pixel;
+            graph_pixel = pixel;
+        }
         if dirty || changed {
             dirty = false;
             // SAFETY: this task is the sole framebuffer owner.
@@ -664,6 +670,7 @@ fn draw_view(
                 input.graph_window,
                 focus,
                 input.reset_hold,
+                Instant::now().as_millis(),
             );
             None
         }

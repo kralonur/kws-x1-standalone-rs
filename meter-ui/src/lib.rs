@@ -30,7 +30,7 @@ pub use charger::{
     afc_charger_lines, fcp_charger_lines, qc_charger_lines, qc_charger_sections, scp_charger_lines,
 };
 pub use detail::{Lines, ListView, WIDE_COLUMNS, draw_detail};
-pub use graph::{draw_graph, draw_stats};
+pub use graph::{draw_graph, draw_stats, graph_pixel};
 pub use overview::{Meter, draw_energy, draw_lines, draw_meter};
 pub use pd_triggers::{draw_avs, draw_fixed, draw_pps};
 pub use ripple::{Ripple, draw_ripple};

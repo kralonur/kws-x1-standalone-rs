@@ -112,6 +112,11 @@ pub fn draw_stats<D: Target>(
     hint(target, header, "< GRAPH     RIPPLE >");
 }
 
+/// Screen columns crossed by the clock. Redraw only on a new pixel or new data.
+pub fn graph_pixel(window: GraphWindow, now_ms: u64) -> u64 {
+    now_ms * u64::from(PLOT_WIDTH) / (window.seconds() as u64 * 1000)
+}
+
 /// The graph: `trace` over the last `window`, newest on the right, from zero
 /// to a round full scale above the window's highest point. `focus` is what Left/Right
 /// change, once opened; `reset_hold` the reset hold's progress.
@@ -124,6 +129,7 @@ pub fn draw_graph<D: Target>(
     window: GraphWindow,
     focus: Option<GraphFocus>,
     reset_hold: u8,
+    now_ms: u64,
 ) {
     draw_header(target, header);
     let max = history.max(window);
@@ -185,26 +191,53 @@ pub fn draw_graph<D: Target>(
         HorizontalAlignment::Right,
         color,
     );
-    // Long windows use 30-second peak bins. Where multiple points share
-    // a column, keep the maximum at that horizontal position.
-    let points = window.points();
-    let columns = points.min(PLOT_WIDTH as usize);
+    // Quantise sample positions and the clock independently. A sample is
+    // anchored to a fixed world pixel, so its slope cannot change as the
+    // ring advances. Reduce by whole windows before multiplying to keep
+    // the per-point loop in u32 (2 * 7200000 * 230 fits).
+    let duration = window.seconds() as u32 * 1000;
+    let step = duration / window.points() as u32;
+    let newest = history.newest_ms(window);
+    let phase = (newest % u64::from(duration)) as u32;
+    let elapsed = now_ms.saturating_sub(newest).min(u64::from(duration)) as u32;
+    let scroll = (phase + elapsed) * PLOT_WIDTH / duration;
+    let edge = PLOT_LEFT + PLOT_WIDTH as i32 - 1;
     for shade in [true, false] {
         if !shade {
             grid(target, bottom);
         }
-        let style = (if shade { tint } else { color }, bottom, shade);
-        let mut previous = None;
-        let mut column = (0, None);
-        for (index_in_window, sample) in history.recent(window).enumerate() {
-            let index = index_in_window * columns / points;
-            if index != column.0 {
-                plot_column(target, column, columns, scale, style, &mut previous);
-                column = (index, None);
+        let mut previous: Option<Point> = None;
+        let mut position = (phase + step) * PLOT_WIDTH;
+        for sample in history.recent(window) {
+            let x = PLOT_LEFT + (position / duration).saturating_sub(scroll + 1) as i32;
+            position += step * PLOT_WIDTH;
+            let Some(sample) = sample else {
+                previous = None;
+                continue;
+            };
+            let rise = (u64::from(trace.value(sample)) * (bottom - PLOT_TOP) as u64
+                / u64::from(scale)) as i32;
+            let point = Point::new(x, bottom - rise);
+            if shade {
+                let next = PLOT_LEFT + (position / duration).saturating_sub(scroll + 1) as i32;
+                let width = (next.min(edge + 1) - x).max(1) as u32;
+                fill(target, Rectangle::new(point, Size::new(width, rise as u32 + 1)), tint);
+            } else {
+                // Draw all transitions, including min and max on the same
+                // pixel. A second stroke keeps steep edges visible in motion.
+                let from = previous.unwrap_or(point);
+                line(target, from, point, color);
+                if from.y.abs_diff(point.y) > 2 * from.x.abs_diff(point.x) && from.x > PLOT_LEFT {
+                    let offset = Point::new(1, 0);
+                    line(target, from - offset, point - offset, color);
+                }
             }
-            column.1 = column.1.max(sample.map(|sample| trace.value(sample)));
+            previous = Some(point);
         }
-        plot_column(target, column, columns, scale, style, &mut previous);
+        // Keep the latest bucket visible to the right while time advances.
+        if !shade && let Some(last) = previous {
+            line(target, last, Point::new(edge, last.y), color);
+        }
     }
 
     if full {
@@ -219,40 +252,4 @@ pub fn draw_graph<D: Target>(
             Some(GraphFocus::Window) => "< > time  OK done",
         },
     );
-}
-
-/// Plot column `index` of `columns` at `value` (none: a gap) against
-/// `scale`, as a line in `color` over a `tint` fill, joined to the
-/// `previous` column's point.
-fn plot_column<D: Target>(
-    target: &mut D,
-    (index, value): (usize, Option<u32>),
-    columns: usize,
-    scale: u32,
-    (color, bottom, shade): (Rgb565, i32, bool),
-    previous: &mut Option<Point>,
-) {
-    let Some(value) = value else {
-        *previous = None;
-        return;
-    };
-    let width = PLOT_WIDTH as usize;
-    let left = PLOT_LEFT + (width * index / columns) as i32;
-    let right = PLOT_LEFT + (width * (index + 1) / columns) as i32;
-    let height = (bottom - PLOT_TOP) as u32;
-    let rise = (u64::from(value) * u64::from(height) / u64::from(scale)) as i32;
-    let point = Point::new((left + right) / 2, bottom - rise);
-    if shade {
-        fill(
-            target,
-            Rectangle::new(
-                Point::new(left, point.y),
-                Size::new((right - left) as u32, rise as u32 + 1),
-            ),
-            color,
-        );
-    } else {
-        line(target, previous.unwrap_or(point), point, color);
-        *previous = Some(point);
-    }
 }

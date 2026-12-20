@@ -271,6 +271,21 @@ impl History {
         (start..start + count).map(move |i| self.at(base + i % len))
     }
 
+    /// Time at which the newest displayed point entered the ring. Long
+    /// blocks start with their first *completed* second, relative to reset.
+    pub fn newest_ms(&self, window: GraphWindow) -> u64 {
+        if window.fast() {
+            return self.fast_tick.unwrap_or(0) * FAST_MS;
+        }
+        let second = self.second.unwrap_or(0);
+        let age = if window.seconds() > SECONDS {
+            (self.head + BLOCK - 1) % BLOCK
+        } else {
+            0
+        };
+        second.saturating_sub(age as u64) * SAMPLE_MS
+    }
+
     pub fn latest(&self) -> Option<Sample> {
         self.at((self.head + SECONDS - 1) % SECONDS)
     }
@@ -337,6 +352,21 @@ mod tests {
         assert!(h.recent(Sec30).eq((250..400).map(|n| Some(point(n)))));
         h.sample(402 * 200, Some(point(0)));
         assert!(h.recent(Sec10).skip(46).eq([Some(point(399)), None, None, Some(point(0))]));
+    }
+
+    #[test]
+    fn plot_clock_uses_capture_time_even_when_starting_between_blocks() {
+        let mut h = History::default();
+        for ms in [17125, 18214, 46200, 47045] {
+            h.sample(ms, Some(point(1)));
+        }
+        assert_eq!(h.newest_ms(Sec10), 47000);
+        assert_eq!(h.newest_ms(Min1), 47000);
+        assert_eq!(h.newest_ms(Hour1), 18000);
+        h.sample(48860, Some(point(2)));
+        assert_eq!(h.newest_ms(Sec30), 48800);
+        assert_eq!(h.newest_ms(Min2), 48000);
+        assert_eq!(h.newest_ms(Hour1), 48000);
     }
 
     #[test]

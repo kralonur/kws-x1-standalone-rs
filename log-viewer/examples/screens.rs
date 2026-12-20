@@ -402,6 +402,7 @@ fn graph(canvas: &mut Canvas) -> Result<()> {
         GraphWindow::Min2,
         None,
         0,
+        history.newest_ms(GraphWindow::Min2),
     );
     Ok(())
 }
@@ -454,6 +455,7 @@ fn graph_seconds(canvas: &mut Canvas, window: GraphWindow) -> Result<()> {
         window,
         None,
         0,
+        history.newest_ms(window),
     );
     Ok(())
 }
@@ -479,6 +481,7 @@ fn graph_volts(canvas: &mut Canvas) -> Result<()> {
         GraphWindow::Sec10,
         None,
         0,
+        history.newest_ms(GraphWindow::Sec10),
     );
     Ok(())
 }
@@ -502,6 +505,7 @@ fn graph_two_hours(canvas: &mut Canvas) -> Result<()> {
         GraphWindow::Hour2,
         None,
         0,
+        history.newest_ms(GraphWindow::Hour2),
     );
     Ok(())
 }
@@ -1347,6 +1351,59 @@ mod tests {
                 .count(),
             16
         );
+    }
+
+    fn moving_voltage(history: &History, window: GraphWindow, ms: u64) -> Canvas {
+        let mut canvas = Canvas::new();
+        let mut strip = Vec::new();
+        ui::draw_graph(
+            &mut canvas, &tabs(Tab::Graph, Level::Tabs, false, &mut strip),
+            history, GraphTrace::Voltage, window, None, 0, ms,
+        );
+        canvas
+    }
+
+    #[test]
+    fn steep_edge_translates_one_pixel_at_a_time_across_ring_updates() {
+        let mut history = History::default();
+        let value = |mv| Some(Sample { mv, ma: 1000, mw: u32::from(mv) });
+        let yellow = Rgb565::new(31, 58, 4);
+        for i in 0..50 {
+            history.sample(i * 200, value(if i == 25 { 15000 } else { 5000 }));
+        }
+        let mut last = 118usize;
+        let mut first = Vec::new();
+        for ms in (10000..=11000).step_by(10) {
+            if ms % 100 == 0 {
+                history.sample(ms, value(5000));
+            }
+            let canvas = moving_voltage(&history, GraphWindow::Sec10, ms);
+            let peak = canvas.0[62 * 240..63 * 240].iter().rposition(|p| *p == yellow).unwrap();
+            assert!(last == peak || last == peak + 1);
+            let mut profile = Vec::new();
+            for y in 38..=133 {
+                let x = y * 240 + peak;
+                profile.extend(canvas.0[x - 9..=x + 9].iter().map(|p| *p == yellow));
+            }
+            if first.is_empty() { first = profile.clone(); }
+            assert_eq!(profile, first, "edge changed at {ms} ms");
+            last = peak;
+        }
+        assert_eq!(last, 95);
+    }
+
+    #[test]
+    fn compressed_columns_retain_short_dips_and_highs() {
+        let mut history = History::default();
+        for second in 0..=600 {
+            let mv = if second == 300 { 5000 } else { 15000 };
+            history.sample(second * 1000, Some(Sample { mv, ma: 1000, mw: u32::from(mv) }));
+        }
+        let canvas = moving_voltage(&history, GraphWindow::Min10, 600000);
+        let trace = Rgb565::new(31, 58, 4);
+        for y in 62..=110 {
+            assert!(canvas.0[y * 240 + 116..y * 240 + 121].contains(&trace));
+        }
     }
 
     #[test]

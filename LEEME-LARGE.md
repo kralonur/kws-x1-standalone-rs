@@ -17,6 +17,8 @@ Arranca en **LARGE**. Desde Overview pulsa **Back**, sitúate en **BRIGHTNESS** 
 
 En Graph, pulsa OK para seleccionar la magnitud, pulsa OK de nuevo y elige con las flechas 10 S, 30 S, 1, 2, 5, 10 o 30 minutos, 1 H o 2 H. Confirma con OK. Mantener OK borra el historial del gráfico.
 
+Graph desplaza la señal según el reloj, a pasos de un píxel cuando la pantalla puede seguir el ritmo. En 10 S son 23 píxeles por segundo. Se conservan las subidas y bajadas de los puntos que comparten columna y se refuerzan las pendientes pronunciadas. El refresco de pantalla no aumenta la frecuencia de muestreo.
+
 La cuadrícula de Graph tiene 10 divisiones de tiempo y 5 de amplitud, con el cero en la base. En la vista completa se indican el fondo de escala y el valor de cada división vertical. Por ejemplo, con **20V 4V/div** y **10 S**, cada cuadro equivale a 4 V de alto y a 1 segundo de ancho. La tercera línea desde el cero indica 12 V. La imagen graph_volts.webp muestra este ejemplo.
 
 El historial empieza automáticamente y sigue en otras pantallas. Cambiar de intervalo conserva los datos.
