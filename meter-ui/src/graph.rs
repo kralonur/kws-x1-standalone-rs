@@ -24,7 +24,8 @@ fn graph_scale(peak: u32) -> u32 {
         if let Some(step) = GRAPH_SCALE_STEPS
             .iter()
             .map(|step| step * decade)
-            .find(|step| *step >= wanted)
+            // Only 12 milli-units would give a fractional milli-unit per row.
+            .find(|step| *step >= wanted && *step != 12)
         {
             return u32::try_from(step).unwrap_or(u32::MAX);
         }
@@ -35,7 +36,9 @@ fn graph_scale(peak: u32) -> u32 {
 /// A full scale in milli-units as its shortest exact decimal, e.g. 25000
 /// is "25", 1500 is "1.5" and 250 is "0.25".
 fn scale_label(milli: u32) -> Label {
-    if milli.is_multiple_of(1000) {
+    if milli < 100 {
+        Label::new().fixed(milli, 0).push(b"m")
+    } else if milli.is_multiple_of(1000) {
         Label::new().fixed(milli / 1000, 0)
     } else if milli.is_multiple_of(100) {
         Label::new().fixed(milli / 100, 1)
