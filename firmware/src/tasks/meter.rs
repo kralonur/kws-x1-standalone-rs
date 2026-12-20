@@ -1009,6 +1009,7 @@ fn draw_view(
                         errors: I2C_ERRORS.load(Ordering::Relaxed),
                         reads: ASYNC_READS.load(Ordering::Relaxed),
                         reset_flags: reset_flags(),
+                        rd_released_ms: observation.released_ms,
                         serial: flash::serial(),
                         temperature: state.temperature,
                     };

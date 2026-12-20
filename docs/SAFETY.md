@@ -83,6 +83,13 @@ The slider is sampled three times at boot. Only three low samples select a
 sink session; an uncertain level selects passthrough. Passthrough releases Rd
 from a verified baseline and then listens without GoodCRC, transmission or
 reset signaling. A changed configuration or any transmit evidence halts it.
+The PD task starts right after the upper region check, before startup's
+flash work, so passthrough's release comes as early as the verified upper
+code allows: the controller powers up with Rd on both CCs, and with a
+device's own Rd on the same CC the pair can read as Ra (USB Type-C Table
+4-36). One high slider sample already selects passthrough. Startup waits
+for the samples (and the release) before any flash write masks interrupts;
+the sink session and the sniffer still start after that flash work.
 The hold diagnostic keeps Rd but does not start the policy engine.
 
 A boot into a saved silent mode stops the sink after the CC check: verified

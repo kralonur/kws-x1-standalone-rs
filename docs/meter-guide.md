@@ -52,7 +52,10 @@ meter in again.
   voltage**, so only raise it for a device or load that accepts it.
 - **Passthrough** (`PC13:1 PASSTHROUGH`). The meter turns its own CC
   pull-downs off and sits between a charger and a device, which negotiate with
-  each other as through a plain cable. The meter measures and logs their PD
+  each other as through a plain cable. The PD chip powers up with its
+  pull-downs on, so the meter turns them off as early as it can: while both
+  the meter's and the device's are on, a strict charger may take them for no
+  device and cut the power, which restarts the meter. The meter measures and logs their PD
   messages; it never sends, never acknowledges and never resets. Available
   tabs are Overview, Lines, Energy, Graph and Ripple in Monitor, and PD Sniff
   and System in Info. Settings remain available; the Trigger group is hidden.
@@ -1259,6 +1262,9 @@ health. Press OK to scroll through its sections.
   `POWER`, `PIN`, `BROWNOUT`, `PVD1`, `PVD2`, `WDT`, `SWDT`, `PDOWN`, `SOFT`,
   `MPU`, `RAMPAR`, `RAMECC`, `CLOCK`, `XTAL`, `MULTI`. After a plain plug-in
   only `POWER` is set.
+- **`CC RD OFF`** (passthrough only): when the meter turned its CC pull-downs
+  off after power-up, in ms after the firmware started. The time before that
+  (power-up and the bootloader) is not counted.
 
 **`FLASH STORAGE`** (read-only)
 

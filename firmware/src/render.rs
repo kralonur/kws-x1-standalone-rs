@@ -102,6 +102,9 @@ pub struct Counters {
     pub reads: u32,
     /// The reset cause flags (`RESET_FLAGS` bit order).
     pub reset_flags: u16,
+    /// Passthrough: when the PD controller's power-on pull-downs were
+    /// released, in ms after the firmware's clock started.
+    pub rd_released_ms: Option<u16>,
     /// The meter's serial word, or `None` if erased.
     pub serial: Option<u32>,
     /// The experimental PA5 thermistor estimate, or `None` when no fresh
@@ -205,6 +208,10 @@ pub fn system_lines(counters: Counters, latched: bool, version: &str) -> [Lines;
     put(&mut timing[4], b"LAST RESET: 0000");
     hex(&mut timing[4], 12, 4, u32::from(counters.reset_flags));
     reset_names(&mut timing[5], counters.reset_flags);
+    if let Some(ms) = counters.rd_released_ms {
+        put(&mut timing[6], b"CC RD OFF: 0000 MS");
+        decimal(&mut timing[6], 11, 4, u32::from(ms.min(9999)));
+    }
     [info, rows, timing]
 }
 

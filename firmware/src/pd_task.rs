@@ -3,6 +3,8 @@
 
 use core::sync::atomic::Ordering;
 
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use firmware_core::settings::NextBoot;
 use hc32f460_hal::gpio::InputPin;
@@ -11,6 +13,19 @@ use crate::bus::{BUS_LATCH, I2C3, bus_failed, note_bus_failure};
 use crate::{
     PD_IRQ_COUNT, pd, pd_cc, pd_service, pd_sniff, pd_trial, publish_observation, store_observation,
 };
+
+/// Set by the task once the slider is read and, in passthrough, the PD chip's
+/// power-on Rd released: startup waits for it before any flash write masks
+/// interrupts, so no PHY transfer is in flight during one.
+pub static SAMPLED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// What startup learns from the saved settings, sent once it has finished
+/// with flash. The task waits for it before the session or the sniffer.
+pub struct Startup {
+    pub boot: NextBoot,
+    pub cable_test_skipped: bool,
+}
+pub static STARTED: Signal<CriticalSectionRawMutex, Startup> = Signal::new();
 
 /// Slider-selected boot: one persistent fixed-target SPR session, or passive.
 ///
@@ -21,32 +36,45 @@ use crate::{
 /// High (passthrough): read-only snapshot plus one verified SWITCHES0 = 0x00
 /// write (FUSB302 Rd off, as the original firmware does), then the receive-only sniffer
 /// (`docs/SAFETY.md`): never GoodCRC, TX or reset signaling.
+/// The task starts right after the upper region check, before startup's flash
+/// work: the controller powers up with Rd on both CCs (SWITCHES0 = 0x03), and
+/// with a device's own Rd on the same CC the pair can read as Ra (USB Type-C
+/// Table 4-36), and a strict charger may remove VBUS before the release.
 /// A silent `boot` (`NextBoot::silent`) stops the sink after the CC check, on
 /// its verified baseline: Rd on, automatic GoodCRC off, nothing sent, until
 /// the input task asks to restart the charger (`docs/SAFETY.md`). PHY
 /// interrupts remain globally masked. Errors halt without reset, retry or
 /// cleanup.
 #[embassy_executor::task]
-pub async fn run(
-    mut input: hc32f460_hal::exti::ExtiInput,
-    pc13: InputPin,
-    boot: NextBoot,
-    cable_test_skipped: bool,
-) {
+pub async fn run(mut input: hc32f460_hal::exti::ExtiInput, pc13: InputPin) {
     let mut observation = pd::Observation::new();
-    observation.cable_test = boot == NextBoot::CableTest;
-    observation.scan_pd = boot == NextBoot::ScanPd;
-    observation.cable_test_skipped = cable_test_skipped;
     observation.reset_flags = crate::reset_flags();
-    // Three equal samples or passthrough: an unsettled level never starts a sink.
+    // Three equal samples or passthrough: an unsettled level never starts a
+    // sink, so the first high sample already selects passthrough.
     let mut sink_mode = true;
     for _ in 0..3 {
         sink_mode &= pc13.is_low();
+        if !sink_mode {
+            break;
+        }
         Timer::after_millis(1).await;
     }
     observation.pc13_high = Some(!sink_mode);
     observation.irq_high = input.is_high();
     observation.irq_count = PD_IRQ_COUNT.load(Ordering::Relaxed);
+    let released = if sink_mode {
+        None
+    } else {
+        passthrough(&mut observation).await
+    };
+    SAMPLED.signal(());
+    let Startup {
+        boot,
+        cable_test_skipped,
+    } = STARTED.wait().await;
+    observation.cable_test = boot == NextBoot::CableTest;
+    observation.scan_pd = boot == NextBoot::ScanPd;
+    observation.cable_test_skipped = cable_test_skipped;
     observation.quick_charge = sink_mode && boot.silent();
     if sink_mode && !observation.quick_charge {
         let mut spr = pd::SprObservation::pending();
@@ -77,7 +105,7 @@ pub async fn run(
                 pd_trial::run(&mut observation, report).await;
             }
         }
-    } else if let Some(released) = passthrough(&mut observation).await {
+    } else if let Some(released) = released {
         sniff(&mut observation, released).await;
     }
     loop {
@@ -157,6 +185,8 @@ async fn passthrough(observation: &mut pd::Observation) -> Option<pd::Snapshot> 
             observation.snapshot = Some(snapshot);
             match pd_cc::passive().release(bus, snapshot).await {
                 Ok(after) => {
+                    let ms = Instant::now().as_millis();
+                    observation.released_ms = Some(ms.min(u64::from(u16::MAX)) as u16);
                     observation.snapshot = Some(after);
                     observation.phase = pd::Phase::Passive;
                     released = Some(after);

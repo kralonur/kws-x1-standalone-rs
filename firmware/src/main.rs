@@ -728,19 +728,95 @@ async fn main(spawner: Spawner) {
     if !logger_boot {
         flash_log::start();
     }
+    // Each task is spawned once, here, into its default one-slot pool, so a
+    // token is always free (`SpawnError::Busy` needs a second instance).
+    const ONE_SPAWN: &str = "each task is spawned once into its one-slot pool";
+
     // Checked before any task: the PD stack's code lives in the upper region.
     let upper_installed = !logger_boot && upper::installed();
-    // Migrate only legacy logs in the energy pair before any bus, display DMA
-    // or protocol task starts. No blanket cleanup of other occupied sectors.
+
+    // Passthrough releases the PD controller's power-on Rd as early as the
+    // upper region allows: with a device's own Rd on the same CC the pair can
+    // read as Ra (USB Type-C Table 4-36), and a strict charger may remove VBUS
+    // first. So the INTC, I2C3 and the PD task come before the flash work
+    // below; startup waits for the task's slider samples (and passthrough's
+    // release) before it, so no transfer is in flight while a flash write
+    // masks interrupts. The task then waits for `pd_task::STARTED`.
+    let pd_input;
+    let pc13_input;
+    unsafe {
+        // PC13 input + pull-up, no INTE, as the original firmware configures it.
+        // Read-only slider sense (the original shows "Switch To Sink Mode" while
+        // it reads high; observed low with the slider ON).
+        pc13_input = InputPin::new_pull_up(Port::C, MODE_SLIDER_PIN);
+        // The INTC is not reset by a jump into this image, so a bootloader or an
+        // earlier image can leave `SEL` entries mapped; `register` then refuses
+        // those lines. Start from a clean slate: this application owns the INTC
+        // and installs every handler it uses.
+        hc32f460_hal::intc::clear_routes();
+        // PB12, not nearby PC13, supplies EIRQ12 (original firmware configuration).
+        pd_input = hc32f460_hal::exti::ExtiInput::from_input(
+            InputPin::new_pull_up(Port::B, 12),
+            hc32f460_hal::intc::EirqTrigger::Falling,
+        );
+        if register_permanent(u16::from(PD_EIRQ), PD_LINE, PD_PRIORITY).is_err() {
+            IRQ_REG_FAILURES.fetch_add(1, Ordering::Relaxed);
+        }
+
+        // I2C3 first (PB14/PB15, FCG1), as in the original startup order. The
+        // async master publishes itself; every later use goes through that lock.
+        let pins = [
+            AlternatePin::new(Port::B, 15, I2C3_SCL, AlternateMode::FunctionOnly),
+            AlternatePin::new(Port::B, 14, I2C3_SDA, AlternateMode::FunctionOnly),
+        ];
+        if let Ok(bus) = hc32f460_hal::i2c::I2c3::new(clocks.pclk[3], I2C3_HZ, pins) {
+            *I2C3.try_lock().expect("startup owns I2C3") = Some(bus);
+        } else {
+            // Keep running: the meter screen stays alive without measurements,
+            // but the latch makes the missing bus visible (red heartbeat dot).
+            BUS_LATCH.fail();
+        }
+
+        // I2C3 wake sources: group 13's window is lines 110..=115 (RM Table 10-2),
+        // so each event gets its own line and handler. They must be live before
+        // the PD task's first transfer.
+        const I2C3_EVENTS: [(u16, hc32f460_hal::intc::Line); 4] = [
+            (428, line(110)),
+            (429, line(111)),
+            (430, line(112)),
+            (431, line(113)),
+        ];
+        for (event, line) in I2C3_EVENTS {
+            if register_permanent(event, line, BUS_PRIORITY).is_err() {
+                // Never ignore this: an unrouted line means a wake that never
+                // arrives, which is a hang, not an error code.
+                IRQ_REG_FAILURES.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+    if upper_installed {
+        // The task runs on `PD_EXECUTOR`, whose priority is set before `start`
+        // unmasks its line, as `InterruptExecutor::start` requires.
+        // SAFETY: only this line's priority byte is written, while it is masked.
+        unsafe {
+            cortex_m::Peripherals::steal().NVIC.set_priority(
+                PD_EXECUTOR_LINE,
+                PD_EXECUTOR_PRIORITY << (u8::BITS as u8 - hc32f460_pac::NVIC_PRIO_BITS),
+            );
+        }
+        PD_EXECUTOR
+            .start(PD_EXECUTOR_LINE)
+            .spawn(pd_task::run(pd_input, pc13_input).expect(ONE_SPAWN));
+        pd_task::SAMPLED.wait().await;
+    }
+    // Migrate only legacy logs in the energy pair before any display DMA or
+    // bus transfer runs (the PD task waits for `pd_task::STARTED`). No blanket
+    // cleanup of other occupied sectors.
     let (energy_store, energy_save_status) = if upper_installed {
         energy_store::open()
     } else {
         (None, energy_store::Status::Occupied)
     };
-
-    // Each task is spawned once, here, into its default one-slot pool, so a
-    // token is always free (`SpawnError::Busy` needs a second instance).
-    const ONE_SPAWN: &str = "each task is spawned once into its one-slot pool";
 
     // A restart (`PdCommand::Restart`) left the mode of this boot and the
     // screen it opens on in the saved settings. What only this boot needed
@@ -792,14 +868,8 @@ async fn main(spawner: Spawner) {
     let mut ripple_adc;
     let qc_trigger;
     let tilt_input;
-    let pd_input;
-    let pc13_input;
     unsafe {
         tilt_input = InputPin::new_pull_up(Port::B, 13);
-        // PC13 input + pull-up, no INTE, as the original firmware configures it.
-        // Read-only slider sense (the original shows "Switch To Sink Mode" while
-        // it reads high; observed low with the slider ON).
-        pc13_input = InputPin::new_pull_up(Port::C, MODE_SLIDER_PIN);
         // PA5, PA6, PA7, PB0 and PB1 become analog inputs owned by ADC2.
         let Ok(adc) =
             line_adc::LineAdc::new(hc32f460_pac::Adc2::steal(), DM_LINE, DM_PRIORITY).await
@@ -816,34 +886,6 @@ async fn main(spawner: Spawner) {
         // only for the Quick Charge page.
         qc_trigger = qc_drive::Trigger::new();
 
-        // The INTC is not reset by a jump into this image, so a bootloader or an
-        // earlier image can leave `SEL` entries mapped; `register` then refuses
-        // those lines. Start from a clean slate: this application owns the INTC
-        // and installs every handler it uses.
-        hc32f460_hal::intc::clear_routes();
-        // PB12, not nearby PC13, supplies EIRQ12 (original firmware configuration).
-        pd_input = hc32f460_hal::exti::ExtiInput::from_input(
-            InputPin::new_pull_up(Port::B, 12),
-            hc32f460_hal::intc::EirqTrigger::Falling,
-        );
-        if register_permanent(u16::from(PD_EIRQ), PD_LINE, PD_PRIORITY).is_err() {
-            IRQ_REG_FAILURES.fetch_add(1, Ordering::Relaxed);
-        }
-
-        // I2C3 first (PB14/PB15, FCG1), as in the original startup order. The
-        // async master publishes itself; every later use goes through that lock.
-        let pins = [
-            AlternatePin::new(Port::B, 15, I2C3_SCL, AlternateMode::FunctionOnly),
-            AlternatePin::new(Port::B, 14, I2C3_SDA, AlternateMode::FunctionOnly),
-        ];
-        if let Ok(bus) = hc32f460_hal::i2c::I2c3::new(clocks.pclk[3], I2C3_HZ, pins) {
-            *I2C3.try_lock().expect("startup owns I2C3") = Some(bus);
-        } else {
-            // Keep running: the meter screen stays alive without measurements,
-            // but the latch makes the missing bus visible (red heartbeat dot).
-            BUS_LATCH.fail();
-        }
-
         // INTC validation (vendor-documented sequence, RM 10.4.2 + Errata
         // 2.4.1/2.4.2):
         //   1. Errata 2.4.1: a pin position may only have one port's INTE set,
@@ -857,23 +899,6 @@ async fn main(spawner: Spawner) {
                 core::hint::spin_loop();
             }
         };
-
-        // I2C3 wake sources: group 13's window is lines 110..=115 (RM Table 10-2),
-        // so each event gets its own line and handler. They must be live before
-        // the first awaited transfer below.
-        const I2C3_EVENTS: [(u16, hc32f460_hal::intc::Line); 4] = [
-            (428, line(110)),
-            (429, line(111)),
-            (430, line(112)),
-            (431, line(113)),
-        ];
-        for (event, line) in I2C3_EVENTS {
-            if register_permanent(event, line, BUS_PRIORITY).is_err() {
-                // Never ignore this: an unrouted line means a wake that never
-                // arrives, which is a hang, not an error code.
-                IRQ_REG_FAILURES.fetch_add(1, Ordering::Relaxed);
-            }
-        }
 
         // The line ADC waits for its scans on this wake.
         if register_permanent(ADC2_EOCA, ADC_LINE, BUS_PRIORITY).is_err() {
@@ -920,23 +945,18 @@ async fn main(spawner: Spawner) {
             }
         }
 
-        // The PD task starts before the panel's sleep-out wait: in passthrough
-        // the charger's first offer is due within tFirstSourceCap (250 ms,
-        // USB PD Table 7.10) of VBUS reaching vSafe5V. The meter boots from that
-        // same VBUS. It runs on `PD_EXECUTOR`, whose priority is set before
-        // `start` unmasks its line, as `InterruptExecutor::start` requires.
-        // SAFETY: only this line's priority byte is written, while it is masked.
-        cortex_m::Peripherals::steal().NVIC.set_priority(
-            PD_EXECUTOR_LINE,
-            PD_EXECUTOR_PRIORITY << (u8::BITS as u8 - hc32f460_pac::NVIC_PRIO_BITS),
-        );
+        // The PD session or sniffer starts before the panel's sleep-out wait:
+        // in passthrough the charger's first offer is due within
+        // tFirstSourceCap (250 ms, USB PD Table 7.10) of VBUS reaching
+        // vSafe5V. The meter boots from that same VBUS.
         if upper_installed {
             if settings.log_enabled {
                 logger::arm_boot_capture();
             }
-            PD_EXECUTOR.start(PD_EXECUTOR_LINE).spawn(
-                pd_task::run(pd_input, pc13_input, boot, cable_test_skipped).expect(ONE_SPAWN),
-            );
+            pd_task::STARTED.signal(pd_task::Startup {
+                boot,
+                cable_test_skipped,
+            });
         }
         backlight_pwm = backlight.0;
         if !panel::init(backlight.1).await {

@@ -43,6 +43,9 @@ pub struct Observation {
     /// The boot's reset cause flags, shown during the test, whose page is
     /// the only one open.
     pub reset_flags: u16,
+    /// Passthrough: when the controller's power-on Rd was released, in ms
+    /// after the firmware's clock started (`pd_task::run`).
+    pub released_ms: Option<u16>,
 }
 impl core::ops::Deref for Observation {
     type Target = fusb302_pd::observation::Observation;
@@ -66,6 +69,7 @@ impl Observation {
             silent_settled: false,
             scan_pd: false,
             reset_flags: 0,
+            released_ms: None,
             sniff: None,
             last_boot: None,
             listen: None,

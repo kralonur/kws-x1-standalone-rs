@@ -1158,6 +1158,7 @@ fn system(canvas: &mut Canvas) -> Result<()> {
         errors: 0,
         reads: 1_334,
         reset_flags: 0,
+        rd_released_ms: None,
         serial: Some(EXAMPLE_SERIAL),
         temperature: Some(25),
     };
@@ -2377,11 +2378,13 @@ mod tests {
                 errors: 0,
                 reads: 0,
                 reset_flags: 0,
+                rd_released_ms: Some(7),
                 serial,
                 temperature: None,
             };
-            let info = system_lines(counters, false, "0.11.0")[0];
+            let [info, _, timing] = system_lines(counters, false, "0.11.0");
             assert_eq!(core::str::from_utf8(&info[1]).unwrap().trim_end(), expected);
+            assert_eq!(&timing[6][..18], b"CC RD OFF: 0007 MS");
             assert_eq!(
                 core::str::from_utf8(&info[2]).unwrap().trim_end(),
                 "VERSION: 0.11.0"

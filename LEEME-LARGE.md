@@ -17,6 +17,10 @@ Los textos pequeños usan la letra t0 de 12 px en negrita, de la misma familia q
 - Pulsa la flecha derecha desde RIPPLE para ver FFT. Allí se muestran el pico a pico, RMS, las tres frecuencias principales cuando están disponibles, el espectro y la tensión y corriente del bus. Las barras indican intensidad relativa y miden 2 píxeles de ancho. Debajo hay una cuadrícula como la de Graph: cada fila equivale a un cuarto del pico más fuerte y cada columna a un paso redondo de frecuencia, marcado también bajo el eje. La ayuda inferior indica su valor, por ejemplo **100kHz/div**. La izquierda vuelve a RIPPLE. HOLD conserva la captura al cambiar entre las dos pestañas. La tensión y corriente del bus siguen en directo. Al salir de ambas pestañas o cambiar la base de tiempo se reanuda la captura. Las imágenes ripple_screen.webp, ripple_edit.webp y ripple_fft.webp usan la misma señal simulada.
 - El visor local recrea los listados en grande. El tamaño elegido en el momento de una captura no se guarda. El visor web original puede mostrar ocho líneas. Las dos imágenes belkin_1 y belkin_2 son ejemplos generados a partir de perfiles de una BPB029, sin mediciones nuevas.
 
+## Arranque en passthrough (OFF/PASS)
+
+El chip PD arranca con sus resistencias de pull-down conectadas. En passthrough el medidor las desconecta nada más arrancar, antes de leer los ajustes de la memoria flash y de iniciar los sensores. Mientras las del medidor y las del dispositivo están conectadas a la vez, un cargador estricto puede interpretar que no hay ningún dispositivo y cortar la alimentación, lo que reinicia el medidor. En System, la fila **CC RD OFF** indica cuántos milisegundos tardó en desconectarlas desde que arrancó el firmware.
+
 ## Historial de Graph
 
 En Graph, pulsa OK para seleccionar la magnitud, pulsa OK de nuevo y elige con las flechas 10s, 30s, 1, 2, 5, 10 o 30 minutos, 1h, 2h o 3h. Confirma con OK. Mantener OK borra el historial del gráfico.
