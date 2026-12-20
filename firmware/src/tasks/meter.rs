@@ -666,10 +666,12 @@ fn draw_view(
                 canvas,
                 header,
                 state.power_history,
-                input.graph_trace,
-                input.graph_window,
-                focus,
-                input.reset_hold,
+                ui::GraphView {
+                    trace: input.graph_trace,
+                    window: input.graph_window,
+                    focus,
+                    reset_hold: input.reset_hold,
+                },
                 Instant::now().as_millis(),
             );
             None

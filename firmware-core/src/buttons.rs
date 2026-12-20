@@ -16,12 +16,17 @@ use qc_protocol::detect::Report;
 use qc_protocol::qc2::Voltage;
 use qc_protocol::qc3::{MIN_MV, STEP_MV};
 
-// KWS-X1 Large: a single writer (the button task), read by the UI.
-// No flash record, no changes to Settings or to the USB protocol.
+// KWS-X1 Large: the text size the UI draws with. The firmware's button task
+// sets it from the saved settings at start; the TEXT SIZE row switches it.
 static LARGE_TEXT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
 
 pub fn large_text() -> bool {
     LARGE_TEXT.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// Draw with LARGE text (`large`) or NORMAL from now on.
+pub fn set_large_text(large: bool) {
+    LARGE_TEXT.store(large, core::sync::atomic::Ordering::Relaxed);
 }
 
 pub const COUNT: usize = 4;
@@ -331,9 +336,13 @@ impl Tab {
 
     pub const fn group(self) -> Group {
         match self {
-            Self::Overview | Self::Graph | Self::Stats | Self::Lines | Self::Energy | Self::Ripple | Self::Spectrum => {
-                Group::Monitor
-            }
+            Self::Overview
+            | Self::Graph
+            | Self::Stats
+            | Self::Lines
+            | Self::Energy
+            | Self::Ripple
+            | Self::Spectrum => Group::Monitor,
             Self::Fixed
             | Self::Pps
             | Self::Avs
@@ -1605,11 +1614,6 @@ impl Navigation {
     /// What a long OK does here: `None` when the page has no long OK, else
     /// the PD command it sends, if any.
     fn long_ok(&mut self) -> Option<Option<PdCommand>> {
-        // Only on the row, before entering brightness editing. Consume the release.
-        if self.input.page == Page::Settings(SettingsFocus::Row(Item::Brightness)) {
-            LARGE_TEXT.store(!large_text(), core::sync::atomic::Ordering::Relaxed);
-            return Some(None);
-        }
         // Open ripple: back to the default timebase, auto scale and live.
         if let Page::Open(Open::Ripple(_)) = self.input.page {
             let input = &mut self.input;
@@ -1876,7 +1880,9 @@ impl Navigation {
         let input = &mut self.input;
         let (page, command) = match input.page {
             Page::Groups(tab) => (Page::Tabs(tab), None),
-            page @ Page::Tabs(Tab::Overview | Tab::Lines | Tab::Energy | Tab::Stats | Tab::Spectrum) => (page, None),
+            page @ Page::Tabs(
+                Tab::Overview | Tab::Lines | Tab::Energy | Tab::Stats | Tab::Spectrum,
+            ) => (page, None),
             Page::Tabs(Tab::Ripple) => (Page::Open(Open::Ripple(RippleFocus::Time)), None),
             Page::Open(Open::Ripple(focus)) => (Page::Open(Open::Ripple(focus.next())), None),
             Page::Tabs(Tab::Graph) => (Page::Open(Open::Graph(GraphFocus::Trace)), None),
@@ -2014,6 +2020,12 @@ impl Navigation {
             Page::Open(open @ (Open::Qc3 | Open::Detail { .. } | Open::Graph(_))) => {
                 (Page::Tabs(open.tab()), None)
             }
+            // A two-way choice: OK switches it, staying on the row.
+            page @ Page::Settings(SettingsFocus::Row(Item::TextSize)) => {
+                input.settings.large_text = !input.settings.large_text;
+                set_large_text(input.settings.large_text);
+                (page, None)
+            }
             Page::Settings(SettingsFocus::Row(item)) => (
                 Page::Settings(match item {
                     Item::Brightness => SettingsFocus::Brightness,
@@ -2024,6 +2036,7 @@ impl Navigation {
                         SettingsFocus::Calibrate(Wizard::new(input.settings.calibration))
                     }
                     Item::ChargingLogs => SettingsFocus::Logs(LogFocus::Recording),
+                    Item::TextSize => SettingsFocus::Row(item),
                 }),
                 None,
             ),
@@ -2060,33 +2073,45 @@ impl Navigation {
 mod large_text_tests {
     use super::*;
 
-    #[test]
-    fn large_text_toggle_does_not_change_brightness_or_request_power() {
-        let row = Page::Settings(SettingsFocus::Row(Item::Brightness));
-        let settings = Settings::default();
-        let mut nav = Navigation::new(row, settings);
-        let initial = large_text();
-        for expected in [!initial, initial] {
-            for _ in 0..(2 * LONG_OK_SAMPLES) {
-                let (input, command) = nav.update(OK);
-                assert!(command.is_none());
-                assert_eq!(input.page, row);
-            }
+    /// A short OK: pressed, then released, with no PD command either way.
+    fn short_ok(nav: &mut Navigation) {
+        for buttons in [OK, 0] {
             for _ in 0..DEFAULT_THRESHOLD {
-                let (input, command) = nav.update(0);
-                assert!(command.is_none());
-                assert_eq!(input.page, row);
-                assert_eq!(input.settings, settings);
+                assert!(nav.update(buttons).1.is_none());
             }
-            assert_eq!(large_text(), expected);
+        }
+    }
+
+    // The only test that writes the global size, so tests in parallel
+    // cannot change it under the assertions.
+    #[test]
+    fn text_size_row_switches_the_size_and_keeps_it_in_settings() {
+        let row = Page::Settings(SettingsFocus::Row(Item::TextSize));
+        let mut nav = Navigation::new(row, Settings::default());
+        set_large_text(true);
+        for large in [false, true] {
+            short_ok(&mut nav);
+            assert_eq!(nav.input.page, row);
+            assert_eq!(nav.input.settings.large_text, large);
+            assert_eq!(large_text(), large);
+            // Only the size changes, so only its record is saved.
+            assert_eq!(
+                nav.input.settings,
+                Settings {
+                    large_text: large,
+                    ..Settings::default()
+                }
+            );
+        }
+        // Holding OK on BRIGHTNESS no longer switches it.
+        let row = Page::Settings(SettingsFocus::Row(Item::Brightness));
+        let mut nav = Navigation::new(row, Settings::default());
+        for _ in 0..(2 * LONG_OK_SAMPLES) {
+            assert!(nav.update(OK).1.is_none());
         }
         for _ in 0..DEFAULT_THRESHOLD {
-            let _ = nav.update(OK);
+            assert!(nav.update(0).1.is_none());
         }
-        for _ in 0..DEFAULT_THRESHOLD {
-            let _ = nav.update(0);
-        }
-        assert_eq!(nav.input.page, Page::Settings(SettingsFocus::Brightness));
-        assert_eq!(large_text(), initial);
+        assert!(large_text() && nav.input.settings.large_text);
     }
 }

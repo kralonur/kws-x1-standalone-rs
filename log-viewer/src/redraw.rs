@@ -24,23 +24,24 @@ pub const SCALE: u32 = 4;
 /// Detail pages by their snapshot index (`Detail as u8`).
 pub const DETAILS: [Detail; 4] = [Detail::Pd, Detail::Charger, Detail::Cable, Detail::System];
 
-/// Detail list layout, measured from `draw_detail`: rows start below the
+/// Detail list layout, as `draw_detail` uses it: rows start below the
 /// header at this y, are this many pixels apart, and this many fit on screen.
-const LIST_TOP: usize = 25;
-const LIST_PITCH: usize = 16;
-const LIST_ROWS: usize = 6;
+const LIST_TOP: usize = ui::LIST_TOP as usize;
+const LIST_PITCH: usize = ui::LIST_PITCH as usize;
+const LIST_ROWS: usize = ui::LIST_ROWS as usize;
 /// The scrollbar starts at this x; the full page leaves it out.
-const SCROLLBAR_X: usize = 233;
+const SCROLLBAR_X: usize = ui::SCROLLBAR_X as usize;
 
 /// The firmware's fonts (`ui.rs`). A snapshot names each string's font by
-/// its bounding box, which differs between these.
+/// its bounding box, which differs between these. ProFont 12, which older
+/// firmware used for `PLAIN`, has t0 12 bold's box, so it redraws in t0.
 const FONTS: [FontRenderer; 7] = [
     FontRenderer::new::<fonts::u8g2_font_inb19_mn>(),
     FontRenderer::new::<fonts::u8g2_font_inb27_mn>(),
     FontRenderer::new::<fonts::u8g2_font_t0_16b_mr>(),
     FontRenderer::new::<fonts::u8g2_font_t0_14b_mr>(),
     FontRenderer::new::<fonts::u8g2_font_6x13_mr>(),
-    FontRenderer::new::<fonts::u8g2_font_profont12_mr>(),
+    FontRenderer::new::<fonts::u8g2_font_t0_12b_mr>(),
     FontRenderer::new::<fonts::u8g2_font_NokiaSmallPlain_tr>(),
 ];
 

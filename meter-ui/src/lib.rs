@@ -29,8 +29,10 @@ mod wire_triggers;
 pub use charger::{
     afc_charger_lines, fcp_charger_lines, qc_charger_lines, qc_charger_sections, scp_charger_lines,
 };
-pub use detail::{Lines, ListView, WIDE_COLUMNS, draw_detail};
-pub use graph::{draw_graph, draw_stats, graph_pixel};
+pub use detail::{
+    LIST_PITCH, LIST_ROWS, LIST_TOP, Lines, ListView, SCROLLBAR_X, WIDE_COLUMNS, draw_detail,
+};
+pub use graph::{GraphView, draw_graph, draw_stats, graph_pixel};
 pub use overview::{Meter, draw_energy, draw_lines, draw_meter};
 pub use pd_triggers::{draw_avs, draw_fixed, draw_pps};
 pub use ripple::{Ripple, draw_ripple};
@@ -52,9 +54,11 @@ const BOLD: FontRenderer =
 /// Settings rows: t0 14 px bold.
 const ROW: FontRenderer =
     FontRenderer::new::<fonts::u8g2_font_t0_14b_mr>().with_ignore_unknown_chars(true);
-/// Labels, hints, peaks and the page counter: ProFont 12 px.
+/// Labels, hints and long rows: t0 12 px bold, the family of `BOLD` and
+/// `ROW` with its two-storey "a". It keeps ProFont 12's 6 px advance and
+/// 8-row capitals, so the same text fits where ProFont's did.
 const PLAIN: FontRenderer =
-    FontRenderer::new::<fonts::u8g2_font_profont12_mr>().with_ignore_unknown_chars(true);
+    FontRenderer::new::<fonts::u8g2_font_t0_12b_mr>().with_ignore_unknown_chars(true);
 /// Outlined cards' labels: Nokia Small, proportional, so its digits are
 /// narrow.
 const SMALL: FontRenderer =
@@ -761,7 +765,13 @@ fn draw_header<D: Target>(target: &mut D, header: &Header<'_>) {
 /// The bottom hint: `content`, the page's own, unless Left/Right move
 /// between groups.
 fn hint<D: Target>(target: &mut D, header: &Header<'_>, content: &str) {
-    let line = if matches!(header, Header::Tabs { level: Level::Groups, .. }) {
+    let line = if matches!(
+        header,
+        Header::Tabs {
+            level: Level::Groups,
+            ..
+        }
+    ) {
         "< > groups  OK tabs"
     } else {
         content
@@ -1007,7 +1017,7 @@ pub enum QcMode {
 /// only how to switch.
 fn pd_mode<D: Target>(target: &mut D, header: &Header<'_>) {
     notice(target, "PD MODE", "the charger ignores QC under PD", GREEN);
-    hint(target, header, "< > tabs  OK switch to QC, up to 20V");
+    hint(target, header, "OK switch to QC, up to 20V");
 }
 
 /// A silent boot has just one chance to restart PD. Once requested, show
@@ -1017,7 +1027,7 @@ fn qc_mode<D: Target>(target: &mut D, header: &Header<'_>, status: Option<&str>)
         notice(target, "PD RESTART", status, YELLOW);
     } else {
         notice(target, "LEGACY MODE", "PD is off for QC / SCP", ORANGE);
-        hint(target, header, "< > tabs  OK switch back to PD");
+        hint(target, header, "< > tabs  OK back to PD");
     }
 }
 

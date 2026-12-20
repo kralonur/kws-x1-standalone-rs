@@ -33,9 +33,16 @@ pub enum GraphWindow {
 impl GraphWindow {
     /// The windows, in Left/Right order.
     pub const ALL: [Self; 10] = [
-        Self::Sec10, Self::Sec30,
-        Self::Min1, Self::Min2, Self::Min5, Self::Min10,
-        Self::Min30, Self::Hour1, Self::Hour2, Self::Hour3,
+        Self::Sec10,
+        Self::Sec30,
+        Self::Min1,
+        Self::Min2,
+        Self::Min5,
+        Self::Min10,
+        Self::Min30,
+        Self::Hour1,
+        Self::Hour2,
+        Self::Hour3,
     ];
 
     pub const fn seconds(self) -> usize {
@@ -70,16 +77,16 @@ impl GraphWindow {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Sec10 => "10S",
-            Self::Sec30 => "30S",
-            Self::Min1 => "1MIN",
-            Self::Min2 => "2MIN",
-            Self::Min5 => "5MIN",
-            Self::Min10 => "10MIN",
-            Self::Min30 => "30MIN",
-            Self::Hour1 => "1H",
-            Self::Hour2 => "2H",
-            Self::Hour3 => "3H",
+            Self::Sec10 => "10s",
+            Self::Sec30 => "30s",
+            Self::Min1 => "1min",
+            Self::Min2 => "2min",
+            Self::Min5 => "5min",
+            Self::Min10 => "10min",
+            Self::Min30 => "30min",
+            Self::Hour1 => "1h",
+            Self::Hour2 => "2h",
+            Self::Hour3 => "3h",
         }
     }
 }
@@ -306,7 +313,11 @@ impl History {
     }
 
     pub fn now(&self, window: GraphWindow) -> Option<Sample> {
-        if window.fast() { self.live } else { self.latest() }
+        if window.fast() {
+            self.live
+        } else {
+            self.latest()
+        }
     }
 
     pub fn max(&self, window: GraphWindow) -> Option<Sample> {
@@ -315,7 +326,11 @@ impl History {
 }
 
 fn peaks(a: Sample, b: Sample) -> Sample {
-    Sample { mv: a.mv.max(b.mv), ma: a.ma.max(b.ma), mw: a.mw.max(b.mw) }
+    Sample {
+        mv: a.mv.max(b.mv),
+        ma: a.ma.max(b.ma),
+        mw: a.mw.max(b.mw),
+    }
 }
 
 // Keep the meter task's history within its original allocation.
@@ -327,18 +342,33 @@ mod tests {
     use GraphWindow::*;
 
     fn point(n: u16) -> Sample {
-        Sample { mv: n, ma: n, mw: u32::from(n) * 2 }
+        Sample {
+            mv: n,
+            ma: n,
+            mw: u32::from(n) * 2,
+        }
     }
 
     #[test]
     fn fast_windows_keep_raw_peaks_before_averaging() {
         let mut h = History::default();
-        let spike = Sample { mv: 48_000, ma: 5_000, mw: 240_000 };
-        let base = Sample { mv: 50_000, ma: 100, mw: 5_000 };
+        let spike = Sample {
+            mv: 48_000,
+            ma: 5_000,
+            mw: 240_000,
+        };
+        let base = Sample {
+            mv: 50_000,
+            ma: 100,
+            mw: 5_000,
+        };
         h.sample(0, Some(spike));
         h.sample(100, Some(base));
         assert_eq!(h.now(Sec10), Some(base));
-        let high = Sample { mv: base.mv, ..spike };
+        let high = Sample {
+            mv: base.mv,
+            ..spike
+        };
         assert_eq!(h.max(Sec10), Some(high));
         assert_eq!(h.recent(Sec30).last(), Some(Some(high)));
         for i in 2..=10 {
@@ -366,7 +396,11 @@ mod tests {
         assert!(h.recent(Sec10).eq((350..400).map(|n| Some(point(n)))));
         assert!(h.recent(Sec30).eq((250..400).map(|n| Some(point(n)))));
         h.sample(402 * 200, Some(point(0)));
-        assert!(h.recent(Sec10).skip(46).eq([Some(point(399)), None, None, Some(point(0))]));
+        assert!(
+            h.recent(Sec10)
+                .skip(46)
+                .eq([Some(point(399)), None, None, Some(point(0))])
+        );
     }
 
     #[test]
@@ -403,15 +437,29 @@ mod tests {
         let base = point(2);
         for n in 0..7200 {
             let mut s = base;
-            if n == 4 { s.mv = 21_000; }
-            if n == 8 { s.ma = 5000; }
-            if n == 18 { s.mw = 89_000; }
-            if n == 4000 { s.mw = 30_000; }
-            if n == 6000 { s.mw = 18_000; }
+            if n == 4 {
+                s.mv = 21_000;
+            }
+            if n == 8 {
+                s.ma = 5000;
+            }
+            if n == 18 {
+                s.mw = 89_000;
+            }
+            if n == 4000 {
+                s.mw = 30_000;
+            }
+            if n == 6000 {
+                s.mw = 18_000;
+            }
             h.sample(n * 1000, Some(s));
         }
         h.sample(7_200_000, Some(point(33)));
-        let first = Sample { mv: 21_000, ma: 5_000, mw: 89_000 };
+        let first = Sample {
+            mv: 21_000,
+            ma: 5_000,
+            mw: 89_000,
+        };
         assert_eq!(h.recent(Hour2).next(), Some(Some(first)));
         assert_eq!(h.max(Hour2), Some(first));
         assert_eq!(h.max(Hour1).unwrap().mw, 30_000);
@@ -436,8 +484,16 @@ mod tests {
         assert!(ma <= 0x7ffe && mw <= 0x1f_ffff);
         let mut h = History::default();
         for n in 0..32u32 {
-            let a = Sample { mv: u16::MAX, ma: ma as u16, mw: (n << 16) | 0xabcd };
-            let b = Sample { mv: 5000, ma: 1250, mw: ((31 - n) << 16) | 0x1234 };
+            let a = Sample {
+                mv: u16::MAX,
+                ma: ma as u16,
+                mw: (n << 16) | 0xabcd,
+            };
+            let b = Sample {
+                mv: 5000,
+                ma: 1250,
+                mw: ((31 - n) << 16) | 0x1234,
+            };
             h.put(0, Some(a));
             h.put(1, Some(b));
             assert_eq!(h.at(0), Some(a));
@@ -453,7 +509,11 @@ mod tests {
     #[test]
     fn three_hours_expire_independently_of_the_selected_window() {
         let mut h = History::default();
-        let spike = Sample { mv: 20_000, ma: 5000, mw: 100_000 };
+        let spike = Sample {
+            mv: 20_000,
+            ma: 5000,
+            mw: 100_000,
+        };
         for s in 0..=10_800u64 {
             h.sample(s * 1000, Some(if s == 7 { spike } else { point(5) }));
         }
@@ -467,7 +527,10 @@ mod tests {
         for s in 10_802..=32_400u64 {
             h.sample(s * 1000, Some(point(s as u16)));
         }
-        assert!(h.recent(Hour3).eq((0..360u16).map(|i| Some(point(21629 + i * 30)))));
+        assert!(
+            h.recent(Hour3)
+                .eq((0..360u16).map(|i| Some(point(21629 + i * 30))))
+        );
         assert_eq!(h.recent(Hour2).next(), Some(Some(point(25229))));
         assert_eq!(h.latest(), Some(point(32399)));
     }

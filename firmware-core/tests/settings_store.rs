@@ -774,6 +774,42 @@ fn timer_mode_survives_reopening_and_a_new_sector() {
     assert_eq!(Store::open().1, Some(Settings::default()));
 }
 
+// The text size rides in a record of its own, like the timer mode: it must
+// survive reopening and a sector rollover, and an older build's sector,
+// without the record, must keep LARGE.
+#[test]
+fn text_size_survives_reopening_and_a_new_sector() {
+    use firmware_core::settings::{Settings, TimerMode};
+    use settings_store::Store;
+
+    const CLAIM: u32 = 0x4b57_5354;
+    let _turn = flash_turn();
+    flash::reset(flash::BLANK, usize::MAX);
+    let (mut store, _) = Store::open();
+    let mut settings = Settings {
+        large_text: false,
+        ..Settings::default()
+    };
+    assert!(store.save(settings));
+    assert_eq!(Store::open().1, Some(settings));
+    for change in 0..flash::SECTOR / 8 {
+        settings.brightness = (change % 2) as u8;
+        assert!(store.save(settings));
+    }
+    assert_eq!(Store::open().1, Some(settings));
+    // Switching back is saved too, beside an unchanged timer record.
+    settings.large_text = true;
+    settings.timer_mode = TimerMode::Active;
+    assert!(store.save(settings));
+    assert_eq!(Store::open().1, Some(settings));
+
+    flash::reset(flash::BLANK, usize::MAX);
+    assert!(flash::write(0, 0, &[CLAIM]));
+    let word = Settings::default().encode();
+    assert!(flash::write(0, 8, &[word, !word]));
+    assert!(Store::open().1.is_some_and(|saved| saved.large_text));
+}
+
 // A half-written ratings group must not display a mix of two chargers' limits.
 #[test]
 fn scp_ratings_survive_reboot_but_an_incomplete_group_is_not_reported() {

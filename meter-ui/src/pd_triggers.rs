@@ -129,17 +129,17 @@ pub fn draw_fixed<D: Target>(target: &mut D, header: &Header<'_>, offer: &Offer,
         offer.pd_notice.unwrap_or(if !offer.session {
             VIEW_ONLY
         } else if editing {
-            "< > choose  OK request  BACK cancel"
+            "OK request  BACK cancel"
         } else if profiles.len() > PROFILE_ROWS {
             "< > tabs  OK select/scroll"
         } else {
-            "< > tabs  OK select a profile"
+            "< > tabs  OK pick a profile"
         }),
     );
 }
 
 /// Hint on the selector pages before the sink session has an offer.
-const VIEW_ONLY: &str = "< > tabs  waiting for the charger";
+const VIEW_ONLY: &str = "< > tabs  waiting for offer";
 
 /// PPS, AVS and QC 3.0 pages: the ranges card on top, as tall as its one
 /// or two `PLAIN` lines (sitting like values, 2 px apart), the value boxes
@@ -179,7 +179,10 @@ fn draw_range_card<D: Target>(
             target,
             fit_text(large, line.len, 222),
             line.as_str(),
-            Point::new(CARD_TEXT_LEFT, RANGE_BASELINE + extra + pitch * index as i32),
+            Point::new(
+                CARD_TEXT_LEFT,
+                RANGE_BASELINE + extra + pitch * index as i32,
+            ),
             HorizontalAlignment::Left,
             color,
         );

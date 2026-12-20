@@ -41,6 +41,7 @@ pub async fn button_task(
         .is_some_and(|record| record.error >= flash_log::PANIC);
     #[cfg(not(feature = "cable-log"))]
     let fatal = false;
+    button_logic::set_large_text(saved.large_text);
     let mut navigation = if cfg!(feature = "pd-boot-diagnostic") || fatal {
         button_logic::Navigation::new(Page::Groups(Tab::detail(Detail::Pd)), saved)
     } else if let Some(screen) = resume {

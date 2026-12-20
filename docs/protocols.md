@@ -154,7 +154,7 @@ charger follows.
 
 **Switching out of PD.** Under a PD contract a USB-C charger ignores Quick
 Charge, so the Quick Charge screens show only `PD MODE`, and the PD Profiles
-and PPS screens stay in use. OK there (`< > tabs  OK switch to QC, up to 20V`)
+and PPS screens stay in use. OK there (`OK switch to QC, up to 20V`)
 switches: the meter restarts the charger with a Hard Reset and boots with PD
 silent (Rd held, nothing acknowledged), so the charger falls back to non-PD
 5 V and takes Quick Charge. The charger may restart one or two more times

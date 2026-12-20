@@ -27,7 +27,14 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
     // Peak frequencies show tenths of a kHz below 100 kHz, whole kHz above.
     const KILO_HZ_DECIMALS_BELOW: u32 = 100_000;
     let large = firmware_core::buttons::large_text();
-    let full = page.focus.is_none() && matches!(header, Header::Tabs { level: Level::Tabs, .. });
+    let full = page.focus.is_none()
+        && matches!(
+            header,
+            Header::Tabs {
+                level: Level::Tabs,
+                ..
+            }
+        );
     // The top strip shows the scales; controls need a footer only when open.
     // 96/80 pixels between the outer grid lines, four equal divisions.
     let (top, bottom) = if page.spectrum {
@@ -40,14 +47,19 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
     const COLUMN_PITCH: i32 = 2;
     let setting = |content: &str, field| {
         if page.focus == Some(field) {
-            let (left, right): (&[u8], &[u8]) =
-                if large { (b"<", b">") } else { (b"< ", b" >") };
+            let (left, right): (&[u8], &[u8]) = if large { (b"<", b">") } else { (b"< ", b" >") };
             Label::new().push(left).push(content.as_bytes()).push(right)
         } else {
             Label::new().push(content.as_bytes())
         }
     };
-    let active = |field, color| if page.focus == Some(field) { YELLOW } else { color };
+    let active = |field, color| {
+        if page.focus == Some(field) {
+            YELLOW
+        } else {
+            color
+        }
+    };
     draw_header(target, header);
     let normalized = page.reading.zip(page.reference);
     let mv = normalized.and_then(|(r, reference)| r.peak_to_peak_mv(reference, REFERENCE_MV));
@@ -66,23 +78,33 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
     };
     if page.reading.is_some() {
         // Seven monitor tabs end by x=120, group dots start at x=206.
-        text(target, if large { &BOLD } else { &PLAIN }, status, Point::new(199, TITLE_BASELINE),
-            HorizontalAlignment::Right, if clipped || limited || mv.is_none() { ORANGE } else { MUTED });
+        text(
+            target,
+            if large { &BOLD } else { &PLAIN },
+            status,
+            Point::new(199, TITLE_BASELINE),
+            HorizontalAlignment::Right,
+            if clipped || limited || mv.is_none() {
+                ORANGE
+            } else {
+                MUTED
+            },
+        );
     }
     let capture = setting(if page.hold { "HOLD" } else { "RUN" }, RippleFocus::Capture);
     if page.spectrum {
         let value_y = 35;
         let rms = normalized.and_then(|(r, reference)| r.rms_tenths_mv(reference, REFERENCE_MV));
-        let value = mv.map_or_else(
-            || Label::new().push(b"--"),
-            |mv| Label::new().fixed(u32::from(mv), 0),
-        );
-        value_with_unit(
+        let value = match mv {
+            Some(mv) => Label::new().fixed(u32::from(mv), 0),
+            None => Label::new().push(b"--"),
+        };
+        text(
             target,
             &BOLD,
-            &value,
-            "mV p-p",
+            value.push(b"mV p-p").as_str(),
             Point::new(LEFT, value_y),
+            HorizontalAlignment::Left,
             VOLTS,
         );
         let rms = match rms {
@@ -110,10 +132,35 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
             None => Label::new().push(b"--V --A"),
         };
         let font = fit_text(large, bus.len + capture.len, 212);
-        text(target, font, bus.as_str(), Point::new(LEFT, 115), HorizontalAlignment::Left, WHITE);
-        text(target, font, capture.as_str(), Point::new(RIGHT, 115), HorizontalAlignment::Right,
-            if page.hold { YELLOW } else { MUTED });
-        hint(target, header, "< RIPPLE   FREQ (kHz)");
+        text(
+            target,
+            font,
+            bus.as_str(),
+            Point::new(LEFT, 115),
+            HorizontalAlignment::Left,
+            WHITE,
+        );
+        text(
+            target,
+            font,
+            capture.as_str(),
+            Point::new(RIGHT, 115),
+            HorizontalAlignment::Right,
+            if page.hold { YELLOW } else { MUTED },
+        );
+        let per_tick = match spectrum_span(page) {
+            Some(span) => {
+                let step = tick_step(span);
+                let label = Label::new().push(b"< RIPPLE   ");
+                if step >= 1000 {
+                    label.fixed(step / 1000, 0).push(b"kHz/div")
+                } else {
+                    label.fixed(step, 0).push(b"Hz/div")
+                }
+            }
+            None => Label::new().push(b"< RIPPLE   FREQ (kHz)"),
+        };
+        hint(target, header, per_tick.as_str());
     } else {
         let scale = match (plot.and_then(|plot| plot.mv_per_div), page.scale) {
             (Some(mv), scale) => Label::new()
@@ -143,15 +190,37 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
             None => Label::new().push(b"--us/div"),
         };
         let timebase = setting(timebase.as_str(), RippleFocus::Time);
-        let font = fit_text(large, capture.len + scale.len + timebase.len, (RIGHT - LEFT - 8) as usize);
+        let font = fit_text(
+            large,
+            capture.len + scale.len + timebase.len,
+            (RIGHT - LEFT - 8) as usize,
+        );
         let left = LEFT + width(font, capture.as_str());
         let right = RIGHT - width(font, timebase.as_str());
-        text(target, font, capture.as_str(), Point::new(LEFT, 34), HorizontalAlignment::Left,
-            active(RippleFocus::Capture, if page.hold { WHITE } else { MUTED }));
-        text(target, font, scale.as_str(), Point::new((left + right) / 2, 34),
-            HorizontalAlignment::Center, active(RippleFocus::Scale, CYAN));
-        text(target, font, timebase.as_str(), Point::new(RIGHT, 34), HorizontalAlignment::Right,
-            active(RippleFocus::Time, WHITE));
+        text(
+            target,
+            font,
+            capture.as_str(),
+            Point::new(LEFT, 34),
+            HorizontalAlignment::Left,
+            active(RippleFocus::Capture, if page.hold { WHITE } else { MUTED }),
+        );
+        text(
+            target,
+            font,
+            scale.as_str(),
+            Point::new((left + right) / 2, 34),
+            HorizontalAlignment::Center,
+            active(RippleFocus::Scale, CYAN),
+        );
+        text(
+            target,
+            font,
+            timebase.as_str(),
+            Point::new(RIGHT, 34),
+            HorizontalAlignment::Right,
+            active(RippleFocus::Time, WHITE),
+        );
         if !full {
             hint(
                 target,
@@ -180,16 +249,37 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
 
     if page.spectrum {
         // The FFT has its own frequency axis. Bar heights are relative to the strongest bin.
-        fill(target, Rectangle::new(Point::new(LEFT, bottom), Size::new((RIGHT - LEFT) as u32, 1)), RULE);
+        fill(
+            target,
+            Rectangle::new(
+                Point::new(LEFT, bottom),
+                Size::new((RIGHT - LEFT) as u32, 1),
+            ),
+            RULE,
+        );
         let spectrum = &reading.spectrum;
         let bar = |height: u8| i32::from(height) * (bottom - top) / i32::from(FULL_HEIGHT);
+        let columns = spectrum::COLUMNS as u32;
+        if let Some(span) = spectrum_span(page) {
+            let step = tick_step(span);
+            for tick in (step..span).step_by(step as usize) {
+                let x = LEFT + (u64::from(tick) * u64::from(columns) / u64::from(span)) as i32;
+                fill(
+                    target,
+                    Rectangle::new(Point::new(x, bottom + 1), Size::new(1, 3)),
+                    MUTED,
+                );
+            }
+        }
+        // Each bar also covers the next pixel, so a lone peak shows 2 px wide.
         for (column, &height) in spectrum.bars.iter().enumerate() {
             let x = LEFT + column as i32;
             let h = bar(height);
             if h > 0 {
+                let wide = if column + 1 < spectrum::COLUMNS { 2 } else { 1 };
                 fill(
                     target,
-                    Rectangle::new(Point::new(x, bottom - h), Size::new(1, h as u32 + 1)),
+                    Rectangle::new(Point::new(x, bottom - h), Size::new(wide, h as u32 + 1)),
                     SPECTRUM,
                 );
             }
@@ -297,5 +387,27 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
             }
             previous = Some(centre);
         }
+    }
+}
+
+/// The spectrum's frequency span in Hz, DC to half the capture's sample
+/// rate, when the ADC clock is known.
+fn spectrum_span(page: &Ripple<'_>) -> Option<u32> {
+    let reading = page.reading?;
+    let hz = page.clock_hz?;
+    Some(reading.timebase.sampling(hz)?.rate_hz(hz) / 2)
+}
+
+/// The axis tick spacing: 1, 2 or 5 times a power of ten, giving at most
+/// seven divisions over `span`.
+fn tick_step(span: u32) -> u32 {
+    let mut decade = 1u32;
+    loop {
+        for factor in [1, 2, 5] {
+            if span / (decade * factor) <= 7 {
+                return decade * factor;
+            }
+        }
+        decade *= 10;
     }
 }

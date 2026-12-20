@@ -56,12 +56,24 @@ fn grid<D: Target>(target: &mut D, bottom: i32) {
     let height = (bottom - PLOT_TOP) as u32;
     for i in 0..=COLS {
         let x = PLOT_LEFT + (i * PLOT_WIDTH / COLS).min(PLOT_WIDTH - 1) as i32;
-        let color = if i == COLS / 2 { Rgb565::new(9, 20, 11) } else { RULE };
-        fill(target, Rectangle::new(Point::new(x, PLOT_TOP), Size::new(1, height + 1)), color);
+        let color = if i == COLS / 2 {
+            Rgb565::new(9, 20, 11)
+        } else {
+            RULE
+        };
+        fill(
+            target,
+            Rectangle::new(Point::new(x, PLOT_TOP), Size::new(1, height + 1)),
+            color,
+        );
     }
     for i in 0..=ROWS {
         let y = bottom - (i * height / ROWS) as i32;
-        fill(target, Rectangle::new(Point::new(PLOT_LEFT, y), Size::new(PLOT_WIDTH, 1)), RULE);
+        fill(
+            target,
+            Rectangle::new(Point::new(PLOT_LEFT, y), Size::new(PLOT_WIDTH, 1)),
+            RULE,
+        );
     }
 }
 
@@ -77,7 +89,10 @@ fn axis_label(scale: u32, trace: GraphTrace, full: bool) -> Label {
     } else {
         scale_label(step)
     };
-    top.push(b" ").push(value.as_str().as_bytes()).push(unit).push(b"/div")
+    top.push(b" ")
+        .push(value.as_str().as_bytes())
+        .push(unit)
+        .push(b"/div")
 }
 
 /// Time per grid column, on the 3 h view only, where 18 minutes does not
@@ -97,8 +112,19 @@ pub fn draw_stats<D: Target>(
     window: GraphWindow,
 ) {
     draw_header(target, header);
-    for (x, label, color) in [(58, "NOW", WHITE), (120, window.label(), CYAN), (182, "MAX", MAGENTA)] {
-        text(target, &BOLD, label, Point::new(x, 35), HorizontalAlignment::Center, color);
+    for (x, label, color) in [
+        (58, "NOW", WHITE),
+        (120, window.label(), CYAN),
+        (182, "MAX", MAGENTA),
+    ] {
+        text(
+            target,
+            &BOLD,
+            label,
+            Point::new(x, 35),
+            HorizontalAlignment::Center,
+            color,
+        );
     }
     rule(target, 39);
     for (x, sample) in [(99, history.now(window)), (217, history.max(window))] {
@@ -110,11 +136,27 @@ pub fn draw_stats<D: Target>(
             ],
             None => core::array::from_fn(|_| Label::new().push(b"--.--")),
         };
-        for (value, (y, unit, color)) in values.iter().zip([
-            (62, "V", VOLTS), (89, "A", AMPS), (116, "W", WATTS),
-        ]) {
-            text(target, &READING, value.as_str(), Point::new(x, y), HorizontalAlignment::Right, color);
-            text(target, &BOLD, unit, Point::new(x + UNIT_GAP, y), HorizontalAlignment::Left, color);
+        for (value, (y, unit, color)) in
+            values
+                .iter()
+                .zip([(62, "V", VOLTS), (89, "A", AMPS), (116, "W", WATTS)])
+        {
+            text(
+                target,
+                &READING,
+                value.as_str(),
+                Point::new(x, y),
+                HorizontalAlignment::Right,
+                color,
+            );
+            text(
+                target,
+                &BOLD,
+                unit,
+                Point::new(x + UNIT_GAP, y),
+                HorizontalAlignment::Left,
+                color,
+            );
         }
     }
     hint(target, header, "< GRAPH     RIPPLE >");
@@ -125,25 +167,51 @@ pub fn graph_pixel(window: GraphWindow, now_ms: u64) -> u64 {
     now_ms * u64::from(PLOT_WIDTH) / (window.seconds() as u64 * 1000)
 }
 
-/// The graph: `trace` over the last `window`, newest on the right, from zero
-/// to a round full scale above the window's highest point. `focus` is what Left/Right
-/// change, once opened; `reset_hold` the reset hold's progress.
+/// What the graph page shows, and the state of its controls.
+#[derive(Clone, Copy, Debug)]
+pub struct GraphView {
+    /// The quantity plotted.
+    pub trace: GraphTrace,
+    /// How far back the graph reaches.
+    pub window: GraphWindow,
+    /// What Left/Right change, once opened.
+    pub focus: Option<GraphFocus>,
+    /// The reset hold's progress, out of [`RESET_STEPS`].
+    pub reset_hold: u8,
+}
+
+/// The graph: the view's trace over its window at `now_ms`, newest on the
+/// right, from zero to a round full scale above the window's highest point.
 #[inline(never)]
 pub fn draw_graph<D: Target>(
     target: &mut D,
     header: &Header<'_>,
     history: &History,
-    trace: GraphTrace,
-    window: GraphWindow,
-    focus: Option<GraphFocus>,
-    reset_hold: u8,
+    view: GraphView,
     now_ms: u64,
 ) {
+    let GraphView {
+        trace,
+        window,
+        focus,
+        reset_hold,
+    } = view;
     draw_header(target, header);
     let max = history.max(window);
-    let full = focus.is_none() && matches!(header, Header::Tabs { level: Level::Tabs, .. });
+    let full = focus.is_none()
+        && matches!(
+            header,
+            Header::Tabs {
+                level: Level::Tabs,
+                ..
+            }
+        );
     if reset_hold != 0 {
-        sweep(target, Rectangle::new(Point::new(4, 23), Size::new(232, 14)), reset_hold);
+        sweep(
+            target,
+            Rectangle::new(Point::new(4, 23), Size::new(232, 14)),
+            reset_hold,
+        );
     }
 
     let large = firmware_core::buttons::large_text();
@@ -174,7 +242,14 @@ pub fn draw_graph<D: Target>(
     }
     // The trace's letter in its colour; its name only while Left/Right choose it.
     let choosing = focus == Some(GraphFocus::Trace);
-    let named = framed(if choosing { trace.label() } else { trace.letter() }, choosing);
+    let named = framed(
+        if choosing {
+            trace.label()
+        } else {
+            trace.letter()
+        },
+        choosing,
+    );
     // Scale, trace and window share one line above the top grid line: use
     // the largest face that fits them, counting two characters for the gaps.
     let font = fit_text(
@@ -215,8 +290,9 @@ pub fn draw_graph<D: Target>(
     // anchored to a fixed world pixel, so its slope cannot change as the
     // ring advances. Subtract the same whole-pixel offset from both
     // counters so their products still fit u32 on the three-hour view.
-    const _: () = assert!(GraphWindow::Hour3.seconds() as u64 * 1000
-        * (PLOT_WIDTH as u64 + 2) <= u32::MAX as u64);
+    const _: () = assert!(
+        GraphWindow::Hour3.seconds() as u64 * 1000 * (PLOT_WIDTH as u64 + 2) <= u32::MAX as u64
+    );
     let duration = window.seconds() as u32 * 1000;
     let step = duration / window.points() as u32;
     let newest = history.newest_ms(window);
@@ -243,7 +319,11 @@ pub fn draw_graph<D: Target>(
             if shade {
                 let next = PLOT_LEFT + (position / duration).saturating_sub(scroll + 1) as i32;
                 let width = (next.min(edge + 1) - x).max(1) as u32;
-                fill(target, Rectangle::new(point, Size::new(width, rise as u32 + 1)), tint);
+                fill(
+                    target,
+                    Rectangle::new(point, Size::new(width, rise as u32 + 1)),
+                    tint,
+                );
             } else {
                 // Draw all transitions, including min and max on the same
                 // pixel. A second stroke keeps steep edges visible in motion.
@@ -269,7 +349,7 @@ pub fn draw_graph<D: Target>(
         target,
         header,
         match focus {
-            None => "< > tabs  OK choose  hold OK reset",
+            None => "OK choose  hold OK reset",
             Some(GraphFocus::Trace) => "< > trace  OK time",
             Some(GraphFocus::Window) => "< > time  OK done",
         },

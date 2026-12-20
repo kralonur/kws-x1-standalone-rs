@@ -36,6 +36,8 @@ pub fn draw_settings<D: Target>(
     }
     draw_header(target, header);
     let large = firmware_core::buttons::large_text();
+    // Rows, their cursor and their values share one face.
+    let row_font = if large { &BOLD } else { &ROW };
     for (index, item) in Item::ALL.into_iter().enumerate() {
         let baseline = SETTINGS_BASELINE + index as i32 * SETTINGS_PITCH;
         let selected = item == focus.row();
@@ -67,7 +69,7 @@ pub fn draw_settings<D: Target>(
             );
             text(
                 target,
-                if large { &BOLD } else { &ROW },
+                row_font,
                 ">",
                 Point::new(LEFT, baseline),
                 HorizontalAlignment::Left,
@@ -81,10 +83,11 @@ pub fn draw_settings<D: Target>(
             Item::TimerMode => "TIMER",
             Item::Calibration => "CALIBRATION",
             Item::ChargingLogs => "CHARGING LOGS",
+            Item::TextSize => "TEXT SIZE",
         };
         text(
             target,
-            if large { &BOLD } else { &ROW },
+            row_font,
             name,
             Point::new(LEFT + 14, baseline),
             HorizontalAlignment::Left,
@@ -109,7 +112,7 @@ pub fn draw_settings<D: Target>(
                 };
                 text(
                     target,
-                    if large { &BOLD } else { &ROW },
+                    row_font,
                     value,
                     Point::new(193, baseline),
                     HorizontalAlignment::Center,
@@ -122,7 +125,7 @@ pub fn draw_settings<D: Target>(
                 }
                 text(
                     target,
-                    if large { &BOLD } else { &ROW },
+                    row_font,
                     settings.energy_memory.label(),
                     Point::new(193, baseline),
                     HorizontalAlignment::Center,
@@ -135,7 +138,7 @@ pub fn draw_settings<D: Target>(
                 }
                 text(
                     target,
-                    if large { &BOLD } else { &ROW },
+                    row_font,
                     settings.timer_mode.label(),
                     Point::new(193, baseline),
                     HorizontalAlignment::Center,
@@ -145,7 +148,7 @@ pub fn draw_settings<D: Target>(
             Item::Calibration => {
                 text(
                     target,
-                    if large { &BOLD } else { &ROW },
+                    row_font,
                     if settings.calibration == Calibration::default() {
                         "FACTORY"
                     } else {
@@ -157,9 +160,20 @@ pub fn draw_settings<D: Target>(
                 );
             }
             Item::ChargingLogs => {}
+            Item::TextSize => {
+                text(
+                    target,
+                    row_font,
+                    if large { "LARGE" } else { "NORMAL" },
+                    Point::new(193, baseline),
+                    HorizontalAlignment::Center,
+                    if selected { YELLOW } else { MUTED },
+                );
+            }
         }
     }
-    // A failed save stays visible instead of silently promising persistence.
+    // A failed save stays visible instead of silently promising persistence:
+    // in place of the hint, as the seventh row takes the line above it.
     let warning = match save_status {
         firmware_core::settings::SaveStatus::Saved => None,
         firmware_core::settings::SaveStatus::NoSpace => Some("SETTINGS AREA FULL"),
@@ -168,28 +182,33 @@ pub fn draw_settings<D: Target>(
     if let Some(warning) = warning {
         text(
             target,
-            &PLAIN,
+            fit_text(large, warning.len(), (RIGHT - LEFT) as usize),
             warning,
-            Point::new(LEFT + 14, STATUS_BASELINE),
+            Point::new(LEFT, HINT_BASELINE),
             HorizontalAlignment::Left,
             ORANGE,
         );
+        return;
     }
     hint(
         target,
         header,
         match focus {
-            SettingsFocus::Row(Item::Brightness) => {
-                if large { "OK brightness  hold OK font: LARGE" }
-                else { "OK brightness  hold OK font: NORMAL" }
+            // What OK switches to.
+            SettingsFocus::Row(Item::TextSize) => {
+                if large {
+                    "OK normal text"
+                } else {
+                    "OK large text"
+                }
             }
             SettingsFocus::Brightness => "< > dimmer/brighter  OK done",
-            SettingsFocus::Rotation => "< > auto/normal/flipped  OK done",
-            SettingsFocus::EnergyMemory => "< > interval  OK done (shorter wears)",
+            SettingsFocus::Rotation => "< > rotation  OK done",
+            SettingsFocus::EnergyMemory => "OK done  shorter = more wear",
             SettingsFocus::TimerMode => "< > elapsed/active  OK done",
-            SettingsFocus::Row(Item::Calibration) => "OK calibrate  hold OK factory reset",
+            SettingsFocus::Row(Item::Calibration) => "OK calibrate  hold OK reset",
             SettingsFocus::Row(Item::ChargingLogs) => "OK open  BACK exit",
-            _ => "< > choose  OK change  BACK exit",
+            _ => "< > row  OK edit  BACK exit",
         },
     );
 }
@@ -221,7 +240,7 @@ pub fn draw_calibration<D: Target>(
             "1/3  ZERO CURRENT",
             "Unplug the load, keep the power on",
             ("A", AMPS),
-            "hold OK zero  OK skip  BACK cancel",
+            "hold OK zero  OK skip",
         ),
         Step::Entry {
             quantity: Quantity::Current,
@@ -230,7 +249,7 @@ pub fn draw_calibration<D: Target>(
             "2/3  CURRENT",
             "Steady load: enter your meter's amps",
             ("A", AMPS),
-            "< > adjust  OK next  BACK cancel",
+            "< > set  OK next  BACK exit",
         ),
         Step::Entry {
             quantity: Quantity::Voltage,
@@ -239,7 +258,7 @@ pub fn draw_calibration<D: Target>(
             "3/3  VOLTAGE",
             "Enter your meter's volts",
             ("V", VOLTS),
-            "< > adjust  OK save  BACK cancel",
+            "< > set  OK save  BACK exit",
         ),
     };
     text(

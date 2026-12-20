@@ -120,7 +120,7 @@ pub fn draw_menu<D: Target>(
         HorizontalAlignment::Left,
         MUTED,
     );
-    hint(target, header, "< > choose  OK select  BACK exit");
+    hint(target, header, "< > row  OK pick  BACK exit");
 }
 
 pub fn draw_boot_notice<D: Target>(target: &mut D, export: Result<(), &str>) {

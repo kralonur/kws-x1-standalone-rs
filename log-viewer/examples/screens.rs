@@ -39,7 +39,7 @@ use log_viewer::firmware::pd::{Observation, Phase, SniffObservation, SprObservat
 use log_viewer::firmware::protocol::{Sources, identify};
 use log_viewer::firmware::render::{Counters, system_lines};
 use log_viewer::firmware::ui::{
-    self, Header, MAX_OBJECTS, Meter, Peaks, Qc2, Qc3, QcMode, Reading,
+    self, GraphView, Header, MAX_OBJECTS, Meter, Peaks, Qc2, Qc3, QcMode, Reading,
 };
 use log_viewer::line_adc::LineVoltages;
 use log_viewer::qc_drive::Status as QcStatus;
@@ -398,10 +398,12 @@ fn graph(canvas: &mut Canvas) -> Result<()> {
         canvas,
         &tabs(Tab::Graph, Level::Tabs, false, &mut strip),
         &history,
-        GraphTrace::Power,
-        GraphWindow::Min2,
-        None,
-        0,
+        GraphView {
+            trace: GraphTrace::Power,
+            window: GraphWindow::Min2,
+            focus: None,
+            reset_hold: 0,
+        },
         history.newest_ms(GraphWindow::Min2),
     );
     Ok(())
@@ -417,9 +419,15 @@ fn two_hour_history() -> History {
             0..=1499 => 2400,
             _ => 2400 - (second - 1500) * 23 / 57,
         };
-        let sample = Sample { mv, ma: ma as u16, mw: ma * 15 };
-        history.sample(u64::from(second) * 1000,
-            (!(3000..3150).contains(&second)).then_some(sample));
+        let sample = Sample {
+            mv,
+            ma: ma as u16,
+            mw: ma * 15,
+        };
+        history.sample(
+            u64::from(second) * 1000,
+            (!(3000..3150).contains(&second)).then_some(sample),
+        );
     }
     history.sample(7_200_000, None);
     history
@@ -444,17 +452,26 @@ fn graph_seconds(canvas: &mut Canvas, window: GraphWindow) -> Result<()> {
             226..=254 => 1050,
             _ => 400 + ((n / 4) % 5) as u16 * 25,
         };
-        history.sample(n * 100, Some(Sample { mv: 15000, ma, mw: u32::from(ma) * 15 }));
+        history.sample(
+            n * 100,
+            Some(Sample {
+                mv: 15000,
+                ma,
+                mw: u32::from(ma) * 15,
+            }),
+        );
     }
     let mut strip = Vec::new();
     ui::draw_graph(
         canvas,
         &tabs(Tab::Graph, Level::Tabs, false, &mut strip),
         &history,
-        GraphTrace::Power,
-        window,
-        None,
-        0,
+        GraphView {
+            trace: GraphTrace::Power,
+            window,
+            focus: None,
+            reset_hold: 0,
+        },
         history.newest_ms(window),
     );
     Ok(())
@@ -470,17 +487,26 @@ fn graph_volts(canvas: &mut Canvas) -> Result<()> {
             32..=43 => 15000,
             _ => 9000,
         };
-        history.sample(i * 200, Some(Sample { mv, ma: 1000, mw: u32::from(mv) }));
+        history.sample(
+            i * 200,
+            Some(Sample {
+                mv,
+                ma: 1000,
+                mw: u32::from(mv),
+            }),
+        );
     }
     let mut strip = Vec::new();
     ui::draw_graph(
         canvas,
         &tabs(Tab::Graph, Level::Tabs, false, &mut strip),
         &history,
-        GraphTrace::Voltage,
-        GraphWindow::Sec10,
-        None,
-        0,
+        GraphView {
+            trace: GraphTrace::Voltage,
+            window: GraphWindow::Sec10,
+            focus: None,
+            reset_hold: 0,
+        },
         history.newest_ms(GraphWindow::Sec10),
     );
     Ok(())
@@ -503,7 +529,14 @@ fn three_hour_history() -> History {
             4800..=4859 => 2500,
             _ => 2200 - (second - 2400) as u16 / 4,
         };
-        history.sample(second * 1000, Some(Sample { mv: 15000, ma, mw: u32::from(ma) * 15 }));
+        history.sample(
+            second * 1000,
+            Some(Sample {
+                mv: 15000,
+                ma,
+                mw: u32::from(ma) * 15,
+            }),
+        );
     }
     history.sample(10_800_000, None);
     history
@@ -515,10 +548,12 @@ fn graph_three_hours(canvas: &mut Canvas) -> Result<()> {
         canvas,
         &tabs(Tab::Graph, Level::Tabs, false, &mut strip),
         &three_hour_history(),
-        GraphTrace::Power,
-        GraphWindow::Hour3,
-        None,
-        0,
+        GraphView {
+            trace: GraphTrace::Power,
+            window: GraphWindow::Hour3,
+            focus: None,
+            reset_hold: 0,
+        },
         10_800_000,
     );
     Ok(())
@@ -531,10 +566,12 @@ fn graph_two_hours(canvas: &mut Canvas) -> Result<()> {
         canvas,
         &tabs(Tab::Graph, Level::Tabs, false, &mut strip),
         &history,
-        GraphTrace::Power,
-        GraphWindow::Hour2,
-        None,
-        0,
+        GraphView {
+            trace: GraphTrace::Power,
+            window: GraphWindow::Hour2,
+            focus: None,
+            reset_hold: 0,
+        },
         history.newest_ms(GraphWindow::Hour2),
     );
     Ok(())
@@ -572,7 +609,16 @@ fn ripple_example(canvas: &mut Canvas, tab: Tab, focus: Option<RippleFocus>) -> 
     let mut strip = Vec::new();
     ui::draw_ripple(
         canvas,
-        &tabs(tab, if focus.is_some() { Level::Page } else { Level::Tabs }, false, &mut strip),
+        &tabs(
+            tab,
+            if focus.is_some() {
+                Level::Page
+            } else {
+                Level::Tabs
+            },
+            false,
+            &mut strip,
+        ),
         &ui::Ripple {
             spectrum: tab == Tab::Spectrum,
             reading: Some(&reading),
@@ -954,17 +1000,25 @@ fn charger(canvas: &mut Canvas) -> Result<()> {
 // A fixture reconstructed from the BPB029 label and screen, not a wire capture.
 fn belkin(canvas: &mut Canvas, top: u16) -> Result<()> {
     let objects = [
-        fixed(5_000, 3_000), fixed(9_000, 3_000), fixed(12_000, 3_000),
-        fixed(15_000, 3_000), fixed(20_000, 2_250),
-        avs(3_000, 0), pps(5_000, 16_000, 2_800),
+        fixed(5_000, 3_000),
+        fixed(9_000, 3_000),
+        fixed(12_000, 3_000),
+        fixed(15_000, 3_000),
+        fixed(20_000, 2_250),
+        avs(3_000, 0),
+        pps(5_000, 16_000, 2_800),
     ];
     let sections = charger_sections(charger_scan(&objects, None), Settings::default());
     detail(canvas, Detail::Charger, false, sections, top);
     Ok(())
 }
 
-fn belkin_first(canvas: &mut Canvas) -> Result<()> { belkin(canvas, 0) }
-fn belkin_avs(canvas: &mut Canvas) -> Result<()> { belkin(canvas, 2) }
+fn belkin_first(canvas: &mut Canvas) -> Result<()> {
+    belkin(canvas, 0)
+}
+fn belkin_avs(canvas: &mut Canvas) -> Result<()> {
+    belkin(canvas, 2)
+}
 
 /// The Charger page's sections in firmware order.
 fn charger_sections(observation: Observation, findings: Settings) -> Vec<[[u8; 24]; 8]> {
@@ -1341,12 +1395,22 @@ mod tests {
         }
         let header = tabs(Tab::detail(page), Level::Page, false, &mut strip);
         let view = ui::draw_detail(
-            &mut canvas, &header, page, &mut std::iter::once(lines), 0, true,
+            &mut canvas,
+            &header,
+            page,
+            &mut std::iter::once(lines),
+            0,
+            true,
         );
         assert_eq!(view.end, 2);
         let mut second = Canvas::new();
         ui::draw_detail(
-            &mut second, &header, page, &mut std::iter::once(lines), view.end, true,
+            &mut second,
+            &header,
+            page,
+            &mut std::iter::once(lines),
+            view.end,
+            true,
         );
         assert!(canvas.0 != second.0);
     }
@@ -1388,8 +1452,16 @@ mod tests {
         let mut canvas = Canvas::new();
         let mut strip = Vec::new();
         ui::draw_graph(
-            &mut canvas, &tabs(Tab::Graph, Level::Tabs, false, &mut strip),
-            history, GraphTrace::Voltage, window, None, 0, ms,
+            &mut canvas,
+            &tabs(Tab::Graph, Level::Tabs, false, &mut strip),
+            history,
+            GraphView {
+                trace: GraphTrace::Voltage,
+                window,
+                focus: None,
+                reset_hold: 0,
+            },
+            ms,
         );
         canvas
     }
@@ -1397,7 +1469,13 @@ mod tests {
     #[test]
     fn steep_edge_translates_one_pixel_at_a_time_across_ring_updates() {
         let mut history = History::default();
-        let value = |mv| Some(Sample { mv, ma: 1000, mw: u32::from(mv) });
+        let value = |mv| {
+            Some(Sample {
+                mv,
+                ma: 1000,
+                mw: u32::from(mv),
+            })
+        };
         let yellow = Rgb565::new(31, 58, 4);
         for i in 0..50 {
             history.sample(i * 200, value(if i == 25 { 15000 } else { 5000 }));
@@ -1409,14 +1487,19 @@ mod tests {
                 history.sample(ms, value(5000));
             }
             let canvas = moving_voltage(&history, GraphWindow::Sec10, ms);
-            let peak = canvas.0[62 * 240..63 * 240].iter().rposition(|p| *p == yellow).unwrap();
+            let peak = canvas.0[62 * 240..63 * 240]
+                .iter()
+                .rposition(|p| *p == yellow)
+                .unwrap();
             assert!(last == peak || last == peak + 1);
             let mut profile = Vec::new();
             for y in 38..=133 {
                 let x = y * 240 + peak;
                 profile.extend(canvas.0[x - 9..=x + 9].iter().map(|p| *p == yellow));
             }
-            if first.is_empty() { first = profile.clone(); }
+            if first.is_empty() {
+                first = profile.clone();
+            }
             assert_eq!(profile, first, "edge changed at {ms} ms");
             last = peak;
         }
@@ -1428,7 +1511,14 @@ mod tests {
         let mut history = History::default();
         for second in 0..=600 {
             let mv = if second == 300 { 5000 } else { 15000 };
-            history.sample(second * 1000, Some(Sample { mv, ma: 1000, mw: u32::from(mv) }));
+            history.sample(
+                second * 1000,
+                Some(Sample {
+                    mv,
+                    ma: 1000,
+                    mw: u32::from(mv),
+                }),
+            );
         }
         let canvas = moving_voltage(&history, GraphWindow::Min10, 600000);
         let trace = Rgb565::new(31, 58, 4);
@@ -1447,7 +1537,15 @@ mod tests {
         assert!(canvas.0[62 * 240 + 102..62 * 240 + 110].contains(&green));
         // Last 30 s start at 108 mA (1.620 W). The plot shows that
         // bucket's maximum, even though NOW has tapered to 101 mA.
-        assert_eq!(three_hour_history().recent(GraphWindow::Hour3).last().flatten().unwrap().mw, 1620);
+        assert_eq!(
+            three_hour_history()
+                .recent(GraphWindow::Hour3)
+                .last()
+                .flatten()
+                .unwrap()
+                .mw,
+            1620
+        );
         assert!(canvas.0[130 * 240 + 233] == green);
     }
 
@@ -1460,10 +1558,12 @@ mod tests {
             &mut canvas,
             &tabs(Tab::Graph, Level::Tabs, false, &mut strip),
             &three_hour_history(),
-            trace,
-            window,
-            None,
-            0,
+            GraphView {
+                trace,
+                window,
+                focus: None,
+                reset_hold: 0,
+            },
             10_800_000,
         );
         let muted = Rgb565::new(21, 43, 22);
@@ -1520,7 +1620,10 @@ mod tests {
             assert_eq!(runs.len(), 3, "{name}: {runs:?}");
             assert!(runs[0].2 != runs[1].2 && runs[1].2 != runs[2].2 && runs[0].2 != runs[2].2);
             // The power face's digits, 27 rows tall, on every line.
-            assert!(runs.iter().all(|(top, end, _)| end - top + 1 >= 24), "{name}: {runs:?}");
+            assert!(
+                runs.iter().all(|(top, end, _)| end - top + 1 >= 24),
+                "{name}: {runs:?}"
+            );
         }
     }
 
@@ -1546,6 +1649,129 @@ mod tests {
         assert!(left >= 6 && right <= 232, "ink from x {left} to {right}");
     }
 
+    /// Every string `draw` puts on screen, as the PC viewer lists them, with
+    /// the snapshot's passthrough and level `flags`.
+    fn drawn_text(draw: Draw, flags: u8) -> String {
+        let mut shown = Canvas::new();
+        let mut snapshot = Box::new(Snapshot::EMPTY);
+        snapshot.start(NOT_DETAIL, flags, 0, 1, "test");
+        shown.1 = Some(snapshot);
+        draw(&mut shown).unwrap();
+        let raw: Vec<u8> = shown
+            .1
+            .take()
+            .unwrap()
+            .chunks(256)
+            .flatten()
+            .copied()
+            .collect();
+        redraw(&Saved::parse(&raw).unwrap()).unwrap().2
+    }
+
+    #[test]
+    fn fft_marks_round_frequencies_under_the_axis() {
+        // The PC viewer redraws footers itself, so only the p-p line is listed.
+        let text = drawn_text(ripple_fft, 0);
+        assert!(text.contains("64mV p-p"), "{text}");
+        // About 457 kHz across 224 px: ticks at 100, 200, 300 and 400 kHz,
+        // 49 px apart, under the axis and clear of the bars above it.
+        let mut canvas = Canvas::new();
+        ripple_fft(&mut canvas).unwrap();
+        let ticks: Vec<usize> = (0..240)
+            .filter(|&x| canvas.0[100 * 240 + x] != Rgb565::BLACK)
+            .collect();
+        assert_eq!(ticks.len(), 4, "{ticks:?}");
+        let gaps: Vec<usize> = ticks.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        assert!(gaps.iter().all(|gap| (48..=50).contains(gap)), "{ticks:?}");
+    }
+
+    #[test]
+    fn settings_show_the_text_size_row_above_the_hint() {
+        let text = drawn_text(settings, 1 << 2);
+        assert!(
+            text.contains("TEXT SIZE") && text.contains("LARGE"),
+            "{text}"
+        );
+        // The seventh row's ink ends before the hint's starts.
+        let mut canvas = Canvas::new();
+        settings(&mut canvas).unwrap();
+        let blank = |y: usize| {
+            canvas.0[y * 240..(y + 1) * 240]
+                .iter()
+                .all(|&c| c == Rgb565::BLACK)
+        };
+        assert!(!blank(115) && (118..=123).any(blank) && !blank(128));
+    }
+
+    // A section's rows share one face, picked by its longest row: a short
+    // row beside a 29-character one is drawn in the 14 px face too.
+    #[test]
+    fn detail_section_uses_one_face_for_all_its_rows() {
+        let draw = |rows: &[&str]| {
+            let mut lines = [[b' '; 36]; 8];
+            for (line, row) in lines.iter_mut().zip(rows) {
+                line[..row.len()].copy_from_slice(row.as_bytes());
+            }
+            let mut canvas = Canvas::new();
+            ui::draw_detail(
+                &mut canvas,
+                &tabs(
+                    Tab::detail(Detail::System),
+                    Level::Tabs,
+                    false,
+                    &mut Vec::new(),
+                ),
+                Detail::System,
+                &mut [lines].into_iter(),
+                0,
+                false,
+            );
+            canvas
+        };
+        // Rightmost ink of the first row under the heading (baseline 52).
+        let right = |canvas: &Canvas| {
+            (42..=54)
+                .flat_map(|y| (0..232).map(move |x| (x, y)))
+                .filter(|&(x, y)| canvas.0[y * 240 + x] != Rgb565::BLACK)
+                .map(|(x, _)| x)
+                .max()
+                .unwrap()
+        };
+        let alone = draw(&["HEADING", "WWWW"]);
+        let beside_long = draw(&["HEADING", "WWWW", "ABCDEFGHIJKLMNOPQRSTUVWXYZABC"]);
+        // Four characters 8 px apart, then 7: at least 3 px narrower.
+        let (alone, beside_long) = (right(&alone), right(&beside_long));
+        assert!(alone >= beside_long + 3, "{alone} against {beside_long}");
+    }
+
+    // A footer over 28 characters drops below the 16 px face. Only the
+    // three RIPPLE setting hints, which name the next setting and the
+    // reset, keep 14 px.
+    #[test]
+    fn hints_fit_the_large_face() {
+        const LONGER: [&str; 3] = [
+            "< > time  OK scale  hold OK reset",
+            "< > scale  OK run/hold  hold OK reset",
+            "< > run/hold  OK time  hold OK reset",
+        ];
+        let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../meter-ui/src");
+        let mut long = Vec::new();
+        for entry in std::fs::read_dir(sources).unwrap() {
+            let path = entry.unwrap().path();
+            let source = std::fs::read_to_string(&path).unwrap();
+            // The UI has no escaped quotes, so every other piece is a literal.
+            for literal in source.split('"').skip(1).step_by(2) {
+                let hint = ["< ", "OK ", "hold ", "BACK "]
+                    .iter()
+                    .any(|start| literal.starts_with(start));
+                if hint && literal.len() > 28 && !LONGER.contains(&literal) {
+                    long.push(format!("{}: {literal}", path.display()));
+                }
+            }
+        }
+        assert!(long.is_empty(), "{long:#?}");
+    }
+
     #[test]
     fn overview_shows_thousandths_of_volts_amps_and_watts() {
         // Drawn with a snapshot attached, then redrawn: the redraw lists
@@ -1555,10 +1781,21 @@ mod tests {
         snapshot.start(NOT_DETAIL, 1, 0, 1, "test");
         shown.1 = Some(snapshot);
         passthrough_overview(&mut shown).unwrap();
-        let raw: Vec<u8> = shown.1.take().unwrap().chunks(256).flatten().copied().collect();
+        let raw: Vec<u8> = shown
+            .1
+            .take()
+            .unwrap()
+            .chunks(256)
+            .flatten()
+            .copied()
+            .collect();
         let (_, _, text) = redraw(&Saved::parse(&raw).unwrap()).unwrap();
         // 5055 mV and -509 mA: the current is shown as a magnitude.
-        let mw = Reading { mv: 5_055, ma: -509 }.mw();
+        let mw = Reading {
+            mv: 5_055,
+            ma: -509,
+        }
+        .mw();
         let watts = format!("{}.{:03}", mw / 1000, mw % 1000);
         for value in ["5.055", "0.509", watts.as_str()] {
             assert!(text.contains(value), "{value} missing from {text}");
@@ -1577,14 +1814,25 @@ mod tests {
                 gray.iter().all(|&x| x + 2 < first || x > last + 2),
                 "{label}: header text overlaps the trace name"
             );
-            assert!(gray.iter().all(|&x| (6..=232).contains(&x)), "{label}: header leaves the plot");
+            assert!(
+                gray.iter().all(|&x| (6..=232).contains(&x)),
+                "{label}: header leaves the plot"
+            );
             let right: Vec<_> = gray.into_iter().filter(|&x| x > last).collect();
             right.iter().max().unwrap() - right.iter().min().unwrap()
         };
         for trace in GraphTrace::ALL {
-            // "3H 18min/div" against a bare "2H".
-            assert!(window_ink(GraphWindow::Hour3, trace) > 70, "{}", trace.label());
-            assert!(window_ink(GraphWindow::Hour2, trace) < 30, "{}", trace.label());
+            // "3h 18min/div" against a bare "2h".
+            assert!(
+                window_ink(GraphWindow::Hour3, trace) > 70,
+                "{}",
+                trace.label()
+            );
+            assert!(
+                window_ink(GraphWindow::Hour2, trace) < 30,
+                "{}",
+                trace.label()
+            );
         }
     }
 
@@ -1612,13 +1860,26 @@ mod tests {
     fn ripple_uses_the_full_height_and_separates_the_spectrum() {
         let bars = Rgb565::new(22, 16, 29);
         let trace = Rgb565::new(31, 58, 4);
-        for focus in [None, Some(RippleFocus::Time), Some(RippleFocus::Scale), Some(RippleFocus::Capture)] {
+        for focus in [
+            None,
+            Some(RippleFocus::Time),
+            Some(RippleFocus::Scale),
+            Some(RippleFocus::Capture),
+        ] {
             let mut canvas = Canvas::new();
             ripple_example(&mut canvas, Tab::Ripple, focus).unwrap();
-            let (top, step) = if focus.is_some() { (40usize, 20) } else { (37usize, 24) };
+            let (top, step) = if focus.is_some() {
+                (40usize, 20)
+            } else {
+                (37usize, 24)
+            };
             for i in 0..=4 {
                 let start = (top + i * step) * 240 + 8;
-                assert!(canvas.0[start..start + 224].iter().all(|c| *c != Rgb565::BLACK));
+                assert!(
+                    canvas.0[start..start + 224]
+                        .iter()
+                        .all(|c| *c != Rgb565::BLACK)
+                );
             }
             let plot = &canvas.0[top * 240..(top + 4 * step + 1) * 240];
             assert!(plot.contains(&trace));
@@ -1677,7 +1938,14 @@ mod tests {
     // lit pixel of the redraw must be lit in the same colour on the meter.
     #[test]
     fn snapshot_redraws_every_page_text() {
-        let pages: &[(&str, Draw)] = &[("graph", graph), ("graph_2h", graph_two_hours), ("stats", stats), ("ripple", ripple), ("ripple_edit", ripple_edit), ("ripple_fft", ripple_fft)];
+        let pages: &[(&str, Draw)] = &[
+            ("graph", graph),
+            ("graph_2h", graph_two_hours),
+            ("stats", stats),
+            ("ripple", ripple),
+            ("ripple_edit", ripple_edit),
+            ("ripple_fft", ripple_fft),
+        ];
         for &(name, draw) in pages {
             let mut shown = Canvas::new();
             let mut snapshot = Box::new(Snapshot::EMPTY);

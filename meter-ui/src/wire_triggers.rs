@@ -14,7 +14,7 @@ use qc_protocol::qc3::{MIN_MV, STEP_MV};
 /// comes first while this boot has none, else `start`.
 fn qc_start_hint(qc: QcOffer, start: &'static str) -> &'static str {
     match qc.report() {
-        None => "< > tabs  OK test charger, up to 20V",
+        None => "OK test charger, up to 20V",
         Some(_) => start,
     }
 }
@@ -24,10 +24,10 @@ fn qc_start_hint(qc: QcOffer, start: &'static str) -> &'static str {
 fn qc_running_hint(status: Status, running: &'static str) -> &'static str {
     match status {
         Status::Entering => "< > tabs  handshake",
-        Status::Failed(Failure::NotDcp) => "< > tabs  OK change  no D+ D- short",
-        Status::Failed(Failure::NoEntry) => "< > tabs  OK change  D- stayed high",
+        Status::Failed(Failure::NotDcp) => "OK change  no D+/D- short",
+        Status::Failed(Failure::NoEntry) => "OK change  D- stayed high",
         Status::Active(_, Some(Outcome::Waiting)) => "< > tabs  waiting for VBUS",
-        Status::Active(_, Some(Outcome::Ignored)) => "< > tabs  OK change  output unchanged",
+        Status::Active(_, Some(Outcome::Ignored)) => "OK change  output unchanged",
         _ => running,
     }
 }
@@ -86,7 +86,7 @@ pub fn draw_scp<D: Target>(target: &mut D, header: &Header<'_>, scp: &Scp) {
             "PD must stop before SCP detection",
             GREEN,
         );
-        hint(target, header, "< > tabs  OK switch to SCP detection");
+        hint(target, header, "OK switch to SCP detection");
         return;
     }
     if !probing && let Some(selection) = scp.selection {
@@ -148,8 +148,8 @@ pub fn draw_scp<D: Target>(target: &mut D, header: &Header<'_>, scp: &Scp) {
             match scp.focus {
                 Some(PpsFocus::Voltage) => "< > volts  OK next: current",
                 Some(PpsFocus::Current) => "< > amps  OK request",
-                None if scp.active => "< > tabs  OK adjust  HOLD OK stop",
-                None => "< > tabs  OK adjust  HOLD OK rescan",
+                None if scp.active => "OK adjust  hold OK stop",
+                None => "OK adjust  hold OK rescan",
             },
         );
         return;
@@ -329,7 +329,7 @@ struct WireText {
 const FCP_TEXT: WireText = WireText {
     accent: FCP_ACCENT,
     pd: "PD must stop before FCP detection",
-    switch: "< > tabs  OK switch to FCP detection",
+    switch: "OK switch to FCP detection",
     testing: "TESTING FCP",
     absent: "NO FCP",
     unverified: "FCP NOT VERIFIED",
@@ -340,7 +340,7 @@ const FCP_TEXT: WireText = WireText {
 const AFC_TEXT: WireText = WireText {
     accent: AFC_ACCENT,
     pd: "PD must stop before AFC detection",
-    switch: "< > tabs  OK switch to AFC detection",
+    switch: "OK switch to AFC detection",
     testing: "TESTING AFC",
     absent: "NO AFC",
     unverified: "AFC NOT VERIFIED",
@@ -437,10 +437,10 @@ fn draw_levels<D: Target>(target: &mut D, header: &Header<'_>, page: &Levels) {
         None,
     );
     let hint_text = match (page.preview, failure, page.request) {
-        (Some(_), ..) => "< > choose  OK request  BACK cancel",
+        (Some(_), ..) => "OK request  BACK cancel",
         (None, Some(error), _) => single_wire_error(error),
-        (None, None, None) => "< > tabs  OK choose  HOLD OK rescan",
-        (None, None, Some(_)) => "< > tabs  OK change  HOLD OK stop",
+        (None, None, None) => "OK choose  hold OK rescan",
+        (None, None, Some(_)) => "OK change  hold OK stop",
     };
     hint(target, header, hint_text);
 }
@@ -507,8 +507,8 @@ pub fn draw_qc2<D: Target>(target: &mut D, header: &Header<'_>, page: &Qc2) {
         );
     }
     let hint_text = match (preview, request) {
-        (Some(_), _) => "< > choose  OK request  BACK cancel",
-        (None, None) => qc_start_hint(qc, "< > tabs  OK choose a voltage"),
+        (Some(_), _) => "OK request  BACK cancel",
+        (None, None) => qc_start_hint(qc, "< > tabs  OK pick a voltage"),
         (None, Some(_)) => qc_running_hint(status, "< > tabs  OK change"),
     };
     hint(target, header, hint_text);
@@ -556,7 +556,7 @@ pub fn draw_probe<D: Target>(target: &mut D, header: &Header<'_>, status: Status
         if matches!(status, Status::Failed(_)) {
             "BACK"
         } else {
-            "BACK stop  up to 20V on the output"
+            "BACK stop  up to 20V output"
         },
     );
 }

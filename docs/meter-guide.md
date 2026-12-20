@@ -352,7 +352,7 @@ Opened from **Settings → Charging Logs** (Back on Overview).
   `LOGGER FULL - EXPORT`, or a storage error.
 - **Footer line**: `Hold LEFT + RIGHT to start/stop`, or `SETTINGS NOT SAVED`
   if saving the recording switch to flash failed.
-- **Hint row**: `< > choose  OK select  BACK exit`, or
+- **Hint row**: `< > row  OK pick  BACK exit`, or
   `Hold OK 2s to erase  BACK cancel` on the erase confirmation screen.
 
 #### Overview while recording
@@ -512,7 +512,7 @@ covers, so a short peak stays visible.
 - A second without a reading leaves a gap.
 - **Reset**: hold OK and the `NOW/MAX` card fills from left to right; once full,
   the history clears and the plot starts over. Let go earlier to keep it.
-- **Hint row**: `< > tabs  OK choose  hold OK reset`, then `< > trace  OK time` and
+- **Hint row**: `OK choose  hold OK reset`, then `< > trace  OK time` and
   `< > time  OK done`.
 
 The history is kept in RAM only (ten minutes, about 7 KB): it costs no
@@ -592,11 +592,11 @@ charger's fixed profiles, to request one.
   it back in. For diagnostics, save a PD Session snapshot before unplugging.
 - **Scrollbar**: on the right edge when there are more than five profiles
   (an EPR charger's 28 V adds one); choosing scrolls the list.
-- **Hint row**: `< > tabs  OK select a profile` (`< > tabs  OK select/scroll`
+- **Hint row**: `< > tabs  OK pick a profile` (`< > tabs  OK select/scroll`
   with the scrollbar), then while choosing
-  `< > choose  OK request  BACK cancel`. Before the charger's offer arrives it
-  reads `< > tabs  waiting for the charger`; in `LEGACY MODE`,
-  `< > tabs  OK switch back to PD`. While EPR is being entered or left, or after it
+  `OK request  BACK cancel`. Before the charger's offer arrives it
+  reads `< > tabs  waiting for offer`; in `LEGACY MODE`,
+  `< > tabs  OK back to PD`. While EPR is being entered or left, or after it
   failed, the PD screens show its state here instead: `EPR: entering mode`,
   `EPR: returning to SPR`, `EPR: cable not capable`, `EPR: VCONN failed`,
   `EPR: RDO bit missing`, `EPR: source unavailable`, `EPR: source PDO bit`,
@@ -627,8 +627,8 @@ They do not require EPR mode.
 - **`NO PPS` / `this charger offers no PPS range`**: nothing to set.
 - **`LEGACY MODE`**: as on the PD Profiles screen.
 - **Hint row**: `< > tabs  OK adjust PPS`, `< > volts  OK next: current`,
-  `< > amps  OK request`, or `< > tabs  waiting for the charger`; in
-  `LEGACY MODE`, `< > tabs  OK switch back to PD`.
+  `< > amps  OK request`, or `< > tabs  waiting for offer`; in
+  `LEGACY MODE`, `< > tabs  OK back to PD`.
 
 #### 8. AVS
 
@@ -651,8 +651,8 @@ allows at the set voltage. SPR AVS runs from 9 V, at most 100 W; EPR AVS from
 - **`NO AVS` / `this charger offers no AVS range`**: nothing to set.
 - **`LEGACY MODE`**: as on the PD Profiles screen.
 - **Hint row**: `< > tabs  OK adjust AVS`, `< > volts  OK request`, or
-  `< > tabs  waiting for the charger`; in `LEGACY MODE`,
-  `< > tabs  OK switch back to PD`.
+  `< > tabs  waiting for offer`; in `LEGACY MODE`,
+  `< > tabs  OK back to PD`.
 
 #### 9. QC 2.0
 
@@ -680,14 +680,14 @@ the requests.
   `QC 3.0 steps +0.40V`, `back to 5V`). It ends in `NO CHARGING PORT` /
   `D+ and D- are not shorted` or `NO QUICK CHARGE` / `D- stayed high` when
   the charger has no Quick Charge.
-- **Hint row**: `< > tabs  OK choose a voltage`, then while choosing
-  `< > choose  OK request  BACK cancel`, and `< > tabs  OK change` once a
+- **Hint row**: `< > tabs  OK pick a voltage`, then while choosing
+  `OK request  BACK cancel`, and `< > tabs  OK change` once a
   request runs. Until the charger follows it: `< > tabs  handshake`,
-  `< > tabs  waiting for VBUS`, `< > tabs  OK change  output unchanged`,
-  `< > tabs  OK change  no D+ D- short` or `< > tabs  OK change  D- stayed
-  high`. Before the test `< > tabs  OK test charger, up to 20V`, during it
-  `BACK stop  up to 20V on the output` (`BACK` once it failed); in
-  `PD MODE`, `< > tabs  OK switch to QC, up to 20V`.
+  `< > tabs  waiting for VBUS`, `OK change  output unchanged`,
+  `OK change  no D+/D- short` or `< > tabs  OK change  D- stayed
+  high`. Before the test `OK test charger, up to 20V`, during it
+  `BACK stop  up to 20V output` (`BACK` once it failed); in
+  `PD MODE`, `OK switch to QC, up to 20V`.
 
 #### 10. QC 3.0
 
@@ -742,11 +742,11 @@ the PPS screen; [SCP](protocols.md#scp) explains the test and the output control
 - **`PD MODE` / `PD must stop before SCP detection`**: a PD contract holds
   the charger.
 - **Hint row**: `< > tabs  OK test SCP`, and `BACK stop` while it runs.
-  Once the ratings are read, `< > tabs  OK adjust  HOLD OK rescan`, then
+  Once the ratings are read, `OK adjust  hold OK rescan`, then
   `< > volts  OK next: current` and `< > amps  OK request` while editing,
-  and `< > tabs  OK adjust  HOLD OK stop` while an output runs; without
+  and `OK adjust  hold OK stop` while an output runs; without
   complete ratings, `< > tabs  OK rescan SCP`. In `PD MODE`,
-  `< > tabs  OK switch to SCP detection`.
+  `OK switch to SCP detection`.
 
 #### 12. FCP
 
@@ -768,11 +768,11 @@ screen; [FCP](protocols.md#fcp) explains the test and the requests.
 - **`PD MODE` / `PD must stop before FCP detection`**: a PD contract holds
   the charger.
 - **Hint row**: `< > tabs  OK test FCP`, and `BACK stop` while it runs.
-  Once the voltages are read, `< > tabs  OK choose  HOLD OK rescan`, then
-  `< > choose  OK request  BACK cancel` while choosing, and
-  `< > tabs  OK change  HOLD OK stop` while a request runs. A failed request
+  Once the voltages are read, `OK choose  hold OK rescan`, then
+  `OK request  BACK cancel` while choosing, and
+  `OK change  hold OK stop` while a request runs. A failed request
   shows its reason here instead. In `PD MODE`,
-  `< > tabs  OK switch to FCP detection`.
+  `OK switch to FCP detection`.
 
 #### 13. AFC
 
@@ -1299,11 +1299,14 @@ energy persistence, timer mode, calibration and
   below; holding OK sweeps the row and, once full, restores the factory
   values. Saved.
 - **`CHARGING LOGS`**: OK opens recording controls and log clearing.
-- A failed settings save shows a storage-full or write-failure warning.
-- **Hint row**: `< > choose  OK change  BACK exit`, then
-  `< > dimmer/brighter  OK done`, `< > auto/normal/flipped  OK done`,
-  `< > interval  OK done (shorter wears)` or `< > elapsed/active  OK done`;
-  on `CALIBRATION`, `OK calibrate  hold OK factory reset`; on
+- **`TEXT SIZE`**: `LARGE` (default) or `NORMAL`; OK switches it, and the
+  hint names the size it switches to. Saved.
+- A failed settings save shows a storage-full or write-failure warning in
+  place of the hint row.
+- **Hint row**: `< > row  OK edit  BACK exit`, then
+  `< > dimmer/brighter  OK done`, `< > rotation  OK done`,
+  `OK done  shorter = more wear` or `< > elapsed/active  OK done`;
+  on `CALIBRATION`, `OK calibrate  hold OK reset`; on
   `CHARGING LOGS`, `OK open  BACK exit`.
 
 ##### Calibration

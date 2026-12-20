@@ -28,10 +28,26 @@ struct Layout {
     baseline: i32,
 }
 
-const LARGE: Layout = Layout { visible: 6, pitch: 16, baseline: 36 };
-const NORMAL: Layout = Layout { visible: 8, pitch: 12, baseline: 34 };
+const LARGE: Layout = Layout {
+    visible: 6,
+    pitch: 16,
+    baseline: 36,
+};
+const NORMAL: Layout = Layout {
+    visible: 8,
+    pitch: 12,
+    baseline: 34,
+};
 /// Scrollbar track along the right edge.
 const SCROLL_TRACK: Rectangle = Rectangle::new(Point::new(RIGHT + 1, 25), Size::new(3, 94));
+
+/// The LARGE list's geometry, for the PC viewer's whole-list picture: the
+/// first row's band starts at `LIST_TOP`, rows are `LIST_PITCH` apart,
+/// `LIST_ROWS` to a screen, and the scrollbar starts at `SCROLLBAR_X`.
+pub const LIST_TOP: i32 = LARGE.baseline - 11;
+pub const LIST_PITCH: i32 = LARGE.pitch;
+pub const LIST_ROWS: u16 = LARGE.visible;
+pub const SCROLLBAR_X: i32 = SCROLL_TRACK.top_left.x;
 /// Shortest scrollbar thumb in pixels, so a long list still shows its position.
 const SCROLL_THUMB_MIN: u32 = 8;
 
@@ -71,6 +87,8 @@ pub(super) fn scrollbar<D: Target>(
 /// renderer and footer are compiled once.
 struct DetailState {
     layout: Layout,
+    /// The face of the section being drawn.
+    face: &'static FontRenderer,
     accent: Rgb565,
     top: u16,
     rows: u16,
@@ -108,15 +126,12 @@ impl DetailState {
             };
             text(
                 target,
-                // The text area has 218 px. Pick the largest face that
-                // fits a whole ASCII row, including units and trailing digits.
-                match (self.layout.visible == LARGE.visible, content.len()) {
-                    (true, 0..=27) => &BOLD,
-                    (true, 28..=31) => &ROW,
-                    _ => &PLAIN,
-                },
+                self.face,
                 content,
-                Point::new(x, self.layout.baseline + self.layout.pitch * i32::from(slot)),
+                Point::new(
+                    x,
+                    self.layout.baseline + self.layout.pitch * i32::from(slot),
+                ),
                 HorizontalAlignment::Left,
                 color,
             );
@@ -154,9 +169,9 @@ impl DetailState {
             match (scrolling, self.view.end > 0) {
                 (true, _) => "< > scroll  OK done",
                 (false, true) => match page {
-                    Detail::Charger => "< > tabs  OK scroll  hold OK scan",
-                    Detail::Pd if sink => "< > tabs  OK scroll  hold OK scan",
-                    Detail::Cable => "< > tabs  OK scroll  hold OK read",
+                    Detail::Charger => "OK scroll  hold OK scan",
+                    Detail::Pd if sink => "OK scroll  hold OK scan",
+                    Detail::Cable => "OK scroll  hold OK read",
                     _ => "< > tabs  OK scroll",
                 },
                 (false, false) => match page {
@@ -184,7 +199,12 @@ pub fn draw_detail<D: Target, const WIDTH: usize>(
     let (_, accent) = tab_style(Tab::detail(page), false);
     draw_header(target, header);
     let mut state = DetailState {
-        layout: if firmware_core::buttons::large_text() { LARGE } else { NORMAL },
+        layout: if firmware_core::buttons::large_text() {
+            LARGE
+        } else {
+            NORMAL
+        },
+        face: &PLAIN,
         accent,
         top,
         rows: 0,
@@ -194,6 +214,24 @@ pub fn draw_detail<D: Target, const WIDTH: usize>(
         if let Some(snapshot) = target.snapshot() {
             snapshot.section(&lines);
         }
+        // One face for the whole section, so its rows match. The text area
+        // has 218 px: the largest face that fits the section's longest row,
+        // including units and trailing digits.
+        let longest = lines
+            .iter()
+            .map(|line| {
+                line.iter()
+                    .take(WIDE_COLUMNS)
+                    .rposition(u8::is_ascii_graphic)
+                    .map_or(0, |last| last + 1)
+            })
+            .max()
+            .unwrap_or(0);
+        state.face = match (state.layout.visible == LARGE.visible, longest) {
+            (true, 0..=27) => &BOLD,
+            (true, 28..=31) => &ROW,
+            _ => &PLAIN,
+        };
         for (index, line) in lines.iter().enumerate() {
             state.push_row(target, section as u16, index, line);
         }
