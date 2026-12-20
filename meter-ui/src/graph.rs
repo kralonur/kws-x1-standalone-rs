@@ -57,7 +57,7 @@ pub fn draw_stats<D: Target>(
         text(target, &BOLD, label, Point::new(x, 35), HorizontalAlignment::Center, color);
     }
     rule(target, 39);
-    for (x, sample) in [(99, history.latest()), (217, history.max(window))] {
+    for (x, sample) in [(99, history.now(window)), (217, history.max(window))] {
         let values = match sample {
             Some(Sample { mv, ma, mw }) => [
                 Label::new().hundredths(mv.into()),
@@ -77,7 +77,7 @@ pub fn draw_stats<D: Target>(
 }
 
 /// The graph: `trace` over the last `window`, newest on the right, from zero
-/// to a round full scale above the window's highest second. `focus` is what Left/Right
+/// to a round full scale above the window's highest point. `focus` is what Left/Right
 /// change, once opened; `reset_hold` the reset hold's progress.
 #[inline(never)]
 pub fn draw_graph<D: Target>(

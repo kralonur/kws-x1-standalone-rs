@@ -384,6 +384,8 @@ pub async fn meter_task(
                     mw: reading.mw(),
                 }),
             );
+            // Refresh fast graphs and their live readings on each meter poll.
+            dirty |= input.graph_window.fast() && matches!(view, View::Graph(_) | View::Stats);
             // The graph's readings count toward the overview's peaks.
             if (reads_current || matches!(view, View::Graph(_) | View::Stats))
                 && let Some(reading) = sample

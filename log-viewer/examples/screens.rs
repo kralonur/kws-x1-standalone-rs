@@ -435,6 +435,37 @@ fn stats(canvas: &mut Canvas) -> Result<()> {
     Ok(())
 }
 
+fn graph_seconds(canvas: &mut Canvas, window: GraphWindow) -> Result<()> {
+    let mut history = History::default();
+    for n in 0..300u64 {
+        let ma = match n {
+            50 | 215 | 279 => 3000,
+            226..=254 => 1050,
+            _ => 400 + ((n / 4) % 5) as u16 * 25,
+        };
+        history.sample(n * 100, Some(Sample { mv: 15000, ma, mw: u32::from(ma) * 15 }));
+    }
+    let mut strip = Vec::new();
+    ui::draw_graph(
+        canvas,
+        &tabs(Tab::Graph, Level::Tabs, false, &mut strip),
+        &history,
+        GraphTrace::Power,
+        window,
+        None,
+        0,
+    );
+    Ok(())
+}
+
+fn graph_ten_seconds(canvas: &mut Canvas) -> Result<()> {
+    graph_seconds(canvas, GraphWindow::Sec10)
+}
+
+fn graph_thirty_seconds(canvas: &mut Canvas) -> Result<()> {
+    graph_seconds(canvas, GraphWindow::Sec30)
+}
+
 fn graph_two_hours(canvas: &mut Canvas) -> Result<()> {
     let history = two_hour_history();
     let mut strip = Vec::new();
@@ -1175,6 +1206,8 @@ fn main() -> Result<()> {
         ("lines_screen", lines),
         ("energy_screen", energy),
         ("graph_screen", graph),
+        ("graph_10s", graph_ten_seconds),
+        ("graph_30s", graph_thirty_seconds),
         ("graph_2h", graph_two_hours),
         ("stats_screen", stats),
         ("ripple_screen", ripple),
