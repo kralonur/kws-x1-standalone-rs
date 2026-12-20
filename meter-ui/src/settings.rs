@@ -35,6 +35,7 @@ pub fn draw_settings<D: Target>(
         values::record_settings(snapshot, settings, focus, save_status, reset_hold);
     }
     draw_header(target, header);
+    let large = firmware_core::buttons::large_text();
     for (index, item) in Item::ALL.into_iter().enumerate() {
         let baseline = SETTINGS_BASELINE + index as i32 * SETTINGS_PITCH;
         let selected = item == focus.row();
@@ -66,7 +67,7 @@ pub fn draw_settings<D: Target>(
             );
             text(
                 target,
-                &ROW,
+                if large { &BOLD } else { &ROW },
                 ">",
                 Point::new(LEFT, baseline),
                 HorizontalAlignment::Left,
@@ -83,7 +84,7 @@ pub fn draw_settings<D: Target>(
         };
         text(
             target,
-            &ROW,
+            if large { &BOLD } else { &ROW },
             name,
             Point::new(LEFT + 14, baseline),
             HorizontalAlignment::Left,
@@ -108,7 +109,7 @@ pub fn draw_settings<D: Target>(
                 };
                 text(
                     target,
-                    &ROW,
+                    if large { &BOLD } else { &ROW },
                     value,
                     Point::new(193, baseline),
                     HorizontalAlignment::Center,
@@ -121,7 +122,7 @@ pub fn draw_settings<D: Target>(
                 }
                 text(
                     target,
-                    &ROW,
+                    if large { &BOLD } else { &ROW },
                     settings.energy_memory.label(),
                     Point::new(193, baseline),
                     HorizontalAlignment::Center,
@@ -134,7 +135,7 @@ pub fn draw_settings<D: Target>(
                 }
                 text(
                     target,
-                    &ROW,
+                    if large { &BOLD } else { &ROW },
                     settings.timer_mode.label(),
                     Point::new(193, baseline),
                     HorizontalAlignment::Center,
@@ -144,7 +145,7 @@ pub fn draw_settings<D: Target>(
             Item::Calibration => {
                 text(
                     target,
-                    &ROW,
+                    if large { &BOLD } else { &ROW },
                     if settings.calibration == Calibration::default() {
                         "FACTORY"
                     } else {
@@ -178,6 +179,10 @@ pub fn draw_settings<D: Target>(
         target,
         header,
         match focus {
+            SettingsFocus::Row(Item::Brightness) => {
+                if large { "OK brightness  hold OK font: LARGE" }
+                else { "OK brightness  hold OK font: NORMAL" }
+            }
             SettingsFocus::Brightness => "< > dimmer/brighter  OK done",
             SettingsFocus::Rotation => "< > auto/normal/flipped  OK done",
             SettingsFocus::EnergyMemory => "< > interval  OK done (shorter wears)",

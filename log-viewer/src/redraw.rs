@@ -27,8 +27,8 @@ pub const DETAILS: [Detail; 4] = [Detail::Pd, Detail::Charger, Detail::Cable, De
 /// Detail list layout, measured from `draw_detail`: rows start below the
 /// header at this y, are this many pixels apart, and this many fit on screen.
 const LIST_TOP: usize = 25;
-const LIST_PITCH: usize = 12;
-const LIST_ROWS: usize = 8;
+const LIST_PITCH: usize = 16;
+const LIST_ROWS: usize = 6;
 /// The scrollbar starts at this x; the full page leaves it out.
 const SCROLLBAR_X: usize = 233;
 

@@ -804,6 +804,21 @@ fn charger(canvas: &mut Canvas) -> Result<()> {
     Ok(())
 }
 
+// A fixture reconstructed from the BPB029 label and screen, not a wire capture.
+fn belkin(canvas: &mut Canvas, top: u16) -> Result<()> {
+    let objects = [
+        fixed(5_000, 3_000), fixed(9_000, 3_000), fixed(12_000, 3_000),
+        fixed(15_000, 3_000), fixed(20_000, 2_250),
+        avs(3_000, 0), pps(5_000, 16_000, 2_800),
+    ];
+    let sections = charger_sections(charger_scan(&objects, None), Settings::default());
+    detail(canvas, Detail::Charger, false, sections, top);
+    Ok(())
+}
+
+fn belkin_first(canvas: &mut Canvas) -> Result<()> { belkin(canvas, 0) }
+fn belkin_avs(canvas: &mut Canvas) -> Result<()> { belkin(canvas, 2) }
+
 /// The Charger page's sections in firmware order.
 fn charger_sections(observation: Observation, findings: Settings) -> Vec<[[u8; 24]; 8]> {
     let partner = pd::partner_sections(&observation);
@@ -1131,6 +1146,8 @@ fn main() -> Result<()> {
         ("pd_input_identity_screen", pd_input_identity),
         ("pd_input_ufp_screen", pd_input_ufp),
         ("charger_screen", charger),
+        ("belkin_1", belkin_first),
+        ("belkin_2", belkin_avs),
         ("charger_battery_screen", charger_battery),
         ("cable_screen", cable),
         ("cable_details_screen", cable_details),
@@ -1157,6 +1174,27 @@ mod tests {
     use firmware_core::settings::ScpFindings;
     use firmware_core::snapshot::{NOT_DETAIL, SCROLLING, Saved, Snapshot};
     use pd_protocol::{pd_partner::Answer, pd_port::Identity};
+
+    #[test]
+    fn large_text_has_six_rows_and_a_reachable_last_profile() {
+        let mut canvas = Canvas::new();
+        let mut strip = Vec::new();
+        let page = Detail::Charger;
+        let mut lines = [[b' '; 24]; 8];
+        for (i, row) in lines.iter_mut().enumerate() {
+            row[0] = b'0' + i as u8;
+        }
+        let header = tabs(Tab::detail(page), Level::Page, false, &mut strip);
+        let view = ui::draw_detail(
+            &mut canvas, &header, page, &mut std::iter::once(lines), 0, true,
+        );
+        assert_eq!(view.end, 2);
+        let mut second = Canvas::new();
+        ui::draw_detail(
+            &mut second, &header, page, &mut std::iter::once(lines), view.end, true,
+        );
+        assert!(canvas.0 != second.0);
+    }
 
     // A missing chunk or unfinished write must not consume the next snapshot.
     #[test]

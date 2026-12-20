@@ -21,9 +21,15 @@ pub struct ListView {
 
 /// Detail list rows on screen, their pitch and the first baseline (below
 /// the header rule).
-const LIST_ROWS: u16 = 8;
-const LIST_PITCH: i32 = 12;
-const LIST_BASELINE: i32 = 34;
+#[derive(Clone, Copy)]
+struct Layout {
+    visible: u16,
+    pitch: i32,
+    baseline: i32,
+}
+
+const LARGE: Layout = Layout { visible: 6, pitch: 16, baseline: 36 };
+const NORMAL: Layout = Layout { visible: 8, pitch: 12, baseline: 34 };
 /// Scrollbar track along the right edge.
 const SCROLL_TRACK: Rectangle = Rectangle::new(Point::new(RIGHT + 1, 25), Size::new(3, 94));
 /// Shortest scrollbar thumb in pixels, so a long list still shows its position.
@@ -64,6 +70,7 @@ pub(super) fn scrollbar<D: Target>(
 /// Running state for [`draw_detail`], shared across row widths so the row
 /// renderer and footer are compiled once.
 struct DetailState {
+    layout: Layout,
     accent: Rgb565,
     top: u16,
     rows: u16,
@@ -92,7 +99,7 @@ impl DetailState {
         if let Some(slot) = self
             .rows
             .checked_sub(self.top)
-            .filter(|slot| *slot < LIST_ROWS)
+            .filter(|slot| *slot < self.layout.visible)
         {
             let (x, color) = if index == 0 {
                 (LEFT, self.accent)
@@ -101,9 +108,15 @@ impl DetailState {
             };
             text(
                 target,
-                &PLAIN,
+                // The text area has 218 px. Pick the largest face that
+                // fits a whole ASCII row, including units and trailing digits.
+                match (self.layout.visible == LARGE.visible, content.len()) {
+                    (true, 0..=27) => &BOLD,
+                    (true, 28..=31) => &ROW,
+                    _ => &PLAIN,
+                },
                 content,
-                Point::new(x, LIST_BASELINE + LIST_PITCH * i32::from(slot)),
+                Point::new(x, self.layout.baseline + self.layout.pitch * i32::from(slot)),
                 HorizontalAlignment::Left,
                 color,
             );
@@ -119,7 +132,7 @@ impl DetailState {
         page: Detail,
         scrolling: bool,
     ) -> ListView {
-        self.view.end = self.rows.saturating_sub(LIST_ROWS);
+        self.view.end = self.rows.saturating_sub(self.layout.visible);
         // Only the sink's PD session page scans; passthrough only listens.
         let sink = matches!(
             header,
@@ -131,7 +144,7 @@ impl DetailState {
         scrollbar(
             target,
             u32::from(self.rows),
-            u32::from(LIST_ROWS),
+            u32::from(self.layout.visible),
             u32::from(self.top),
             if scrolling { self.accent } else { MUTED },
         );
@@ -171,6 +184,7 @@ pub fn draw_detail<D: Target, const WIDTH: usize>(
     let (_, accent) = tab_style(Tab::detail(page), false);
     draw_header(target, header);
     let mut state = DetailState {
+        layout: if firmware_core::buttons::large_text() { LARGE } else { NORMAL },
         accent,
         top,
         rows: 0,

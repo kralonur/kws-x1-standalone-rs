@@ -1,0 +1,66 @@
+name: KWS-X1 Large (Windows)
+on:
+  push:
+    branches: [feat/large-text]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'Chrislna/kws-x1-standalone-rs'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      KWS_INSTALLER_MANUFACTURER: Chrislna.github.io
+      CARGO_TERM_COLOR: never
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Configure Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update --target thumbv7em-none-eabihf
+          rustup default stable
+          rustc -Vv
+      - name: Test buttons, layout and snapshots
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo test --locked -p firmware-core --lib --tests
+          cargo test --locked -p log-viewer --lib --example screens
+          cargo test --locked -p firmware-image --lib
+          cargo test --locked -p firmware-pack --test cli
+          New-Item -ItemType Directory -Path dist/pantallas -Force | Out-Null
+          cargo run --locked -p log-viewer --example screens -- dist/pantallas
+          Get-Item dist/pantallas/belkin_1.webp,dist/pantallas/belkin_2.webp
+      - name: Build ARM firmware, both unpackers and matching Windows tools
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --release -p firmware --target thumbv7em-none-eabihf --locked
+          Copy-Item target/thumbv7em-none-eabihf/release/unpacker target/standalone-unpacker
+          cargo build --release -p firmware --bin unpacker --target thumbv7em-none-eabihf --locked --features usb-install
+          cargo build --release -p firmware-pack -p flasher --locked
+      - name: Package and verify without a device
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $elf = 'target/thumbv7em-none-eabihf/release'
+          $inputs = @('--firmware',"$elf/firmware",'--unpacker','target/standalone-unpacker','--usb-unpacker',"$elf/unpacker")
+          ./target/release/firmware-pack.exe pack @inputs --out dist/firmware.X1C > dist/paquete.json
+          $hash = (Get-FileHash dist/firmware.X1C -Algorithm SHA256).Hash.ToLowerInvariant()
+          ./target/release/firmware-pack.exe audit @inputs --image dist/firmware.X1C --confirm-sha256 $hash > dist/auditoria.json
+          Copy-Item target/release/flasher.exe dist/
+          ./dist/flasher.exe --dry-run --image dist/firmware.X1C --confirm-sha256 $hash
+          Copy-Item LICENSE-MIT,LICENSE-APACHE,LEEME-LARGE.md dist/
+          $env:GITHUB_SHA | Set-Content dist/commit.txt -Encoding ascii
+          Get-ChildItem dist/firmware.X1C,dist/flasher.exe | ForEach-Object {
+            (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $_.Name
+          } | Tee-Object -FilePath dist/SHA256SUMS
+          Get-Content dist/paquete.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: KWS-X1-Large-Windows-x64
+          if-no-files-found: error
+          path: dist/

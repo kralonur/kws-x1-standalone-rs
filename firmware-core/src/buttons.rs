@@ -16,6 +16,14 @@ use qc_protocol::detect::Report;
 use qc_protocol::qc2::Voltage;
 use qc_protocol::qc3::{MIN_MV, STEP_MV};
 
+// KWS-X1 Large: a single writer (the button task), read by the UI.
+// No flash record, no changes to Settings or to the USB protocol.
+static LARGE_TEXT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+
+pub fn large_text() -> bool {
+    LARGE_TEXT.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 pub const COUNT: usize = 4;
 /// Pin identifiers, matching the original configuration.
 pub const PINS: [&str; COUNT] = ["PB2", "PB10", "PH0", "PC14"];
@@ -1587,6 +1595,11 @@ impl Navigation {
     /// What a long OK does here: `None` when the page has no long OK, else
     /// the PD command it sends, if any.
     fn long_ok(&mut self) -> Option<Option<PdCommand>> {
+        // Only on the row, before entering brightness editing. Consume the release.
+        if self.input.page == Page::Settings(SettingsFocus::Row(Item::Brightness)) {
+            LARGE_TEXT.store(!large_text(), core::sync::atomic::Ordering::Relaxed);
+            return Some(None);
+        }
         // Open ripple: back to the default timebase, auto scale and live.
         if let Page::Open(Open::Ripple(_)) = self.input.page {
             let input = &mut self.input;
@@ -2030,5 +2043,40 @@ impl Navigation {
         };
         input.page = page;
         command
+    }
+}
+
+#[cfg(test)]
+mod large_text_tests {
+    use super::*;
+
+    #[test]
+    fn large_text_toggle_does_not_change_brightness_or_request_power() {
+        let row = Page::Settings(SettingsFocus::Row(Item::Brightness));
+        let settings = Settings::default();
+        let mut nav = Navigation::new(row, settings);
+        let initial = large_text();
+        for expected in [!initial, initial] {
+            for _ in 0..(2 * LONG_OK_SAMPLES) {
+                let (input, command) = nav.update(OK);
+                assert!(command.is_none());
+                assert_eq!(input.page, row);
+            }
+            for _ in 0..DEFAULT_THRESHOLD {
+                let (input, command) = nav.update(0);
+                assert!(command.is_none());
+                assert_eq!(input.page, row);
+                assert_eq!(input.settings, settings);
+            }
+            assert_eq!(large_text(), expected);
+        }
+        for _ in 0..DEFAULT_THRESHOLD {
+            let _ = nav.update(OK);
+        }
+        for _ in 0..DEFAULT_THRESHOLD {
+            let _ = nav.update(0);
+        }
+        assert_eq!(nav.input.page, Page::Settings(SettingsFocus::Brightness));
+        assert_eq!(large_text(), initial);
     }
 }

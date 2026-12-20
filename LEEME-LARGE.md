@@ -1,0 +1,32 @@
+# KWS-X1 Large
+
+Versión experimental para el KOWSI KWS-X1, basada en el proyecto de [kralonur](https://github.com/kralonur/kws-x1-standalone-rs) en el commit `7984e8a`. No se ha probado en hardware. Conserva una versión que ya te funcione y su flasher.
+
+## Pantalla
+
+Arranca en **LARGE**. Desde Overview pulsa **Back**, sitúate en **BRIGHTNESS** sin entrar en la edición y mantén **OK** medio segundo. La línea inferior alterna entre **LARGE** y **NORMAL**. Una pulsación breve sigue ajustando el brillo. El cambio dura hasta reiniciar el equipo, sin escribir una preferencia en la memoria flash.
+
+- Los listados de información muestran seis filas con letra de 16 px en negrita. En filas de más de 27 caracteres se usan 14 px y a partir de 32, 12 px. Pulsa OK para desplazarte y usa las flechas. En CHARGER no mantengas OK para hacer scroll, una pulsación larga inicia un escaneo.
+- Se amplían las filas de ajustes y los campos cortos de corriente y potencia de los selectores. Se conservan el tamaño de las lecturas principales, las pestañas, las ayudas y los gráficos.
+- El visor local recrea los listados en grande. El tamaño elegido en el momento de una captura no se guarda. El visor web original puede mostrar ocho líneas. Las dos imágenes belkin_1 y belkin_2 son ejemplos generados a partir de perfiles de una BPB029, sin mediciones nuevas.
+
+## Antes de instalar
+
+1. Comprueba que la compilación ha terminado correctamente y revisa las imágenes de la carpeta `pantallas`. Guarda los registros y capturas que quieras conservar. Con la grabación detenida y la salida desconectada, en OFF/PASS mantén ambas flechas mientras enchufas el medidor al PC y copia la unidad CHARGE LOG. Expulsa y desconecta.
+2. Usa el flasher incluido junto con la imagen de **la misma compilación**. El instalador USB de dos etapas y su flasher comparten un identificador. No mezcles archivos de otras versiones. La compilación de Actions usa el identificador público del fork `Chrislna.github.io`.
+3. Abre PowerShell en la carpeta del resultado extraído. Compara los SHA256 con el registro del trabajo de compilación o con una copia fiable de SHA256SUMS. Haz la simulación sin conectar el medidor.
+
+```powershell
+Get-FileHash .\firmware.X1C, .\flasher.exe -Algorithm SHA256
+Get-Content .\SHA256SUMS
+$hash = ((Get-Content .\SHA256SUMS | Where-Object { $_ -match '  firmware\.X1C$' }) -split ' ')[0]
+.\flasher.exe --dry-run --image .\firmware.X1C --confirm-sha256 $hash
+```
+
+Si falla alguna comprobación, detente. Los controles de software no prueban que el equipo vaya a arrancar. Para instalar voluntariamente, deja la salida sin carga, conecta un único medidor al PC con cable de datos manteniendo **Back + OK** y sigue la [guía del proyecto](https://github.com/kralonur/kws-x1-standalone-rs/blob/7984e8af496e617aaad42e6d78a88662d89bd201/docs/flashing.md). Ejecuta en la misma sesión:
+
+```powershell
+.\flasher.exe --image .\firmware.X1C --confirm-sha256 $hash
+```
+
+Mantén el USB conectado hasta ver **Overview**, incluso si el programa indica que terminó la transferencia. Si el dispositivo no arranca, consulta la sección de recuperación de la guía y vuelve a una imagen conocida con su flasher. No conectes una carga mientras pruebes voltajes o perfiles.

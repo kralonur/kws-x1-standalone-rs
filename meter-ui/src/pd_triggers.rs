@@ -41,7 +41,11 @@ pub(super) fn selector_row<D: Target>(
     for (detail, x) in details.into_iter().zip(ROW_DETAILS_X) {
         text(
             target,
-            &PLAIN,
+            if firmware_core::buttons::large_text() && detail.len() <= 5 {
+                &BOLD
+            } else {
+                &PLAIN
+            },
             detail,
             Point::new(x, baseline),
             HorizontalAlignment::Left,
