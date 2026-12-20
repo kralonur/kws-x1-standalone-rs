@@ -70,16 +70,16 @@ impl GraphWindow {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Sec10 => "10 S",
-            Self::Sec30 => "30 S",
-            Self::Min1 => "1 MIN",
-            Self::Min2 => "2 MIN",
-            Self::Min5 => "5 MIN",
-            Self::Min10 => "10 MIN",
-            Self::Min30 => "30 MIN",
-            Self::Hour1 => "1 H",
-            Self::Hour2 => "2 H",
-            Self::Hour3 => "3 H",
+            Self::Sec10 => "10S",
+            Self::Sec30 => "30S",
+            Self::Min1 => "1MIN",
+            Self::Min2 => "2MIN",
+            Self::Min5 => "5MIN",
+            Self::Min10 => "10MIN",
+            Self::Min30 => "30MIN",
+            Self::Hour1 => "1H",
+            Self::Hour2 => "2H",
+            Self::Hour3 => "3H",
         }
     }
 }
@@ -102,6 +102,15 @@ impl GraphTrace {
             Self::Power => "POWER",
             Self::Voltage => "VOLTAGE",
             Self::Current => "CURRENT",
+        }
+    }
+
+    /// One letter for the graph header, where space is short.
+    pub const fn letter(self) -> &'static str {
+        match self {
+            Self::Power => "P",
+            Self::Voltage => "V",
+            Self::Current => "C",
         }
     }
 

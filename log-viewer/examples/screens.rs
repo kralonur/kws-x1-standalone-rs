@@ -1451,6 +1451,58 @@ mod tests {
         assert!(canvas.0[130 * 240 + 233] == green);
     }
 
+    /// Columns of header ink above the plot: muted scale and window text,
+    /// and the trace name in its own colour.
+    fn graph_header_ink(window: GraphWindow, trace: GraphTrace) -> (Vec<usize>, Vec<usize>) {
+        let mut canvas = Canvas::new();
+        let mut strip = Vec::new();
+        ui::draw_graph(
+            &mut canvas,
+            &tabs(Tab::Graph, Level::Tabs, false, &mut strip),
+            &three_hour_history(),
+            trace,
+            window,
+            None,
+            0,
+            10_800_000,
+        );
+        let muted = Rgb565::new(21, 43, 22);
+        let (mut gray, mut named) = (Vec::new(), Vec::new());
+        for y in 23..=37 {
+            for x in 0..240 {
+                match canvas.0[y * 240 + x] {
+                    color if color == muted => gray.push(x),
+                    color if color != Rgb565::BLACK => named.push(x),
+                    _ => {}
+                }
+            }
+        }
+        (gray, named)
+    }
+
+    #[test]
+    fn three_hour_header_shows_minutes_per_column_clear_of_the_trace_name() {
+        // Width of the muted text right of the trace name: the window label.
+        let window_ink = |window, trace| {
+            let (gray, named) = graph_header_ink(window, trace);
+            let first = *named.iter().min().unwrap();
+            let last = *named.iter().max().unwrap();
+            let label = trace.label();
+            assert!(
+                gray.iter().all(|&x| x + 2 < first || x > last + 2),
+                "{label}: header text overlaps the trace name"
+            );
+            assert!(gray.iter().all(|&x| (6..=232).contains(&x)), "{label}: header leaves the plot");
+            let right: Vec<_> = gray.into_iter().filter(|&x| x > last).collect();
+            right.iter().max().unwrap() - right.iter().min().unwrap()
+        };
+        for trace in GraphTrace::ALL {
+            // "3H 18min/div" against a bare "2H".
+            assert!(window_ink(GraphWindow::Hour3, trace) > 70, "{}", trace.label());
+            assert!(window_ink(GraphWindow::Hour2, trace) < 30, "{}", trace.label());
+        }
+    }
+
     #[test]
     fn voltage_grid_is_visible_through_fill_and_behind_trace() {
         let mut canvas = Canvas::new();

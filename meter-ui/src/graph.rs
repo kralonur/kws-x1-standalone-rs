@@ -80,6 +80,14 @@ fn axis_label(scale: u32, trace: GraphTrace, full: bool) -> Label {
     top.push(b" ").push(value.as_str().as_bytes()).push(unit).push(b"/div")
 }
 
+/// Time per grid column, on the 3 h view only, where 18 minutes does not
+/// follow at a glance from the window. "min", not "m", which reads as milli.
+fn column_label(window: GraphWindow) -> Option<&'static str> {
+    // Fixed text costs less flash than formatting; this keeps it true.
+    const _: () = assert!(GraphWindow::Hour3.seconds() == 18 * 60 * COLS as usize);
+    (window == GraphWindow::Hour3).then_some("18min/div")
+}
+
 /// Separate read-only tab. Use exactly the same history and time window as Graph.
 #[inline(never)]
 pub fn draw_stats<D: Target>(
@@ -148,16 +156,7 @@ pub fn draw_graph<D: Target>(
     };
     let scale = graph_scale(max.map_or(0, |max| trace.value(max)));
     let label_baseline = 35;
-    let font = if large { &BOLD } else { &PLAIN };
-    // Keep scale, trace and window above the top grid line.
-    text(
-        target,
-        font,
-        axis_label(scale, trace, full).as_str(),
-        Point::new(PLOT_LEFT + 2, label_baseline),
-        HorizontalAlignment::Left,
-        MUTED,
-    );
+    let axis = axis_label(scale, trace, full);
     // Arrows surround the setting selected by Left/Right.
     let framed = |content: &str, focused: bool| {
         if focused {
@@ -169,7 +168,28 @@ pub fn draw_graph<D: Target>(
             Label::new().push(content.as_bytes())
         }
     };
-    let span = framed(window.label(), focus == Some(GraphFocus::Window));
+    let mut span = framed(window.label(), focus == Some(GraphFocus::Window));
+    if full && let Some(column) = column_label(window) {
+        span = span.push(b" ").push(column.as_bytes());
+    }
+    // The trace's letter in its colour; its name only while Left/Right choose it.
+    let choosing = focus == Some(GraphFocus::Trace);
+    let named = framed(if choosing { trace.label() } else { trace.letter() }, choosing);
+    // Scale, trace and window share one line above the top grid line: use
+    // the largest face that fits them, counting two characters for the gaps.
+    let font = fit_text(
+        large,
+        axis.len + named.len + span.len + 2,
+        (PLOT_RIGHT - PLOT_LEFT - 2) as usize,
+    );
+    text(
+        target,
+        font,
+        axis.as_str(),
+        Point::new(PLOT_LEFT + 2, label_baseline),
+        HorizontalAlignment::Left,
+        MUTED,
+    );
     let span_width = width(font, span.as_str());
     text(
         target,
@@ -186,7 +206,7 @@ pub fn draw_graph<D: Target>(
     text(
         target,
         font,
-        framed(trace.label(), focus == Some(GraphFocus::Trace)).as_str(),
+        named.as_str(),
         Point::new(PLOT_RIGHT - span_width - GRAPH_LABEL_GAP, label_baseline),
         HorizontalAlignment::Right,
         color,
