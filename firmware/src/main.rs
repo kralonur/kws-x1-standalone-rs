@@ -593,6 +593,48 @@ fn reset_flags() -> u16 {
     unsafe { hc32f460_pac::Rmu::steal() }.rstf0().read().bits()
 }
 
+/// FUSB302B seven-bit address and the registers `release_early` uses (DS
+/// Tables 15 and 16). Reads auto-increment (DS Figure 15), so one two-byte
+/// read from DEVICE_ID also returns SWITCHES0.
+const FUSB302B: u8 = 0x22;
+const DEVICE_ID: u8 = 0x01;
+const SWITCHES0: u8 = 0x02;
+
+/// Passthrough after a power-up: release the PD controller's power-on Rd
+/// before the upper check, in main-region code (the PD stack is not checked
+/// yet) and with the bus helpers main already has. A narrower gate than the
+/// PD task's: DEVICE_ID and SWITCHES0 must read their power-on values. The
+/// task then checks every register against the released baseline, and halts
+/// on any mismatch. A bus error latches the bus off, as everywhere else.
+async fn release_early(bus: &mut hc32f460_hal::i2c::I2c3) -> pd::Early {
+    let pair = |switches0| u16::from_be_bytes([pd_cc::EXPECTED[0], switches0]);
+    match bus.read_register(FUSB302B, DEVICE_ID).await {
+        Ok(value) if value == pair(pd_cc::EXPECTED[1]) => {}
+        Ok(_) => return pd::Early::Passthrough,
+        Err(error) => {
+            bus::note_bus_failure(bus, error);
+            return pd::Early::Passthrough;
+        }
+    }
+    let written = match bus
+        .write_register8(FUSB302B, SWITCHES0, pd_cc::PASSIVE_SWITCHES0)
+        .await
+    {
+        Ok(()) => bus.read_register(FUSB302B, DEVICE_ID).await,
+        Err(error) => Err(error),
+    };
+    match written {
+        Ok(value) if value == pair(pd_cc::PASSIVE_SWITCHES0) => {
+            pd::Early::Released(Instant::now().as_millis().min(u64::from(u16::MAX)) as u16)
+        }
+        Ok(_) => pd::Early::Unverified,
+        Err(error) => {
+            bus::note_bus_failure(bus, error);
+            pd::Early::Unverified
+        }
+    }
+}
+
 unsafe fn init_backlight(
     compare: u16,
 ) -> Result<(hc32f460_hal::pwm::TimerA4Pwm, AlternatePin), hc32f460_hal::pwm::Error> {
@@ -691,11 +733,6 @@ async fn main(spawner: Spawner) {
         core::arch::asm!("dsb", "isb", options(nostack, preserves_flags));
     }
 
-    // SRAM2 holds only the frame buffer; write all of it before any read
-    // (SRAM parity, RM section 8: uninitialized words must not be read).
-    unsafe {
-        core::ptr::write_bytes(framebuffer(), 0, firmware_core::panel::PIXELS);
-    }
     // A clock error leaves startup fail-stopped; dependent drivers stay inactive.
     // SAFETY: SRAM timing is configured; startup owns clocks with IRQs/drivers inactive.
     let Ok(clocks) = (unsafe { clock_setup::init() }) else {
@@ -732,16 +769,17 @@ async fn main(spawner: Spawner) {
     // token is always free (`SpawnError::Busy` needs a second instance).
     const ONE_SPAWN: &str = "each task is spawned once into its one-slot pool";
 
-    // Checked before any task: the PD stack's code lives in the upper region.
-    let upper_installed = !logger_boot && upper::installed();
+    // A boot after a power-up, not a reset that kept power (`reset_flags`).
+    let powered_up = reset_flags() & RESET_WITHOUT_POWER_LOSS == 0;
 
-    // Passthrough releases the PD controller's power-on Rd as early as the
-    // upper region allows: with a device's own Rd on the same CC the pair can
-    // read as Ra (USB Type-C Table 4-36), and a strict charger may remove VBUS
-    // first. So the INTC, I2C3 and the PD task come before the flash work
-    // below; startup waits for the task's slider samples (and passthrough's
-    // release) before it, so no transfer is in flight while a flash write
-    // masks interrupts. The task then waits for `pd_task::STARTED`.
+    // Passthrough releases the PD controller's power-on Rd as early as it can:
+    // with a device's own Rd on the same CC the pair can read as Ra (USB
+    // Type-C Table 4-36), and a strict charger may remove VBUS first. So the
+    // INTC and I2C3 come first, then the early release (`release_early`), the
+    // upper check and the PD task, all before the flash work below; startup
+    // waits for the task's slider samples (and passthrough's check) before
+    // it, so no transfer is in flight while a flash write masks interrupts.
+    // The task then waits for `pd_task::STARTED`.
     let pd_input;
     let pc13_input;
     unsafe {
@@ -794,6 +832,20 @@ async fn main(spawner: Spawner) {
             }
         }
     }
+    // Only a power-up leaves the controller fresh from its own power-on; the
+    // log chord's boot leaves it alone. One high sample selects passthrough,
+    // as in the PD task, which then skips its own samples.
+    let early = if powered_up && !logger_boot && pc13_input.is_high() {
+        let mut guard = I2C3.try_lock().expect("startup owns I2C3");
+        match guard.as_mut() {
+            Some(bus) if !bus::bus_failed() => release_early(bus).await,
+            _ => pd::Early::Passthrough,
+        }
+    } else {
+        pd::Early::NotTried
+    };
+    // Checked before any task: the PD stack's code lives in the upper region.
+    let upper_installed = !logger_boot && upper::installed();
     if upper_installed {
         // The task runs on `PD_EXECUTOR`, whose priority is set before `start`
         // unmasks its line, as `InterruptExecutor::start` requires.
@@ -806,8 +858,16 @@ async fn main(spawner: Spawner) {
         }
         PD_EXECUTOR
             .start(PD_EXECUTOR_LINE)
-            .spawn(pd_task::run(pd_input, pc13_input).expect(ONE_SPAWN));
+            .spawn(pd_task::run(pd_input, pc13_input, early).expect(ONE_SPAWN));
         pd_task::SAMPLED.wait().await;
+    }
+    // SRAM2 holds only the frame buffer; write all of it before any read
+    // (SRAM parity, RM section 8: uninitialized words must not be read). The
+    // first readers, the panel and the logger, start below. Clearing it here,
+    // at full clock and after passthrough's release, keeps 64.8 KiB of writes
+    // at the power-on clock out of the time the pull-downs stay on.
+    unsafe {
+        core::ptr::write_bytes(framebuffer(), 0, firmware_core::panel::PIXELS);
     }
     // Migrate only legacy logs in the energy pair before any display DMA or
     // bus transfer runs (the PD task waits for `pd_task::STARTED`). No blanket
@@ -855,7 +915,6 @@ async fn main(spawner: Spawner) {
     // boot runs normally and the button task clears the request once up.
     // The silent modes stay until left: a charger may restart the meter
     // before it gives up on PD.
-    let powered_up = reset_flags() & RESET_WITHOUT_POWER_LOSS == 0;
     let boot = match requested {
         NextBoot::CableTest if !(powered_up && cleared) => NextBoot::Normal,
         NextBoot::ScanPd if !cleared => NextBoot::Normal,

@@ -3,7 +3,7 @@
 //! Startup checks it before anything can call into it.
 
 use firmware_image::{
-    UPPER_BASE, UPPER_END, UPPER_ID_MAGIC, UPPER_ID_UNSET, UpperRecord, region_hash,
+    UPPER_BASE, UPPER_END, UPPER_ID_MAGIC, UPPER_ID_UNSET, UpperRecord, region_hash_words,
 };
 
 /// Length and hash of this build's upper region. `firmware-pack` finds the
@@ -37,5 +37,5 @@ pub fn installed() -> bool {
     // SAFETY: `[UPPER_BASE, UPPER_BASE + len)` is on-chip flash inside the
     // upper region, always readable.
     let bytes = unsafe { core::slice::from_raw_parts(start as *const u8, len) };
-    region_hash(bytes) == id.hash
+    region_hash_words(bytes) == id.hash
 }

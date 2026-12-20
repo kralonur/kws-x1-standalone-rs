@@ -39,19 +39,22 @@ pub static STARTED: Signal<CriticalSectionRawMutex, Startup> = Signal::new();
 /// The task starts right after the upper region check, before startup's flash
 /// work: the controller powers up with Rd on both CCs (SWITCHES0 = 0x03), and
 /// with a device's own Rd on the same CC the pair can read as Ra (USB Type-C
-/// Table 4-36), and a strict charger may remove VBUS before the release.
+/// Table 4-36), and a strict charger may remove VBUS before the release. After
+/// a power-up, startup already wrote SWITCHES0 (`early`, `main::release_early`):
+/// the snapshot must then match the released baseline, with no second write.
 /// A silent `boot` (`NextBoot::silent`) stops the sink after the CC check, on
 /// its verified baseline: Rd on, automatic GoodCRC off, nothing sent, until
 /// the input task asks to restart the charger (`docs/SAFETY.md`). PHY
 /// interrupts remain globally masked. Errors halt without reset, retry or
 /// cleanup.
 #[embassy_executor::task]
-pub async fn run(mut input: hc32f460_hal::exti::ExtiInput, pc13: InputPin) {
+pub async fn run(mut input: hc32f460_hal::exti::ExtiInput, pc13: InputPin, early: pd::Early) {
     let mut observation = pd::Observation::new();
     observation.reset_flags = crate::reset_flags();
     // Three equal samples or passthrough: an unsettled level never starts a
-    // sink, so the first high sample already selects passthrough.
-    let mut sink_mode = true;
+    // sink, so the first high sample already selects passthrough, including
+    // the one startup took for the early release.
+    let mut sink_mode = early == pd::Early::NotTried;
     for _ in 0..3 {
         sink_mode &= pc13.is_low();
         if !sink_mode {
@@ -65,7 +68,7 @@ pub async fn run(mut input: hc32f460_hal::exti::ExtiInput, pc13: InputPin) {
     let released = if sink_mode {
         None
     } else {
-        passthrough(&mut observation).await
+        passthrough(&mut observation, early).await
     };
     SAMPLED.signal(());
     let Startup {
@@ -169,9 +172,11 @@ async fn silent_hold(
 
 /// Passthrough: release the FUSB302 Rd once; no GoodCRC or TX. Returns the
 /// verified released snapshot, the only state the sniffer may start from.
-async fn passthrough(observation: &mut pd::Observation) -> Option<pd::Snapshot> {
+async fn passthrough(observation: &mut pd::Observation, early: pd::Early) -> Option<pd::Snapshot> {
     let mut guard = I2C3.lock().await;
     if bus_failed() {
+        // Startup's early write may have failed on the bus, which latched it.
+        observation.restore_unverified |= early == pd::Early::Unverified;
         observation.phase = pd::Phase::Skipped;
         return None;
     }
@@ -183,9 +188,23 @@ async fn passthrough(observation: &mut pd::Observation) -> Option<pd::Snapshot> 
     match pd::snapshot(bus).await {
         Ok(snapshot) => {
             observation.snapshot = Some(snapshot);
-            match pd_cc::passive().release(bus, snapshot).await {
+            let result = match early {
+                pd::Early::Released(_) | pd::Early::Unverified => {
+                    early_check(snapshot).map_err(|error| fusb302_pd::startup::Failure {
+                        error,
+                        unverified: true,
+                    })
+                }
+                pd::Early::NotTried | pd::Early::Passthrough => {
+                    pd_cc::passive().release(bus, snapshot).await
+                }
+            };
+            match result {
                 Ok(after) => {
-                    let ms = Instant::now().as_millis();
+                    let ms = match early {
+                        pd::Early::Released(ms) => u64::from(ms),
+                        _ => Instant::now().as_millis(),
+                    };
                     observation.released_ms = Some(ms.min(u64::from(u16::MAX)) as u16);
                     observation.snapshot = Some(after);
                     observation.phase = pd::Phase::Passive;
@@ -204,6 +223,22 @@ async fn passthrough(observation: &mut pd::Observation) -> Option<pd::Snapshot> 
         }
     }
     released
+}
+
+/// Startup's early release, checked as `Passive::release` checks its own
+/// write: every configuration register at the released baseline.
+fn early_check(
+    after: pd::Snapshot,
+) -> Result<pd::Snapshot, pd_cc::Error<hc32f460_hal::i2c::Error>> {
+    for (&register, (&value, &expected)) in fusb302_pd::snapshot::REGISTERS
+        .iter()
+        .zip(after.values.iter().zip(&pd_cc::PASSIVE_EXPECTED))
+    {
+        if value != expected {
+            return Err(pd_cc::Error::Verify { register, value });
+        }
+    }
+    Ok(after)
 }
 
 /// Longest gap between two full sniffer polls. In between, a 1 ms STATUS1

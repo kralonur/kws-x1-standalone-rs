@@ -60,6 +60,9 @@ SECTIONS
      * check; the export boot only decompresses. */
     *(.text.*_13firmware_core8snapshot* .text.*_8firmware6logger8snapshot* .text.*_8meter_ui6logger10draw_toast* .text.*_8meter_ui6record* .text.*_8meter_ui6values*);
     *(.text.*_13firmware_core12charging_log4seal* .text.*_13firmware_core12charging_log10block_tail* .text.*_13firmware_core12charging_log13snapshot_tail* .text.*_10heatshrink7encoder* .text.*_13firmware_core7buttons*10Navigation5chord*);
+    /* The PD offer lookup serves only the PD pages and the overview's protocol,
+     * which the meter task draws after the upper check. */
+    *(.text.*_8firmware2pd5offer* .rodata.*_8firmware2pd5offer*);
     . = ALIGN(4);
     __eupper = .;
     /* Logger builds reserve the erase sectors starting at LOGGER_UPPER_END. */

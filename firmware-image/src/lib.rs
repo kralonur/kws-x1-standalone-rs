@@ -87,6 +87,41 @@ pub fn region_hash_update(hash: u32, bytes: &[u8]) -> u32 {
     })
 }
 
+/// [`region_hash`] reading four bytes at a time: the same value with a
+/// quarter of the flash reads and no per-byte loop, for the firmware's
+/// startup check, which runs before passthrough releases the PD controller's
+/// pull-downs.
+pub fn region_hash_words(bytes: &[u8]) -> u32 {
+    const PRIME: u32 = 0x0100_0193;
+    let (words, rest) = bytes.as_chunks::<4>();
+    let mut hash = REGION_HASH_START;
+    for &bytes in words {
+        let word = u32::from_le_bytes(bytes);
+        hash = (hash ^ (word & 0xff)).wrapping_mul(PRIME);
+        hash = (hash ^ (word >> 8 & 0xff)).wrapping_mul(PRIME);
+        hash = (hash ^ (word >> 16 & 0xff)).wrapping_mul(PRIME);
+        hash = (hash ^ (word >> 24)).wrapping_mul(PRIME);
+    }
+    region_hash_update(hash, rest)
+}
+
+#[cfg(test)]
+mod hash_tests {
+    use super::{region_hash, region_hash_words};
+
+    #[test]
+    fn word_hash_matches_the_byte_hash() {
+        // Lengths 0 to 40 cover every remainder; the bytes vary in all bits.
+        let bytes: [u8; 40] = core::array::from_fn(|i| (i as u8).wrapping_mul(97) ^ 0x5a);
+        for len in 0..=bytes.len() {
+            let part = &bytes[..len];
+            assert_eq!(region_hash_words(part), region_hash(part), "{len} bytes");
+        }
+        // FNV-1a's published check value for "a".
+        assert_eq!(region_hash_words(b"a"), 0xe40c_292c);
+    }
+}
+
 /// Opaque container prefix; the host flasher passes it to bootloader command 107 unchanged.
 pub const CONTAINER_PREFIX: [u8; 2] = [0x00, 0x0a];
 

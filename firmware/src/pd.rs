@@ -44,8 +44,23 @@ pub struct Observation {
     /// the only one open.
     pub reset_flags: u16,
     /// Passthrough: when the controller's power-on Rd was released, in ms
-    /// after the firmware's clock started (`pd_task::run`).
+    /// after the firmware's clock started (`Early::Released` or `pd_task::run`).
     pub released_ms: Option<u16>,
+}
+
+/// Passthrough's Rd release before the upper check (`main::release_early`),
+/// tried only on a boot after a power-up with the slider read high.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Early {
+    /// Not tried: the PD task samples the slider itself.
+    NotTried,
+    /// The slider read high (passthrough), but nothing was written: a read
+    /// failed or the controller was not at its power-on Rd.
+    Passthrough,
+    /// SWITCHES0 read back 0x00 this many ms after the clock started.
+    Released(u16),
+    /// SWITCHES0 was written, but no read confirmed it.
+    Unverified,
 }
 impl core::ops::Deref for Observation {
     type Target = fusb302_pd::observation::Observation;
