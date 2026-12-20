@@ -193,21 +193,23 @@ pub fn draw_graph<D: Target>(
     );
     // Quantise sample positions and the clock independently. A sample is
     // anchored to a fixed world pixel, so its slope cannot change as the
-    // ring advances. Reduce by whole windows before multiplying to keep
-    // the per-point loop in u32 (2 * 7200000 * 230 fits).
+    // ring advances. Subtract the same whole-pixel offset from both
+    // counters so their products still fit u32 on the three-hour view.
+    const _: () = assert!(GraphWindow::Hour3.seconds() as u64 * 1000
+        * (PLOT_WIDTH as u64 + 2) <= u32::MAX as u64);
     let duration = window.seconds() as u32 * 1000;
     let step = duration / window.points() as u32;
     let newest = history.newest_ms(window);
-    let phase = (newest % u64::from(duration)) as u32;
+    let phase = (newest % u64::from(duration)) as u32 * PLOT_WIDTH % duration;
     let elapsed = now_ms.saturating_sub(newest).min(u64::from(duration)) as u32;
-    let scroll = (phase + elapsed) * PLOT_WIDTH / duration;
+    let scroll = (phase + elapsed * PLOT_WIDTH) / duration;
     let edge = PLOT_LEFT + PLOT_WIDTH as i32 - 1;
     for shade in [true, false] {
         if !shade {
             grid(target, bottom);
         }
         let mut previous: Option<Point> = None;
-        let mut position = (phase + step) * PLOT_WIDTH;
+        let mut position = phase + step * PLOT_WIDTH;
         for sample in history.recent(window) {
             let x = PLOT_LEFT + (position / duration).saturating_sub(scroll + 1) as i32;
             position += step * PLOT_WIDTH;

@@ -494,6 +494,36 @@ fn graph_thirty_seconds(canvas: &mut Canvas) -> Result<()> {
     graph_seconds(canvas, GraphWindow::Sec30)
 }
 
+fn three_hour_history() -> History {
+    let mut history = History::default();
+    for second in 0..10_800u64 {
+        let ma = match second {
+            120..=149 => 3000,
+            0..=2399 => 2200,
+            4800..=4859 => 2500,
+            _ => 2200 - (second - 2400) as u16 / 4,
+        };
+        history.sample(second * 1000, Some(Sample { mv: 15000, ma, mw: u32::from(ma) * 15 }));
+    }
+    history.sample(10_800_000, None);
+    history
+}
+
+fn graph_three_hours(canvas: &mut Canvas) -> Result<()> {
+    let mut strip = Vec::new();
+    ui::draw_graph(
+        canvas,
+        &tabs(Tab::Graph, Level::Tabs, false, &mut strip),
+        &three_hour_history(),
+        GraphTrace::Power,
+        GraphWindow::Hour3,
+        None,
+        0,
+        10_800_000,
+    );
+    Ok(())
+}
+
 fn graph_two_hours(canvas: &mut Canvas) -> Result<()> {
     let history = two_hour_history();
     let mut strip = Vec::new();
@@ -1252,6 +1282,7 @@ fn main() -> Result<()> {
         ("graph_10s", graph_ten_seconds),
         ("graph_30s", graph_thirty_seconds),
         ("graph_2h", graph_two_hours),
+        ("graph_3h", graph_three_hours),
         ("stats_screen", stats),
         ("ripple_screen", ripple),
         ("ripple_edit", ripple_edit),
@@ -1404,6 +1435,17 @@ mod tests {
         for y in 62..=110 {
             assert!(canvas.0[y * 240 + 116..y * 240 + 121].contains(&trace));
         }
+    }
+
+    #[test]
+    fn three_hour_plot_survives_the_end_of_the_time_window() {
+        let mut canvas = Canvas::new();
+        graph_three_hours(&mut canvas).unwrap();
+        let green = Rgb565::new(10, 62, 10);
+        // 45 W at the start, then a 37.5 W peak, on a 50 W axis.
+        assert!(canvas.0[48 * 240 + 4..48 * 240 + 10].contains(&green));
+        assert!(canvas.0[62 * 240 + 102..62 * 240 + 110].contains(&green));
+        assert!(canvas.0[131 * 240 + 226..131 * 240 + 234].contains(&green));
     }
 
     #[test]

@@ -6,7 +6,7 @@ pub const SECONDS: usize = GraphWindow::Min10.seconds();
 /// Milliseconds per history sample.
 const SAMPLE_MS: u64 = 1000;
 const BLOCK: usize = 30;
-const HORIZON: usize = 7200;
+const HORIZON: usize = 3 * 3600;
 const BLOCKS: usize = HORIZON / BLOCK;
 const FAST_MS: u64 = 200;
 const FAST_HZ: usize = (SAMPLE_MS / FAST_MS) as usize;
@@ -27,14 +27,15 @@ pub enum GraphWindow {
     Min30,
     Hour1,
     Hour2,
+    Hour3,
 }
 
 impl GraphWindow {
     /// The windows, in Left/Right order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Sec10, Self::Sec30,
         Self::Min1, Self::Min2, Self::Min5, Self::Min10,
-        Self::Min30, Self::Hour1, Self::Hour2,
+        Self::Min30, Self::Hour1, Self::Hour2, Self::Hour3,
     ];
 
     pub const fn seconds(self) -> usize {
@@ -47,7 +48,8 @@ impl GraphWindow {
             Self::Min10 => 600,
             Self::Min30 => 1800,
             Self::Hour1 => 3600,
-            Self::Hour2 => HORIZON,
+            Self::Hour2 => 7200,
+            Self::Hour3 => HORIZON,
         }
     }
 
@@ -77,6 +79,7 @@ impl GraphWindow {
             Self::Min30 => "30 MIN",
             Self::Hour1 => "1 H",
             Self::Hour2 => "2 H",
+            Self::Hour3 => "3 H",
         }
     }
 }
@@ -131,19 +134,18 @@ pub struct Sample {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct History {
-    // Three rings within the original RAM budget. Even 65535 mV at
-    // 65535 mA fits in 24 bits of mW. Split the column to avoid padding
-    // or unaligned accesses. A missing reading is distinct from zero.
+    // 52 bits per point, no unaligned accesses. The calibrated current
+    // register cannot exceed 17224 mA, so 15 bits hold mA + 1 (zero = gap).
+    // Power uses 21 bits: 16 low, a shared byte per pair for bits 16..19,
+    // and bit 20 in the spare high bit of the current word.
     vi: [(u16, u16); SLOTS],
     power_low: [u16; SLOTS],
-    power_high: [u8; SLOTS],
-    fast_tick: Option<u64>,
+    power_high: [u8; SLOTS.div_ceil(2)],
+    // Last 200 ms tick + 1. Both rings use the same monotonic clock.
+    tick_plus_one: Option<core::num::NonZeroU64>,
     live: Option<Sample>,
-    valid: [u8; SLOTS.div_ceil(8)],
-    /// Next second in the two-hour cycle. BLOCK divides SECONDS and HORIZON.
+    /// Next second in the three-hour cycle. BLOCK divides SECONDS and HORIZON.
     head: usize,
-    /// The second being averaged, and its readings' sums and count.
-    second: Option<u64>,
     sums: [u64; 3],
     count: u32,
 }
@@ -153,12 +155,10 @@ impl Default for History {
         Self {
             vi: [(0, 0); SLOTS],
             power_low: [0; SLOTS],
-            power_high: [0; SLOTS],
-            fast_tick: None,
+            power_high: [0; SLOTS.div_ceil(2)],
+            tick_plus_one: None,
             live: None,
-            valid: [0; SLOTS.div_ceil(8)],
             head: 0,
-            second: None,
             sums: [0; 3],
             count: 0,
         }
@@ -166,13 +166,18 @@ impl Default for History {
 }
 
 impl History {
+    fn fast_tick(&self) -> Option<u64> {
+        self.tick_plus_one.map(|n| n.get() - 1)
+    }
+
     /// Add a reading taken at `now_ms` (`None` when the meter had none). A
     /// finished second is stored as its average; whole seconds without any
     /// call (a stalled loop) are stored as gaps.
     pub fn sample(&mut self, now_ms: u64, reading: Option<Sample>) {
+        let previous = self.fast_tick().map(|tick| tick / FAST_HZ as u64);
         self.record_fast(now_ms / FAST_MS, reading);
         let second = now_ms / SAMPLE_MS;
-        if let Some(current) = self.second
+        if let Some(current) = previous
             && second > current
         {
             let count = u64::from(self.count);
@@ -187,8 +192,7 @@ impl History {
                 self.push(None);
             }
         }
-        if self.second != Some(second) {
-            self.second = Some(second);
+        if previous != Some(second) {
             self.sums = [0; 3];
             self.count = 0;
         }
@@ -206,41 +210,43 @@ impl History {
     fn record_fast(&mut self, tick: u64, reading: Option<Sample>) {
         self.live = reading;
         let slot = FAST_BASE + (tick % FAST as u64) as usize;
-        if self.fast_tick == Some(tick) {
+        if self.fast_tick() == Some(tick) {
             if let Some(value) = reading {
                 self.put(slot, Some(peaks(self.at(slot).unwrap_or_default(), value)));
             }
             return;
         }
-        if let Some(last) = self.fast_tick {
+        if let Some(last) = self.fast_tick() {
             for offset in 1..tick.saturating_sub(last).min(FAST as u64) as usize {
                 self.put(FAST_BASE + (slot - FAST_BASE + FAST - offset) % FAST, None);
             }
         }
-        self.fast_tick = Some(tick);
+        self.tick_plus_one = core::num::NonZeroU64::new(tick + 1);
         self.put(slot, reading);
     }
 
     fn at(&self, slot: usize) -> Option<Sample> {
-        (self.valid[slot / 8] & (1 << (slot % 8)) != 0).then(|| Sample {
-            mv: self.vi[slot].0,
-            ma: self.vi[slot].1,
-            mw: u32::from(self.power_low[slot]) | (u32::from(self.power_high[slot]) << 16),
-        })
+        let (mv, current) = self.vi[slot];
+        let ma = (current & 0x7fff).checked_sub(1)?;
+        let nibble = (self.power_high[slot / 2] >> ((slot % 2) * 4)) & 15;
+        let mw = u32::from(self.power_low[slot])
+            | (u32::from(nibble) << 16)
+            | (u32::from(current & 0x8000) << 5);
+        Some(Sample { mv, ma, mw })
     }
 
     fn put(&mut self, slot: usize, sample: Option<Sample>) {
-        let byte = &mut self.valid[slot / 8];
-        let mask = 1 << (slot % 8);
-        if let Some(value) = sample {
-            self.vi[slot] = (value.mv, value.ma);
-            let power = value.mw.min(0x00ff_ffff);
-            self.power_low[slot] = power as u16;
-            self.power_high[slot] = (power >> 16) as u8;
-            *byte |= mask;
-        } else {
-            *byte &= !mask;
-        }
+        let Some(value) = sample else {
+            self.vi[slot].1 = 0;
+            return;
+        };
+        let power = value.mw.min(0x1f_ffff);
+        let current = (value.ma.min(0x7ffe) + 1) | ((power >> 5) as u16 & 0x8000);
+        self.vi[slot] = (value.mv, current);
+        self.power_low[slot] = power as u16;
+        let shift = (slot % 2) * 4;
+        let byte = &mut self.power_high[slot / 2];
+        *byte = (*byte & !(15 << shift)) | (((power >> 16) as u8 & 15) << shift);
     }
 
     fn push(&mut self, sample: Option<Sample>) {
@@ -259,7 +265,7 @@ impl History {
     /// Peaks or averages at the selected resolution, oldest first.
     pub fn recent(&self, window: GraphWindow) -> impl Iterator<Item = Option<Sample>> + '_ {
         let (base, end, len) = if window.fast() {
-            let newest = (self.fast_tick.unwrap_or(0) % FAST as u64) as usize;
+            let newest = (self.fast_tick().unwrap_or(0) % FAST as u64) as usize;
             (FAST_BASE, newest + 1, FAST)
         } else if window.seconds() > SECONDS {
             (SECONDS, self.head.div_ceil(BLOCK), BLOCKS)
@@ -275,9 +281,9 @@ impl History {
     /// blocks start with their first *completed* second, relative to reset.
     pub fn newest_ms(&self, window: GraphWindow) -> u64 {
         if window.fast() {
-            return self.fast_tick.unwrap_or(0) * FAST_MS;
+            return self.fast_tick().unwrap_or(0) * FAST_MS;
         }
-        let second = self.second.unwrap_or(0);
+        let second = self.fast_tick().unwrap_or(0) / FAST_HZ as u64;
         let age = if window.seconds() > SECONDS {
             (self.head + BLOCK - 1) % BLOCK
         } else {
@@ -409,6 +415,55 @@ mod tests {
     }
 
     #[test]
+    fn packed_pairs_keep_zero_gaps_and_all_meter_power_bits_separate() {
+        use crate::calibration::{Calibration, MAX_CORRECTION_PPM, MAX_ZERO_UA};
+        let cal = Calibration {
+            current_ppm: MAX_CORRECTION_PPM as i32,
+            voltage_ppm: MAX_CORRECTION_PPM as i32,
+            zero_ua: MAX_ZERO_UA as i32,
+        };
+        let ma = cal.milliamps(i16::MIN as u16).unsigned_abs();
+        let mw = cal.millivolts(u16::MAX) * ma / 1000;
+        assert!(ma <= 0x7ffe && mw <= 0x1f_ffff);
+        let mut h = History::default();
+        for n in 0..32u32 {
+            let a = Sample { mv: u16::MAX, ma: ma as u16, mw: (n << 16) | 0xabcd };
+            let b = Sample { mv: 5000, ma: 1250, mw: ((31 - n) << 16) | 0x1234 };
+            h.put(0, Some(a));
+            h.put(1, Some(b));
+            assert_eq!(h.at(0), Some(a));
+            assert_eq!(h.at(1), Some(b));
+            h.put(0, None);
+            assert_eq!(h.at(0), None);
+            h.put(0, Some(point(0)));
+            assert_eq!(h.at(0), Some(point(0)));
+            assert_eq!(h.at(1), Some(b));
+        }
+    }
+
+    #[test]
+    fn three_hours_expire_independently_of_the_selected_window() {
+        let mut h = History::default();
+        let spike = Sample { mv: 20_000, ma: 5000, mw: 100_000 };
+        for s in 0..=10_800u64 {
+            h.sample(s * 1000, Some(if s == 7 { spike } else { point(5) }));
+        }
+        assert_eq!(h.recent(Hour3).count(), 360);
+        assert_eq!(h.recent(Hour3).next(), Some(Some(spike)));
+        assert_eq!(h.max(Sec10), Some(point(5)));
+        assert_eq!(h.max(Hour2), Some(point(5)));
+        assert_eq!(h.max(Hour3), Some(spike));
+        h.sample(10_801_000, Some(point(3)));
+        assert_eq!(h.max(Hour3), Some(point(5)));
+        for s in 10_802..=32_400u64 {
+            h.sample(s * 1000, Some(point(s as u16)));
+        }
+        assert!(h.recent(Hour3).eq((0..360u16).map(|i| Some(point(21629 + i * 30)))));
+        assert_eq!(h.recent(Hour2).next(), Some(Some(point(25229))));
+        assert_eq!(h.latest(), Some(point(32399)));
+    }
+
+    #[test]
     fn gaps_zero_reset_and_partial_buckets() {
         let mut h = History::default();
         h.sample(0, Some(point(0)));
@@ -417,7 +472,7 @@ mod tests {
         assert_eq!(h.latest(), None);
         h.sample(32_000, None);
         assert_eq!(h.recent(Hour2).last(), Some(Some(point(1))));
-        h.sample(10_000_000, None);
+        h.sample(12_000_000, None);
         for w in GraphWindow::ALL {
             assert_eq!(h.recent(w).count(), w.points());
             assert!(h.recent(w).all(|s| s.is_none()));

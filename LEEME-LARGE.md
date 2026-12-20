@@ -15,7 +15,7 @@ Arranca en **LARGE**. Desde Overview pulsa **Back**, sitúate en **BRIGHTNESS** 
 
 ## Historial de Graph
 
-En Graph, pulsa OK para seleccionar la magnitud, pulsa OK de nuevo y elige con las flechas 10 S, 30 S, 1, 2, 5, 10 o 30 minutos, 1 H o 2 H. Confirma con OK. Mantener OK borra el historial del gráfico.
+En Graph, pulsa OK para seleccionar la magnitud, pulsa OK de nuevo y elige con las flechas 10 S, 30 S, 1, 2, 5, 10 o 30 minutos, 1 H, 2 H o 3 H. Confirma con OK. Mantener OK borra el historial del gráfico.
 
 Graph desplaza la señal según el reloj, a pasos de un píxel cuando la pantalla puede seguir el ritmo. En 10 S son 23 píxeles por segundo. Se conservan las subidas y bajadas de los puntos que comparten columna y se refuerzan las pendientes pronunciadas. El refresco de pantalla no aumenta la frecuencia de muestreo.
 
@@ -24,10 +24,10 @@ La cuadrícula de Graph tiene 10 divisiones de tiempo y 5 de amplitud, con el ce
 El historial empieza automáticamente y sigue en otras pantallas. Cambiar de intervalo conserva los datos.
 
 - **10 S y 30 S** guardan 50 y 150 puntos. Cada punto conserva por separado los máximos de tensión, corriente y potencia leídos en 200 ms, antes de calcular los promedios. NOW muestra la última lectura y MAX el máximo de cada magnitud en la ventana. El sensor puede atenuar o perder transitorios breves. Las imágenes graph_10s.webp y graph_30s.webp ilustran picos simulados.
-- **De 1 MIN a 2 H** se mantiene el funcionamiento anterior. Los últimos diez minutos conservan un promedio por segundo. Las ventanas largas usan los máximos independientes de esos promedios en bloques de 30 segundos. El bloque en curso se actualiza cada segundo. Los tres máximos pueden corresponder a instantes distintos. NOW sigue mostrando el último segundo completado.
-- Cada nuevo bloque sustituye al más antiguo de la ventana. En 2 H hay 240 bloques, incluido el actual, por lo que la cobertura puede ser hasta 29 segundos inferior a dos horas. Los bloques sin lecturas se dejan vacíos. La pantalla agrupa varios puntos si hace falta para que entren en los 230 píxeles de ancho.
+- **De 1 MIN a 3 H**. Los últimos diez minutos conservan un promedio por segundo. Las ventanas largas usan los máximos independientes de esos promedios en bloques de 30 segundos. El bloque en curso se actualiza cada segundo. Los tres máximos pueden corresponder a instantes distintos. NOW sigue mostrando el último segundo completado.
+- Cada nuevo bloque sustituye al más antiguo de la ventana. En 2 H hay 240 bloques y en 3 H hay 360. Se incluye el bloque actual, por lo que la cobertura puede ser hasta 29 segundos inferior al intervalo indicado. En 3 H cada cuadro horizontal equivale a 18 minutos. Los bloques sin lecturas se dejan vacíos. La pantalla agrupa varios puntos si hace falta para que entren en los 230 píxeles de ancho.
 - El gráfico reside en RAM y se pierde al reiniciar. Para guardar una sesión aparte, mantén ambas flechas 0,5 s y comprueba REC. Charging Logs guarda muestras selectivas, con capacidad limitada. Detén la grabación y espera a que desaparezca REC antes de desenchufar. Guarda una copia de CHARGE LOG. La captura de Graph conserva los textos, no la curva completa.
-- Las imágenes graph_2h.webp y stats_screen.webp muestran la misma sesión simulada con un pico al principio y un tramo sin lecturas.
+- Las imágenes graph_2h.webp y stats_screen.webp muestran la misma sesión simulada con un pico al principio y un tramo sin lecturas. La imagen graph_3h.webp muestra una sesión simulada de tres horas.
 
 ## Antes de instalar
 
