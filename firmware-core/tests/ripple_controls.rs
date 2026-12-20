@@ -33,6 +33,7 @@ fn passthrough_can_navigate_to_ripple_and_hold_without_requesting_power() {
     // tab filter; exercise the real navigation path rather than the allowlist.
     let mut nav = Navigation::new(Page::Tabs(Tab::Graph), Settings::default());
     nav.set_passthrough(true);
+    assert_eq!(tap(&mut nav, RIGHT).page, Page::Tabs(Tab::Stats));
     assert_eq!(tap(&mut nav, RIGHT).page, Page::Tabs(Tab::Ripple));
     let focused = tap(&mut nav, OK);
     assert_eq!(focused.page, TIME);
@@ -118,4 +119,27 @@ fn long_entry_press_still_just_focuses() {
     let entered = sample(&mut nav, 0, u32::from(DEFAULT_THRESHOLD));
     assert_eq!(entered.page, TIME);
     assert!(!entered.ripple_hold);
+}
+
+#[test]
+fn stats_preserves_graph_settings_and_cannot_clear_history() {
+    for passive in [false, true] {
+        let mut nav = Navigation::new(Page::Tabs(Tab::Graph), Settings::default());
+        nav.set_passthrough(passive);
+        tap(&mut nav, OK);
+        tap(&mut nav, RIGHT);
+        tap(&mut nav, OK);
+        tap(&mut nav, RIGHT);
+        let before = tap(&mut nav, OK);
+        assert_eq!(before.page, Page::Tabs(Tab::Graph));
+        assert_eq!(tap(&mut nav, RIGHT).page, Page::Tabs(Tab::Stats));
+        sample(&mut nav, OK, 2000 / POLL_MS);
+        let stats = sample(&mut nav, 0, u32::from(DEFAULT_THRESHOLD));
+        assert_eq!(stats.page, Page::Tabs(Tab::Stats));
+        assert_eq!(stats.graph_reset, before.graph_reset);
+        let after = tap(&mut nav, LEFT);
+        assert_eq!(after.page, before.page);
+        assert_eq!(after.graph_window, before.graph_window);
+        assert_eq!(after.graph_trace, before.graph_trace);
+    }
 }

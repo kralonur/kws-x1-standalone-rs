@@ -184,11 +184,12 @@ impl Group {
 
     /// The group's tabs, in Left/Right order.
     const fn tabs(self) -> &'static [Tab] {
-        const MONITOR: [Tab; 5] = [
+        const MONITOR: [Tab; 6] = [
             Tab::Overview,
             Tab::Lines,
             Tab::Energy,
             Tab::Graph,
+            Tab::Stats,
             Tab::Ripple,
         ];
         const TRIGGER: [Tab; MAX_TABS] = [
@@ -240,6 +241,8 @@ pub enum Tab {
     Overview,
     /// Recent power.
     Graph,
+    /// Latest second and independent maxima over the graph window.
+    Stats,
     /// D+, D−, CC1 and CC2 line voltages.
     Lines,
     /// Accumulated charge and energy.
@@ -272,7 +275,7 @@ impl From<Tab> for Screen {
     /// overview.
     fn from(tab: Tab) -> Self {
         match tab {
-            Tab::Overview | Tab::Graph => Self::Overview,
+            Tab::Overview | Tab::Graph | Tab::Stats => Self::Overview,
             Tab::Lines => Self::Lines,
             Tab::Energy => Self::Energy,
             Tab::Ripple => Self::Ripple,
@@ -325,7 +328,7 @@ impl Tab {
 
     pub const fn group(self) -> Group {
         match self {
-            Self::Overview | Self::Graph | Self::Lines | Self::Energy | Self::Ripple => {
+            Self::Overview | Self::Graph | Self::Stats | Self::Lines | Self::Energy | Self::Ripple => {
                 Group::Monitor
             }
             Self::Fixed
@@ -357,6 +360,7 @@ impl Tab {
                 self,
                 Self::Overview
                     | Self::Graph
+                    | Self::Stats
                     | Self::Lines
                     | Self::Energy
                     | Self::Ripple
@@ -449,6 +453,7 @@ pub enum View {
     Overview,
     /// What Left/Right change, once opened.
     Graph(Option<GraphFocus>),
+    Stats,
     Lines,
     Energy,
     Ripple,
@@ -849,6 +854,7 @@ impl Page {
             Self::Groups(tab) | Self::Tabs(tab) => match tab {
                 Tab::Overview => View::Overview,
                 Tab::Graph => View::Graph(None),
+                Tab::Stats => View::Stats,
                 Tab::Lines => View::Lines,
                 Tab::Energy => View::Energy,
                 Tab::Ripple => View::Ripple,
@@ -1866,7 +1872,7 @@ impl Navigation {
         let input = &mut self.input;
         let (page, command) = match input.page {
             Page::Groups(tab) => (Page::Tabs(tab), None),
-            page @ Page::Tabs(Tab::Overview | Tab::Lines | Tab::Energy) => (page, None),
+            page @ Page::Tabs(Tab::Overview | Tab::Lines | Tab::Energy | Tab::Stats) => (page, None),
             Page::Tabs(Tab::Ripple) => (Page::Open(Open::Ripple(RippleFocus::Time)), None),
             Page::Open(Open::Ripple(focus)) => (Page::Open(Open::Ripple(focus.next())), None),
             Page::Tabs(Tab::Graph) => (Page::Open(Open::Graph(GraphFocus::Trace)), None),

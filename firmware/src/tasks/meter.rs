@@ -385,7 +385,7 @@ pub async fn meter_task(
                 }),
             );
             // The graph's readings count toward the overview's peaks.
-            if (reads_current || matches!(view, View::Graph(_)))
+            if (reads_current || matches!(view, View::Graph(_) | View::Stats))
                 && let Some(reading) = sample
             {
                 peaks.update(reading);
@@ -647,6 +647,10 @@ fn draw_view(
             if let Some(badge) = state.journal.badge(input.settings.log_enabled) {
                 ui::logger::draw_recording_badge(canvas, badge);
             }
+            None
+        }
+        View::Stats => {
+            ui::draw_stats(canvas, header, state.power_history, input.graph_window);
             None
         }
         View::Graph(focus) => {

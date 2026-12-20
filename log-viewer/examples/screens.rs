@@ -407,7 +407,7 @@ fn graph(canvas: &mut Canvas) -> Result<()> {
 }
 
 // Two hours of synthetic readings with an early peak, a gap and a taper.
-fn graph_two_hours(canvas: &mut Canvas) -> Result<()> {
+fn two_hour_history() -> History {
     let mut history = History::default();
     for second in 0..7200u32 {
         let mv = 15_000;
@@ -421,14 +421,30 @@ fn graph_two_hours(canvas: &mut Canvas) -> Result<()> {
             (!(3000..3150).contains(&second)).then_some(sample));
     }
     history.sample(7_200_000, None);
+    history
+}
+
+fn stats(canvas: &mut Canvas) -> Result<()> {
+    let mut strip = Vec::new();
+    ui::draw_stats(
+        canvas,
+        &tabs(Tab::Stats, Level::Tabs, false, &mut strip),
+        &two_hour_history(),
+        GraphWindow::Hour2,
+    );
+    Ok(())
+}
+
+fn graph_two_hours(canvas: &mut Canvas) -> Result<()> {
+    let history = two_hour_history();
     let mut strip = Vec::new();
     ui::draw_graph(
         canvas,
-        &tabs(Tab::Graph, Level::Page, false, &mut strip),
+        &tabs(Tab::Graph, Level::Tabs, false, &mut strip),
         &history,
         GraphTrace::Power,
         GraphWindow::Hour2,
-        Some(firmware_core::buttons::GraphFocus::Window),
+        None,
         0,
     );
     Ok(())
@@ -1160,6 +1176,7 @@ fn main() -> Result<()> {
         ("energy_screen", energy),
         ("graph_screen", graph),
         ("graph_2h", graph_two_hours),
+        ("stats_screen", stats),
         ("ripple_screen", ripple),
         ("pd_profiles_screen", pd_profiles),
         ("pps_screen", pps_page),
@@ -1258,6 +1275,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn graph_has_96_rows_and_stats_uses_the_same_window() {
+        let mut canvas = Canvas::new();
+        graph_two_hours(&mut canvas).unwrap();
+        let row = |y: usize| &canvas.0[240 * y + 4..240 * y + 234];
+        assert!(row(38).iter().all(|c| *c != Rgb565::BLACK));
+        assert!(row(133).iter().all(|c| *c != Rgb565::BLACK));
+        assert!(row(134).iter().all(|c| *c == Rgb565::BLACK));
+        let history = two_hour_history();
+        assert_eq!(history.max(GraphWindow::Hour2).unwrap().mw, 45000);
+        assert!(history.latest().unwrap().mw < 2000);
+        let mut stats_page = Canvas::new();
+        stats(&mut stats_page).unwrap();
+        assert!(stats_page.0 != canvas.0);
+    }
+
     // A snapshot must redraw the exact pixels the meter showed, or the PC
     // pictures would silently disagree with the screen.
     #[test]
@@ -1289,7 +1322,7 @@ mod tests {
     // lit pixel of the redraw must be lit in the same colour on the meter.
     #[test]
     fn snapshot_redraws_every_page_text() {
-        let pages: &[(&str, Draw)] = &[("graph", graph), ("graph_2h", graph_two_hours), ("ripple", ripple)];
+        let pages: &[(&str, Draw)] = &[("graph", graph), ("graph_2h", graph_two_hours), ("stats", stats), ("ripple", ripple)];
         for &(name, draw) in pages {
             let mut shown = Canvas::new();
             let mut snapshot = Box::new(Snapshot::EMPTY);

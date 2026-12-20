@@ -8,7 +8,7 @@ Arranca en **LARGE**. Desde Overview pulsa **Back**, sitúate en **BRIGHTNESS** 
 
 - Los listados de información muestran seis filas con letra de 16 px en negrita. En filas de más de 27 caracteres se usan 14 px y a partir de 32, 12 px. Pulsa OK para desplazarte y usa las flechas. En CHARGER no mantengas OK para hacer scroll, una pulsación larga inicia un escaneo.
 - Se amplían las filas de ajustes y los campos cortos de corriente y potencia de los selectores. También crecen los rangos PPS, AVS y QC 3.0, la salida de esos selectores, los máximos y el protocolo en Overview y las ayudas que tienen espacio.
-- Graph separa NOW y MAX en dos filas. La escala, la magnitud y el intervalo ocupan una línea propia encima de la curva.
+- Graph dedica 96 filas de píxeles a la curva al navegar por pestañas y 83 al editar o elegir grupo. La escala, la magnitud y el intervalo siguen encima. Pulsa la flecha derecha desde Graph para ver STATS y la izquierda para volver. Si estás ajustando la gráfica, pulsa primero Back para salir del ajuste. STATS muestra NOW y MAX para el mismo intervalo, con una fila para tensión, otra para corriente y otra para potencia. La pestaña siguiente es Ripple.
 - Ripple amplía RMS, las frecuencias y las escalas mV/div y us/div. La señal tiene 40 píxeles de alto en LARGE y 56 en NORMAL. El cálculo de las medidas permanece igual.
 - El visor local recrea los listados en grande. El tamaño elegido en el momento de una captura no se guarda. El visor web original puede mostrar ocho líneas. Las dos imágenes belkin_1 y belkin_2 son ejemplos generados a partir de perfiles de una BPB029, sin mediciones nuevas.
 
@@ -19,7 +19,7 @@ En Graph, pulsa OK para seleccionar la magnitud, pulsa OK de nuevo y elige con l
 - El historial empieza automáticamente y sigue en otras pantallas. Los últimos diez minutos conservan un promedio por segundo. Las ventanas largas usan los máximos independientes de esos promedios en bloques de 30 segundos. El bloque en curso se actualiza cada segundo. Los tres máximos pueden corresponder a instantes distintos. NOW sigue mostrando el último segundo completado.
 - Cada nuevo bloque sustituye al más antiguo de la ventana. En 2 H hay 240 bloques, incluido el actual, por lo que la cobertura puede ser hasta 29 segundos inferior a dos horas. Los bloques sin lecturas se dejan vacíos. La pantalla agrupa varios puntos si hace falta para que entren en los 230 píxeles de ancho.
 - El gráfico reside en RAM y se pierde al reiniciar. Para guardar una sesión aparte, mantén ambas flechas 0,5 s y comprueba REC. Charging Logs guarda muestras selectivas, con capacidad limitada. Detén la grabación y espera a que desaparezca REC antes de desenchufar. Guarda una copia de CHARGE LOG. La captura de Graph conserva los textos, no la curva completa.
-- La imagen graph_2h.webp ilustra una sesión simulada con un pico al principio y un tramo sin lecturas.
+- Las imágenes graph_2h.webp y stats_screen.webp muestran la misma sesión simulada con un pico al principio y un tramo sin lecturas.
 
 ## Antes de instalar
 

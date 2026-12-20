@@ -30,7 +30,7 @@ pub use charger::{
     afc_charger_lines, fcp_charger_lines, qc_charger_lines, qc_charger_sections, scp_charger_lines,
 };
 pub use detail::{Lines, ListView, WIDE_COLUMNS, draw_detail};
-pub use graph::draw_graph;
+pub use graph::{draw_graph, draw_stats};
 pub use overview::{Meter, draw_energy, draw_lines, draw_meter};
 pub use pd_triggers::{draw_avs, draw_fixed, draw_pps};
 pub use ripple::{Ripple, draw_ripple};
@@ -52,9 +52,6 @@ const BOLD: FontRenderer =
 /// Settings rows: t0 14 px bold.
 const ROW: FontRenderer =
     FontRenderer::new::<fonts::u8g2_font_t0_14b_mr>().with_ignore_unknown_chars(true);
-/// The graph's now/max values, which must fit one line: 6x13, monospaced.
-const GRAPH_VALUES: FontRenderer =
-    FontRenderer::new::<fonts::u8g2_font_6x13_mr>().with_ignore_unknown_chars(true);
 /// Labels, hints, peaks and the page counter: ProFont 12 px.
 const PLAIN: FontRenderer =
     FontRenderer::new::<fonts::u8g2_font_profont12_mr>().with_ignore_unknown_chars(true);
@@ -363,6 +360,7 @@ fn tab_style(tab: Tab, passthrough: bool) -> (&'static str, Rgb565) {
     match tab {
         Tab::Overview => ("OVERVIEW", CYAN),
         Tab::Graph => ("GRAPH", ORANGE),
+        Tab::Stats => ("STATS", CYAN),
         Tab::Ripple => ("RIPPLE", MAGENTA),
         Tab::Lines => ("LINES", YELLOW),
         Tab::Energy => ("ENERGY", GREEN),
@@ -824,11 +822,10 @@ fn level_color(mv: u16) -> Rgb565 {
 const PAD: i32 = 5;
 const CONTENT_BOTTOM: i32 = HINT_BASELINE - PLAIN_INK - 3;
 /// Rows the fonts ink above their baseline, measured by rendering them:
-/// `PLAIN` capitals and digits, `SMALL`, `GRAPH_VALUES`, `READING` and
+/// `PLAIN` capitals and digits, `SMALL`, `READING` and
 /// `POWER` digits.
 const PLAIN_INK: i32 = 8;
 const SMALL_INK: i32 = 7;
-const GRAPH_VALUES_INK: i32 = 9;
 const READING_INK: i32 = 19;
 const POWER_INK: i32 = 27;
 
