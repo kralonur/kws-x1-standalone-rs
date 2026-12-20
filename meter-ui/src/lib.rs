@@ -450,6 +450,16 @@ impl Label {
     }
 
     /// Watts from mW: two decimals, one from 100 W so it keeps five characters.
+    /// Milli-units with three decimals, giving up decimals to stay within six
+    /// characters: "5.130", "45.000", "100.00", "1128.7".
+    fn thousandths(self, milli: u32) -> Self {
+        match milli {
+            0..100_000 => self.fixed(milli, 3),
+            100_000..1_000_000 => self.fixed(milli / 10, 2),
+            _ => self.fixed(milli / 100, 1),
+        }
+    }
+
     fn watts(self, mw: u32) -> Self {
         if mw >= 100_000 {
             self.fixed(mw / 100, 1)

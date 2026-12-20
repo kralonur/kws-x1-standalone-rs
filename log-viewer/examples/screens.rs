@@ -1481,6 +1481,58 @@ mod tests {
     }
 
     #[test]
+    fn overview_shows_three_single_colour_lines_without_cards() {
+        for (name, draw) in [
+            ("overview", overview as Draw),
+            ("passthrough overview", passthrough_overview),
+        ] {
+            let mut canvas = Canvas::new();
+            draw(&mut canvas).unwrap();
+            // Between the header rule and the protocol line, each run of
+            // inked rows must be one value line in one colour: a card
+            // outline or the old MAX card would join or recolour them.
+            let mut runs: Vec<(usize, usize, Rgb565)> = Vec::new();
+            for y in 22..=117 {
+                let mut colors: Vec<Rgb565> = Vec::new();
+                for &c in &canvas.0[y * 240..(y + 1) * 240] {
+                    if c != Rgb565::BLACK && !colors.contains(&c) {
+                        colors.push(c);
+                    }
+                }
+                match (colors.as_slice(), runs.last_mut()) {
+                    ([], _) => {}
+                    ([color], Some((_, end, run))) if *end + 1 == y && run == color => *end = y,
+                    ([color], _) => runs.push((y, y, *color)),
+                    _ => panic!("{name}: row {y} mixes colours"),
+                }
+            }
+            assert_eq!(runs.len(), 3, "{name}: {runs:?}");
+            assert!(runs[0].2 != runs[1].2 && runs[1].2 != runs[2].2 && runs[0].2 != runs[2].2);
+            // The power face's digits, 27 rows tall, on every line.
+            assert!(runs.iter().all(|(top, end, _)| end - top + 1 >= 24), "{name}: {runs:?}");
+        }
+    }
+
+    #[test]
+    fn overview_shows_thousandths_of_volts_amps_and_watts() {
+        // Drawn with a snapshot attached, then redrawn: the redraw lists
+        // every string the page put on screen.
+        let mut shown = Canvas::new();
+        let mut snapshot = Box::new(Snapshot::EMPTY);
+        snapshot.start(NOT_DETAIL, 1, 0, 1, "test");
+        shown.1 = Some(snapshot);
+        passthrough_overview(&mut shown).unwrap();
+        let raw: Vec<u8> = shown.1.take().unwrap().chunks(256).flatten().copied().collect();
+        let (_, _, text) = redraw(&Saved::parse(&raw).unwrap()).unwrap();
+        // 5055 mV and -509 mA: the current is shown as a magnitude.
+        let mw = Reading { mv: 5_055, ma: -509 }.mw();
+        let watts = format!("{}.{:03}", mw / 1000, mw % 1000);
+        for value in ["5.055", "0.509", watts.as_str()] {
+            assert!(text.contains(value), "{value} missing from {text}");
+        }
+    }
+
+    #[test]
     fn three_hour_header_shows_minutes_per_column_clear_of_the_trace_name() {
         // Width of the muted text right of the trace name: the window label.
         let window_ink = |window, trace| {

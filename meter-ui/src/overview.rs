@@ -21,65 +21,35 @@ pub struct Meter {
     pub reset_hold: u8,
 }
 
-/// Overview cards: voltage and current on top, power and peaks below, the
-/// protocol strip at the bottom. A value starts 2 px under the label's
-/// lower half and pads 3 px above the bottom edge.
-/// A value's baseline under its card's top edge, for an `ink` row font.
-const fn overview_value(ink: i32) -> i32 {
-    LABEL_BELOW_EDGE + 2 + ink
-}
-const fn overview_height(ink: i32) -> u32 {
-    (overview_value(ink) + OVERVIEW_PAD + 1) as u32
-}
-const OVERVIEW_VALUE: i32 = overview_value(READING_INK);
-pub(super) const OVERVIEW_HEIGHT: u32 = overview_height(READING_INK);
-const VOLTS_CARD: Rectangle =
-    Rectangle::new(Point::new(4, OUTLINED_TOP), Size::new(114, OVERVIEW_HEIGHT));
-const AMPS_CARD: Rectangle = Rectangle::new(
-    Point::new(122, OUTLINED_TOP),
-    Size::new(114, OVERVIEW_HEIGHT),
-);
-const POWER_TOP: i32 = outlined_top(1, OVERVIEW_HEIGHT);
-const POWER_VALUE: i32 = overview_value(POWER_INK);
-const POWER_HEIGHT: u32 = overview_height(POWER_INK);
-/// The peaks card's width: its longest row, six `PLAIN` characters 6 px
-/// wide ("20.00V", "100.0W"), its padding and a little room; the power
-/// card takes the rest of the row.
-const PEAKS_WIDTH: u32 = 52;
-const PEAKS_CARD: Rectangle = Rectangle::new(
-    Point::new(236 - PEAKS_WIDTH as i32, POWER_TOP),
-    Size::new(PEAKS_WIDTH, POWER_HEIGHT),
-);
-const POWER_CARD: Rectangle = Rectangle::new(
-    Point::new(4, POWER_TOP),
-    Size::new(PEAKS_CARD.top_left.x as u32 - 8, POWER_HEIGHT),
-);
-/// The peaks' pitch, and their first baseline with the three rows centred
-/// in the card (they sit right, clear of the label).
-const PEAKS_PITCH: i32 = 9;
-const PEAKS_FIRST: i32 = (POWER_HEIGHT as i32 - PLAIN_INK - 2 * PEAKS_PITCH) / 2 + PLAIN_INK;
-/// The protocol strip, an outlined card along the bottom in the protocol's
-/// colour: its `PLAIN` line, the protocol then its status, sits like a
-/// value, padding 3 px above the bottom edge.
-const PROTOCOL_STRIP: Rectangle = Rectangle::new(
-    Point::new(4, CONTENT_BOTTOM + 1 - STRIP_HEIGHT as i32),
-    Size::new(232, STRIP_HEIGHT),
-);
-const _: () =
-    assert!(POWER_TOP + POWER_HEIGHT as i32 + OUTLINED_SPACING <= PROTOCOL_STRIP.top_left.y);
+/// Height of a card holding one `READING` value under its label, as the
+/// settings page's calibration card uses.
+pub(super) const OVERVIEW_HEIGHT: u32 =
+    (LABEL_BELOW_EDGE + 2 + READING_INK + OVERVIEW_PAD + 1) as u32;
+
+/// Overview: voltage, current and power, one per line in the `POWER` face
+/// and without cards, then the protocol on the bottom line, where other
+/// pages have their hint. The lines' ink runs from under the header rule to
+/// 4 rows above the protocol line, with equal gaps between them.
+const LINE_TOP: i32 = HEADER_RULE_Y + 3;
+const LINE_BOTTOM: i32 = CONTENT_BOTTOM - 4;
+const LINE_PITCH: i32 = (LINE_BOTTOM + 1 - LINE_TOP - POWER_INK) / 2;
+const LINE_FIRST: i32 = LINE_TOP + POWER_INK;
+const _: () = assert!(LINE_PITCH > POWER_INK && LINE_FIRST + 2 * LINE_PITCH <= LINE_BOTTOM + 1);
+/// Values end here, so their decimal points line up, with units after.
+/// Five-character values ("5.130") and six-character ones ("20.000") with
+/// their unit sit either side of the centre; six fit inside the margin.
+const LINE_VALUE_RIGHT: i32 = 172;
+/// The protocol line: protocol, status, flow chevrons and heartbeat dot.
+const PROTOCOL_BASELINE: i32 = HINT_BASELINE;
 /// Below this current magnitude no flow arrow is drawn, in mA: a chosen
 /// margin over the shunt's zero offset (40 INA226 counts), not a measured one.
 const FLOW_MIN_MA: u32 = 20;
-/// The strip's status baseline, and its chevrons' (`BOLD`, 10 rows of
-/// ink) one row lower, centred on it.
-const STRIP_BASELINE: i32 = PROTOCOL_STRIP.top_left.y + STRIP_VALUE;
-const STRIP_CHEVRON_BASELINE: i32 = STRIP_BASELINE + 1;
-/// Heartbeat dot diameter, and its centre at the strip's right padding.
+/// The chevrons (`BOLD`, 10 rows of ink) sit one row lower than the status,
+/// centred on it.
+const STRIP_CHEVRON_BASELINE: i32 = PROTOCOL_BASELINE + 1;
+/// Heartbeat dot diameter, and its centre at the line's right end.
 const DOT: u32 = 6;
-const STRIP_DOT: Point = Point::new(
-    PROTOCOL_STRIP.top_left.x + PROTOCOL_STRIP.size.width as i32 - PAD - DOT as i32 / 2,
-    STRIP_BASELINE - PLAIN_INK / 2,
-);
+const STRIP_DOT: Point = Point::new(RIGHT - DOT as i32 / 2, PROTOCOL_BASELINE - PLAIN_INK / 2);
 /// Right edge of the flow chevrons, clear of the heartbeat dot, and how
 /// many there are.
 const FLOW_RIGHT: i32 = STRIP_DOT.x - DOT as i32;
@@ -95,77 +65,49 @@ pub fn draw_meter<D: Target>(target: &mut D, header: &Header<'_>, meter: &Meter)
     let (volts, amps, power) = match meter.reading {
         // The meter works in either direction (charger on the plug or on the
         // receptacle), so the current is shown as a magnitude.
+        // Whole mV and mA, so the third decimal is a measured digit.
         Some(reading) => (
-            Label::new().hundredths(reading.mv),
-            Label::new().hundredths(reading.ma.unsigned_abs()),
-            Label::new().watts(reading.mw()),
+            Label::new().thousandths(reading.mv),
+            Label::new().thousandths(reading.ma.unsigned_abs()),
+            Label::new().thousandths(reading.mw()),
         ),
         None => (
-            Label::new().push(b"--.--"),
-            Label::new().push(b"-.--"),
-            Label::new().push(b"--.--"),
+            Label::new().push(b"--.---"),
+            Label::new().push(b"-.---"),
+            Label::new().push(b"--.---"),
         ),
     };
-    let cards = [
-        (VOLTS_CARD, VOLTS, "VOLTAGE", volts, "V"),
-        (AMPS_CARD, AMPS, "CURRENT", amps, "A"),
-    ];
-    for (area, color, label, value, unit) in &cards {
-        outlined_card(target, *area, label, *color, 0);
-        value_with_unit(
-            target,
-            &READING,
-            value,
-            unit,
-            area.top_left + Point::new(PAD, OVERVIEW_VALUE),
-            *color,
-        );
-    }
-    outlined_card(target, POWER_CARD, "POWER", WATTS, 0);
-    value_with_unit(
-        target,
-        &POWER,
-        &power,
-        "W",
-        POWER_CARD.top_left + Point::new(PAD, POWER_VALUE),
-        WATTS,
-    );
-
-    outlined_card(target, PEAKS_CARD, "MAX", MAGENTA, meter.reset_hold);
-    let large = firmware_core::buttons::large_text();
-    let peaks = [
-        (Label::new().hundredths(meter.peaks.mv).push(b"V"), VOLTS),
-        (Label::new().hundredths(meter.peaks.ma).push(b"A"), AMPS),
-        (Label::new().watts(meter.peaks.mw).push(b"W"), WATTS),
-    ];
-    for (index, (peak, color)) in peaks.iter().enumerate() {
+    let lines = [(volts, "V", VOLTS), (amps, "A", AMPS), (power, "W", WATTS)];
+    for (index, (value, unit, color)) in lines.iter().enumerate() {
+        let baseline = LINE_FIRST + LINE_PITCH * index as i32;
         text(
             target,
-            if large && peak.len <= 6 { &ROW } else { &PLAIN },
-            peak.as_str(),
-            Point::new(
-                PEAKS_CARD.top_left.x + PEAKS_CARD.size.width as i32 - PAD,
-                PEAKS_CARD.top_left.y + if large {
-                    14 + 10 * index as i32
-                } else {
-                    PEAKS_FIRST + PEAKS_PITCH * index as i32
-                },
-            ),
+            &POWER,
+            value.as_str(),
+            Point::new(LINE_VALUE_RIGHT, baseline),
             HorizontalAlignment::Right,
             *color,
         );
+        text(
+            target,
+            &BOLD,
+            unit,
+            Point::new(LINE_VALUE_RIGHT + UNIT_GAP, baseline),
+            HorizontalAlignment::Left,
+            *color,
+        );
     }
 
+    // The peaks are still kept, and saved with snapshots, but not shown.
     let (badge, color) = protocol_badge(meter.protocol);
-    outlined_card(target, PROTOCOL_STRIP, "PROTOCOL", color, 0);
     let status = status(meter.protocol, meter.cc);
+    let large = firmware_core::buttons::large_text();
     let font = fit_text(large, badge.len() + status.len, 164);
-    let y = STRIP_BASELINE + i32::from(large);
     let badge_end = text(
         target,
         font,
         badge,
-        Point::new(PROTOCOL_STRIP.top_left.x + PAD, y),
+        Point::new(LEFT, PROTOCOL_BASELINE),
         HorizontalAlignment::Left,
         color,
     );
@@ -173,7 +115,7 @@ pub fn draw_meter<D: Target>(target: &mut D, header: &Header<'_>, meter: &Meter)
         target,
         font,
         status.as_str(),
-        Point::new(badge_end + PAD, y),
+        Point::new(badge_end + PAD, PROTOCOL_BASELINE),
         HorizontalAlignment::Left,
         WHITE,
     );
@@ -181,7 +123,6 @@ pub fn draw_meter<D: Target>(target: &mut D, header: &Header<'_>, meter: &Meter)
         flow(target, reading.ma, meter.flipped, meter.pulses);
     }
     fill_circle(target, STRIP_DOT, DOT, meter.alive);
-    hint(target, header, "< > tabs  hold OK reset");
 }
 
 /// Energy cards: charge, energy and time, three rows filling the page.
