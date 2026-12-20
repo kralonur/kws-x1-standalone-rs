@@ -245,8 +245,9 @@ charger ignores Quick Charge under a PD contract, so the meter:
    QC, SCP, FCP and AFC sections and the charger's answers. With the plug in the charger
    that boot is the 5 A cable test below.
 
-If step 1 shows **`PD RESET FAILED`**, keep the load disconnected and
+If step 1 or 3 shows **`PD RESET FAILED`**, keep the load disconnected and
 [reconnect the meter to the same port](meter-guide.md#15-charger) to resume.
+In step 3, the completed legacy results remain below the reset warning.
 A steady 5 V alone cannot distinguish a reset from an existing 5 V PD
 contract, so the meter does not start Quick Charge on a reset timeout.
 

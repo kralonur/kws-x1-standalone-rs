@@ -284,15 +284,17 @@ pub fn type_c_current(observation: &Observation, lines: Option<LineVoltages>) ->
     .map(type_c)
 }
 
-/// A saved full scan cannot start on this attachment if the PD reset timed
-/// out. Show recovery instead of offering another scan of the same session.
+/// A saved full scan can stall at either reset: entering the silent boot
+/// or returning to PD. A missing offer alone is not evidence of a timeout.
 pub fn scan_restart_lines(observation: &Observation, next_boot: NextBoot) -> Option<ui::Lines> {
     use fusb302_pd::observation::ResetTimeout;
 
-    if !matches!(next_boot, NextBoot::ScanQuickCharge { .. }) {
-        return None;
-    }
     let timeout = observation.spr.as_ref()?.reset_timeout?;
+    let resume: &[u8] = match next_boot {
+        NextBoot::ScanQuickCharge { .. } => b"SCAN RESUMES ON POWER-UP",
+        NextBoot::ScanPd | NextBoot::CableTest => b"PD SCAN ON POWER-UP",
+        _ => return None,
+    };
     let mut rows = [[b' '; 24]; 8];
     put(&mut rows[0], b"PD RESET FAILED");
     match timeout {
@@ -310,7 +312,7 @@ pub fn scan_restart_lines(observation: &Observation, next_boot: NextBoot) -> Opt
     put(&mut rows[3], b"DISCONNECT ANY LOAD");
     put(&mut rows[4], b"UNPLUG THE METER");
     put(&mut rows[5], b"RECONNECT TO SAME PORT");
-    put(&mut rows[6], b"SCAN RESUMES ON POWER-UP");
+    put(&mut rows[6], resume);
     Some(rows)
 }
 

@@ -896,23 +896,16 @@ fn draw_view(
                     top,
                     scrolling,
                 ),
-                Detail::Charger
-                    if let Some(rows) =
-                        pd::scan_restart_lines(&observation, input.settings.next_boot) =>
-                {
-                    ui::draw_detail(
-                        canvas,
-                        header,
-                        detail,
-                        &mut core::iter::once(rows),
-                        0,
-                        scrolling,
-                    )
-                }
                 Detail::Charger => {
-                    // The PD offer, Quick Charge, then the rest of
-                    // what the charger said.
-                    let partner = pd::partner_sections(&observation);
+                    // Replace the PD sections on a reset timeout. Only a
+                    // scan returning from silent mode has results to keep.
+                    let restart = pd::scan_restart_lines(&observation, input.settings.next_boot);
+                    let before_scan = restart.is_some() && !observation.quick_charge;
+                    let partner = if restart.is_some() {
+                        1
+                    } else {
+                        pd::partner_sections(&observation)
+                    };
                     let offer = partner.min(pd::CAPABILITY_SECTIONS);
                     let mode = qc_mode(&observation);
                     // A running scan shows only what it found so far.
@@ -939,17 +932,24 @@ fn draw_view(
                     let afc_section = fcp_section + 1;
                     // Show a failed return to 5 V on the first screen,
                     // without duplicating the section in the list or snapshot.
-                    let warning = afc.filter(|f| f.restore_failed()).map(|_| afc_section);
+                    let warning = afc
+                        .filter(|f| !before_scan && f.restore_failed())
+                        .map(|_| afc_section);
+                    let count = if before_scan {
+                        1
+                    } else {
+                        partner + qc_sections + 3
+                    };
                     let sections = warning
                         .into_iter()
-                        .chain((0..partner + qc_sections + 3).filter(|&i| Some(i) != warning));
+                        .chain((0..count).filter(|&i| Some(i) != warning));
                     ui::draw_detail(
                         canvas,
                         header,
                         detail,
                         &mut sections.map(|section| {
                             if section < offer {
-                                pd::partner_lines(&observation, section)
+                                restart.unwrap_or_else(|| pd::partner_lines(&observation, section))
                             } else if section < scp_section {
                                 ui::qc_charger_lines(qc, mode, section - offer)
                             } else if section == scp_section {
@@ -979,7 +979,7 @@ fn draw_view(
                                 pd::partner_lines(&observation, section - qc_sections - 3)
                             }
                         }),
-                        top,
+                        if before_scan { 0 } else { top },
                         scrolling,
                     )
                 }
