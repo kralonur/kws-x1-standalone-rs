@@ -77,26 +77,10 @@ pub fn draw_meter<D: Target>(target: &mut D, header: &Header<'_>, meter: &Meter)
             Label::new().push(b"--.---"),
         ),
     };
-    let lines = [(volts, "V", VOLTS), (amps, "A", AMPS), (power, "W", WATTS)];
-    for (index, (value, unit, color)) in lines.iter().enumerate() {
-        let baseline = LINE_FIRST + LINE_PITCH * index as i32;
-        text(
-            target,
-            &POWER,
-            value.as_str(),
-            Point::new(LINE_VALUE_RIGHT, baseline),
-            HorizontalAlignment::Right,
-            *color,
-        );
-        text(
-            target,
-            &BOLD,
-            unit,
-            Point::new(LINE_VALUE_RIGHT + UNIT_GAP, baseline),
-            HorizontalAlignment::Left,
-            *color,
-        );
-    }
+    big_lines(
+        target,
+        [(volts, "V", VOLTS), (amps, "A", AMPS), (power, "W", WATTS)],
+    );
 
     // The peaks are still kept, and saved with snapshots, but not shown.
     let (badge, color) = protocol_badge(meter.protocol);
@@ -125,9 +109,44 @@ pub fn draw_meter<D: Target>(target: &mut D, header: &Header<'_>, meter: &Meter)
     fill_circle(target, STRIP_DOT, DOT, meter.alive);
 }
 
-/// Energy cards: charge, energy and time, three rows filling the page.
-const ENERGY_CARD_HEIGHT: u32 = outlined_height(3);
-const ENERGY_VALUE: i32 = outlined_value(ENERGY_CARD_HEIGHT, READING_INK);
+/// The three big lines of Overview and Energy, each a value in the `POWER`
+/// face ending at `LINE_VALUE_RIGHT`, so decimal points line up, then its
+/// unit. A value too long for that moves right to stay inside the margin;
+/// one too long even then drops to the `READING` face.
+fn big_lines<D: Target>(target: &mut D, lines: [(Label, &str, Rgb565); 3]) {
+    for (index, (value, unit, color)) in lines.iter().enumerate() {
+        let baseline = LINE_FIRST + LINE_PITCH * index as i32;
+        let unit_room = UNIT_GAP + width(&BOLD, unit);
+        let wide = width(&POWER, value.as_str());
+        let (font, right) = if LEFT + wide + unit_room <= RIGHT {
+            (&POWER, LINE_VALUE_RIGHT.max(LEFT + wide))
+        } else {
+            (&READING, RIGHT - unit_room)
+        };
+        text(
+            target,
+            font,
+            value.as_str(),
+            Point::new(right, baseline),
+            HorizontalAlignment::Right,
+            *color,
+        );
+        text(
+            target,
+            &BOLD,
+            unit,
+            Point::new(right + UNIT_GAP, baseline),
+            HorizontalAlignment::Left,
+            *color,
+        );
+    }
+}
+
+/// Behind the big lines, where the reset hold sweeps on Energy.
+const LINES_AREA: Rectangle = Rectangle::new(
+    Point::new(4, HEADER_RULE_Y + 2),
+    Size::new(232, (LINE_BOTTOM + 3 - HEADER_RULE_Y - 2) as u32),
+);
 
 /// Totals remain visible on their own monitor tab without displacing live
 /// readings or peaks on the overview; `reset_hold` is the reset hold's
@@ -145,42 +164,32 @@ pub fn draw_energy<D: Target>(
         values::record_energy(snapshot, totals, memory, save_status, reset_hold);
     }
     draw_header(target, header);
-    let cards = [
-        (
-            "CHARGE",
-            Label::new().fixed_u64(totals.milliamp_hours(), 3),
-            "Ah",
-            AMPS,
-        ),
-        (
-            "ENERGY",
-            Label::new().fixed_u64(totals.milliwatt_hours(), 3),
-            "Wh",
-            WATTS,
-        ),
-        ("TIME", Label::new().duration(totals.elapsed_ms), "", WHITE),
-    ];
-    for (index, (label, value, unit, color)) in cards.iter().enumerate() {
-        let top = outlined_top(index as i32, ENERGY_CARD_HEIGHT);
-        let area = Rectangle::new(Point::new(4, top), Size::new(232, ENERGY_CARD_HEIGHT));
-        outlined_card(target, area, label, *color, reset_hold);
-        value_with_unit(
-            target,
-            &READING,
-            value,
-            unit,
-            Point::new(area.top_left.x + PAD, top + ENERGY_VALUE),
-            *color,
-        );
-    }
-    // How the totals are kept, as the hint's note: the cards fill the page.
+    sweep(target, LINES_AREA, reset_hold);
+    big_lines(
+        target,
+        [
+            (
+                Label::new().fixed_u64(totals.milliamp_hours(), 3),
+                "Ah",
+                AMPS,
+            ),
+            (
+                Label::new().fixed_u64(totals.milliwatt_hours(), 3),
+                "Wh",
+                WATTS,
+            ),
+            (Label::new().duration(totals.elapsed_ms), "", WHITE),
+        ],
+    );
+    // How the totals are kept, as the hint's note. Without "< > tabs" it
+    // fits a 32-character label and the larger hint face.
     let note: &[u8] = match (memory, save_status) {
         (EnergyMemory::Off, _) => b"RAM only",
         (_, firmware_core::energy_store::Status::Occupied) => b"flash taken",
         (_, firmware_core::energy_store::Status::SaveFailed) => b"save failed",
         (_, firmware_core::energy_store::Status::Ready) => b"save ",
     };
-    let mut hint_text = Label::new().push(b"< > tabs  hold OK reset  ").push(note);
+    let mut hint_text = Label::new().push(b"hold OK reset  ").push(note);
     if memory != EnergyMemory::Off && save_status == firmware_core::energy_store::Status::Ready {
         hint_text = hint_text.push(memory.label().as_bytes());
     }
