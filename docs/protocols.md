@@ -21,7 +21,12 @@ checks its D+ drive against 2.6–3.0 V, then reads adapter type 0x7E, with
 three attempts. Rated power is shown only when the charger reports it. Back
 stops the probe.
 
-For SCP and FCP, initial discovery can send up to six unanswered pings
+For SCP and FCP, the meter checks D+ from 40 ms after raising it, allowing
+up to 80 ms for it to rise (Table B.4, `Tvdp_src_on`). On settled lines
+the next step rechecks VBUS, D+ and D− and sends the first ping at about
+60 ms. Each subsequent detection step that transmits repeats these checks.
+
+Initial discovery can send up to six unanswered pings
 ([draft Appendix B](https://qxb-img-osscache.qixin.com/standards/cffee4628ca228767edbc6482c25ca32.pdf),
 Table B.4, `Nretry`). If the first three time out without any D− high
 sample, the meter yields, checks VBUS and both lines again, then tries

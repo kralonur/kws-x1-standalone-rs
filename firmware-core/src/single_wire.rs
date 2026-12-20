@@ -23,13 +23,27 @@ pub fn followed(mv: u16, vbus_mv: u16) -> bool {
 /// adapter evidence is only shown at this output.
 pub const DEFAULT_VBUS_MV: core::ops::RangeInclusive<u16> = 4_500..=5_500;
 
+/// Failed line check. The discriminants are stored in snapshots and scan results.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineFault {
+    Unreadable = 0,
+    DpLow = 1,
+    DpHigh = 2,
+    DmHigh = 3,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
     /// Older snapshots did not distinguish the two entry failures.
     Entry,
     NoShort,
     NoRelease,
+    /// Older scans used one reason for all line checks.
     DriveLevel,
+    /// No register reply yet.
+    Line(LineFault),
+    /// A previous register read completed before the lines failed a check.
+    LineAfterReply(LineFault),
     Vbus,
     Clock,
     /// The first exchange timed out. Older scans include silent discovery here.
@@ -65,13 +79,16 @@ impl Failure {
         Self::from_code(code.checked_sub(1)?)
     }
 
-    /// A single-wire failure: its kind in the high nibble, a wire error in the
+    /// A single-wire failure: its kind in the high nibble, details in the
     /// low one. Request errors all read the same on screen.
     pub fn code(self) -> u8 {
         use single_wire_protocols::control::ControlError;
         match self {
             Failure::Entry => 0,
             Failure::DriveLevel => 1,
+            // Line faults before (4) or after (5) a register reply.
+            Failure::Line(fault) => 0x40 | fault as u8,
+            Failure::LineAfterReply(fault) => 0x50 | fault as u8,
             Failure::Vbus => 2,
             Failure::Clock => 3,
             Failure::Silent => 4,
@@ -107,9 +124,22 @@ impl Failure {
             (3, 0) => Self::Control(ControlError::Request(RequestError::Range)),
             (3, 1) => Self::Control(ControlError::Readback),
             (3, 2) => Self::Control(ControlError::Protection),
+            (4, fault) => Self::Line(line_fault(fault)?),
+            (5, fault) => Self::LineAfterReply(line_fault(fault)?),
             _ => return None,
         })
     }
+}
+
+fn line_fault(code: u8) -> Option<LineFault> {
+    [
+        LineFault::Unreadable,
+        LineFault::DpLow,
+        LineFault::DpHigh,
+        LineFault::DmHigh,
+    ]
+    .get(usize::from(code))
+    .copied()
 }
 
 fn error_code(error: single_wire_protocols::Error<core::convert::Infallible>) -> u8 {

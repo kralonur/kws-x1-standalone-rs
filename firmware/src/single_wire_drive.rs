@@ -5,6 +5,7 @@
 use core::convert::Infallible;
 use core::ops::RangeInclusive;
 use cortex_m::peripheral::{DWT, SYST};
+use firmware_core::single_wire::LineFault;
 use qc_protocol::qc2::{Handshake, Level, Progress};
 use single_wire_protocols::{
     Error, Transport, afc,
@@ -26,8 +27,11 @@ pub(crate) const RELEASE_MS: u64 = 100;
 /// Time in ms after release for VBUS to reach the default window before the
 /// probe gives up. Application choice.
 const SETTLE_MS: u64 = 1_000;
-/// Wait in ms after raising D+: the 40–80 ms `Tvdp_src_on` (Table B.4).
-const DP_SETTLE_MS: u64 = 80;
+/// D+ settling window in ms (Table B.4, Tvdp_src_on). Check at 40 ms
+/// so the next line step (~20 ms later) can recheck and ping at the
+/// nominal 60 ms. Allow a rising D+ the full 80 ms. AFC keeps its old delay.
+const DP_SETTLE_MIN_MS: u64 = 40;
+const DP_SETTLE_MAX_MS: u64 = 80;
 /// D+ detection-source level in mV, `VDP_SRC_SCP` (Table B.2).
 const SCP_DP_MV: RangeInclusive<u16> = 2_600..=3_000;
 /// D+ level in mV AFC keeps after entry: BC1.2 `VDP_SRC`, 0.5–0.7 V (USB
@@ -74,6 +78,14 @@ impl Detection {
         }
     }
 
+    fn answered(&self) -> bool {
+        match self {
+            Self::Scp(detection) => detection.answered(),
+            Self::Fcp(detection) => detection.answered(),
+            Self::Afc(detection) => detection.answered(),
+        }
+    }
+
     fn poll(&mut self, phy: &mut Phy<'_>, first: bool) -> Result<Option<Adapter>, Failure> {
         let result = match self {
             Self::Scp(detection) => detection.poll(phy).map(|a| a.map(Adapter::Scp)),
@@ -84,14 +96,9 @@ impl Detection {
             return result.map_err(Failure::Wire);
         };
 
-        let answered = match self {
-            Self::Scp(detection) => detection.answered(),
-            Self::Fcp(detection) => detection.answered(),
-            Self::Afc(_) => return Err(Failure::Silent),
-        };
-        if answered {
+        if self.answered() {
             Err(Failure::Wire(Error::Timeout))
-        } else if phy.saw_high {
+        } else if matches!(self, Self::Afc(_)) || phy.saw_high {
             Err(Failure::Silent)
         } else if first {
             // Table B.4 Nretry: five retries on initial discovery. A silent
@@ -319,8 +326,17 @@ impl Run {
     ) -> Status {
         let at_default = vbus_mv.is_some_and(|mv| DEFAULT_VBUS_MV.contains(&mv));
         let (dp, dp_mv) = data_dp(self.protocol);
-        let valid_lines =
-            lines.is_some_and(|lines| dp_mv.contains(&lines.dp_mv) && lines.dm_mv <= IDLE_MAX_MV);
+        let line_fault = match lines {
+            None => Some(LineFault::Unreadable),
+            Some(lines) if lines.dm_mv > IDLE_MAX_MV => Some(LineFault::DmHigh),
+            Some(lines) if lines.dp_mv < *dp_mv.start() => Some(LineFault::DpLow),
+            Some(lines) if lines.dp_mv > *dp_mv.end() => Some(LineFault::DpHigh),
+            Some(_) => None,
+        };
+        let settle_ms = match (self.protocol, line_fault) {
+            (Protocol::Afc, _) | (_, Some(LineFault::DpLow)) => DP_SETTLE_MAX_MS,
+            _ => DP_SETTLE_MIN_MS,
+        };
         // A failed AFC request may already have raised VBUS. This AFC path
         // configures no watchdog to undo an ambiguous exchange.
         let afc_output =
@@ -339,7 +355,7 @@ impl Run {
             }
             State::Releasing(_) => State::Failed(Failure::Vbus),
             State::Entering(handshake) => match lines {
-                None => State::Failed(Failure::DriveLevel),
+                None => State::Failed(Failure::Line(LineFault::Unreadable)),
                 Some(lines) => match handshake.poll(now_ms, lines.dm_mv) {
                     Progress::Waiting(handshake) => State::Entering(handshake),
                     Progress::Failed(reason) => State::Failed(match reason {
@@ -352,7 +368,7 @@ impl Run {
                     }
                 },
             },
-            State::Promoting(since) if now_ms.saturating_sub(since) < DP_SETTLE_MS => {
+            State::Promoting(since) if now_ms.saturating_sub(since) < settle_ms => {
                 State::Promoting(since)
             }
             // The line task yields between steps. Check the measurements from
@@ -360,8 +376,13 @@ impl Run {
             State::Promoting(_) | State::Detecting { .. } if !at_default => {
                 State::Failed(Failure::Vbus)
             }
-            State::Promoting(_) | State::Detecting { .. } if !valid_lines => {
-                State::Failed(Failure::DriveLevel)
+            State::Promoting(_) | State::Detecting { .. } if let Some(fault) = line_fault => {
+                State::Failed(match &state {
+                    State::Detecting { detection, .. } if detection.answered() => {
+                        Failure::LineAfterReply(fault)
+                    }
+                    _ => Failure::Line(fault),
+                })
             }
             State::Promoting(_) => State::Detecting {
                 detection: Detection::new(self.protocol),

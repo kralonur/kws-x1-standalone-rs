@@ -5,13 +5,25 @@ use qc_protocol::qc2::{Failure, Voltage};
 use qc_protocol::qc3::{MIN_MV, STEP_MV};
 
 pub(super) fn single_wire_error(error: firmware_core::single_wire::Failure) -> &'static str {
-    use firmware_core::single_wire::Failure;
+    use firmware_core::single_wire::{Failure, LineFault};
     use single_wire_protocols::Error;
     match error {
         Failure::Entry => "LEGACY ENTRY FAILED",
         Failure::NoShort => "D- DID NOT FOLLOW D+",
         Failure::NoRelease => "D- STAYED HIGH",
         Failure::DriveLevel => "LINE LEVEL CHECK FAILED",
+        Failure::Line(fault) => match fault {
+            LineFault::Unreadable => "ADC FAILED BEFORE REPLY",
+            LineFault::DpLow => "D+ LOW BEFORE REPLY",
+            LineFault::DpHigh => "D+ HIGH BEFORE REPLY",
+            LineFault::DmHigh => "D- HIGH BEFORE REPLY",
+        },
+        Failure::LineAfterReply(fault) => match fault {
+            LineFault::Unreadable => "ADC FAILED AFTER REPLY",
+            LineFault::DpLow => "D+ LOW AFTER REPLY",
+            LineFault::DpHigh => "D+ HIGH AFTER REPLY",
+            LineFault::DmHigh => "D- HIGH AFTER REPLY",
+        },
         Failure::Vbus => "VBUS CHECK FAILED",
         Failure::Clock => "MICROSECOND CLOCK FAILED",
         Failure::Silent => "FIRST EXCHANGE TIMEOUT",
