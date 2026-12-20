@@ -458,6 +458,31 @@ fn graph_seconds(canvas: &mut Canvas, window: GraphWindow) -> Result<()> {
     Ok(())
 }
 
+fn graph_volts(canvas: &mut Canvas) -> Result<()> {
+    let mut history = History::default();
+    for i in 0..50u64 {
+        let mv = match i {
+            0..=9 => 5000,
+            10..=18 => 9000,
+            19..=31 => 12000,
+            32..=43 => 15000,
+            _ => 9000,
+        };
+        history.sample(i * 200, Some(Sample { mv, ma: 1000, mw: u32::from(mv) }));
+    }
+    let mut strip = Vec::new();
+    ui::draw_graph(
+        canvas,
+        &tabs(Tab::Graph, Level::Tabs, false, &mut strip),
+        &history,
+        GraphTrace::Voltage,
+        GraphWindow::Sec10,
+        None,
+        0,
+    );
+    Ok(())
+}
+
 fn graph_ten_seconds(canvas: &mut Canvas) -> Result<()> {
     graph_seconds(canvas, GraphWindow::Sec10)
 }
@@ -1206,6 +1231,7 @@ fn main() -> Result<()> {
         ("lines_screen", lines),
         ("energy_screen", energy),
         ("graph_screen", graph),
+        ("graph_volts", graph_volts),
         ("graph_10s", graph_ten_seconds),
         ("graph_30s", graph_thirty_seconds),
         ("graph_2h", graph_two_hours),
@@ -1306,6 +1332,26 @@ mod tests {
                 .count(),
             16
         );
+    }
+
+    #[test]
+    fn voltage_grid_is_visible_through_fill_and_behind_trace() {
+        let mut canvas = Canvas::new();
+        graph_volts(&mut canvas).unwrap();
+        let pixel = |x: usize, y: usize| canvas.0[y * 240 + x];
+        let rule = Rgb565::new(5, 14, 7);
+        // 20 V full scale, 4 V per row, ten one-second columns.
+        for y in [38, 57, 76, 95, 114, 133] {
+            assert!(pixel(9, y) == rule);
+        }
+        for x in [4, 27, 50, 73, 96, 142, 165, 188, 211, 233] {
+            assert!(pixel(x, 45) == rule);
+            assert!(pixel(x, 123) == rule);
+        }
+        assert!(pixel(119, 45) != Rgb565::BLACK);
+        // A 12 V plateau directly on a grid intersection stays yellow.
+        assert!(pixel(119, 76) == Rgb565::new(31, 58, 4));
+        assert!(pixel(9, 45) == Rgb565::BLACK);
     }
 
     #[test]

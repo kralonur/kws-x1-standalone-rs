@@ -16,6 +16,8 @@ Arranca en **LARGE**. Desde Overview pulsa **Back**, sitúate en **BRIGHTNESS** 
 
 En Graph, pulsa OK para seleccionar la magnitud, pulsa OK de nuevo y elige con las flechas 10 S, 30 S, 1, 2, 5, 10 o 30 minutos, 1 H o 2 H. Confirma con OK. Mantener OK borra el historial del gráfico.
 
+La cuadrícula de Graph tiene 10 divisiones de tiempo y 5 de amplitud, con el cero en la base. En la vista completa se indican el fondo de escala y el valor de cada división vertical. Por ejemplo, con **20V 4V/div** y **10 S**, cada cuadro equivale a 4 V de alto y a 1 segundo de ancho. La tercera línea desde el cero indica 12 V. La imagen graph_volts.webp muestra este ejemplo.
+
 El historial empieza automáticamente y sigue en otras pantallas. Cambiar de intervalo conserva los datos.
 
 - **10 S y 30 S** guardan 50 y 150 puntos. Cada punto conserva por separado los máximos de tensión, corriente y potencia leídos en 200 ms, antes de calcular los promedios. NOW muestra la última lectura y MAX el máximo de cada magnitud en la ventana. El sensor puede atenuar o perder transitorios breves. Las imágenes graph_10s.webp y graph_30s.webp ilustran picos simulados.

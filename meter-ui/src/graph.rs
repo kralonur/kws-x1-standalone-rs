@@ -44,6 +44,39 @@ fn scale_label(milli: u32) -> Label {
     }
 }
 
+// Ten time divisions and five amplitude divisions. Draw over the tint
+// and under the trace so even a horizontal plateau stays legible.
+const ROWS: u32 = 5;
+const COLS: u32 = 10;
+
+fn grid<D: Target>(target: &mut D, bottom: i32) {
+    let height = (bottom - PLOT_TOP) as u32;
+    for i in 0..=COLS {
+        let x = PLOT_LEFT + (i * PLOT_WIDTH / COLS).min(PLOT_WIDTH - 1) as i32;
+        let color = if i == COLS / 2 { Rgb565::new(9, 20, 11) } else { RULE };
+        fill(target, Rectangle::new(Point::new(x, PLOT_TOP), Size::new(1, height + 1)), color);
+    }
+    for i in 0..=ROWS {
+        let y = bottom - (i * height / ROWS) as i32;
+        fill(target, Rectangle::new(Point::new(PLOT_LEFT, y), Size::new(PLOT_WIDTH, 1)), RULE);
+    }
+}
+
+fn axis_label(scale: u32, trace: GraphTrace, full: bool) -> Label {
+    let unit = trace.unit().as_bytes();
+    let top = scale_label(scale).push(unit);
+    if !full {
+        return top;
+    }
+    let step = scale / ROWS;
+    let value = if step < 1000 {
+        Label::new().fixed(step, 0).push(b"m")
+    } else {
+        scale_label(step)
+    };
+    top.push(b" ").push(value.as_str().as_bytes()).push(unit).push(b"/div")
+}
+
 /// Separate read-only tab. Use exactly the same history and time window as Graph.
 #[inline(never)]
 pub fn draw_stats<D: Target>(
@@ -97,19 +130,7 @@ pub fn draw_graph<D: Target>(
     }
 
     let large = firmware_core::buttons::large_text();
-    let top = PLOT_TOP;
     let bottom = if full { FULL_BOTTOM } else { CONTENT_BOTTOM };
-    // Full scale, half scale and zero.
-    for y in [top, (top + bottom) / 2, bottom] {
-        fill(
-            target,
-            Rectangle::new(
-                Point::new(PLOT_LEFT, y),
-                Size::new(PLOT_WIDTH, 1),
-            ),
-            RULE,
-        );
-    }
     // The overview's colours for each quantity.
     let (color, tint) = match trace {
         GraphTrace::Power => (WATTS, WATTS_TINT),
@@ -123,7 +144,7 @@ pub fn draw_graph<D: Target>(
     text(
         target,
         font,
-        scale_label(scale).push(trace.unit().as_bytes()).as_str(),
+        axis_label(scale, trace, full).as_str(),
         Point::new(PLOT_LEFT + 2, label_baseline),
         HorizontalAlignment::Left,
         MUTED,
@@ -163,20 +184,25 @@ pub fn draw_graph<D: Target>(
     );
     // Long windows use 30-second peak bins. Where multiple points share
     // a column, keep the maximum at that horizontal position.
-    let style = (color, tint, bottom);
     let points = window.points();
     let columns = points.min(PLOT_WIDTH as usize);
-    let mut previous = None;
-    let mut column = (0, None);
-    for (index_in_window, sample) in history.recent(window).enumerate() {
-        let index = index_in_window * columns / points;
-        if index != column.0 {
-            plot_column(target, column, columns, scale, style, &mut previous);
-            column = (index, None);
+    for shade in [true, false] {
+        if !shade {
+            grid(target, bottom);
         }
-        column.1 = column.1.max(sample.map(|sample| trace.value(sample)));
+        let style = (if shade { tint } else { color }, bottom, shade);
+        let mut previous = None;
+        let mut column = (0, None);
+        for (index_in_window, sample) in history.recent(window).enumerate() {
+            let index = index_in_window * columns / points;
+            if index != column.0 {
+                plot_column(target, column, columns, scale, style, &mut previous);
+                column = (index, None);
+            }
+            column.1 = column.1.max(sample.map(|sample| trace.value(sample)));
+        }
+        plot_column(target, column, columns, scale, style, &mut previous);
     }
-    plot_column(target, column, columns, scale, style, &mut previous);
 
     if full {
         return;
@@ -200,7 +226,7 @@ fn plot_column<D: Target>(
     (index, value): (usize, Option<u32>),
     columns: usize,
     scale: u32,
-    (color, tint, bottom): (Rgb565, Rgb565, i32),
+    (color, bottom, shade): (Rgb565, i32, bool),
     previous: &mut Option<Point>,
 ) {
     let Some(value) = value else {
@@ -213,14 +239,17 @@ fn plot_column<D: Target>(
     let height = (bottom - PLOT_TOP) as u32;
     let rise = (u64::from(value) * u64::from(height) / u64::from(scale)) as i32;
     let point = Point::new((left + right) / 2, bottom - rise);
-    fill(
-        target,
-        Rectangle::new(
-            Point::new(left, point.y),
-            Size::new((right - left) as u32, rise as u32 + 1),
-        ),
-        tint,
-    );
-    line(target, previous.unwrap_or(point), point, color);
-    *previous = Some(point);
+    if shade {
+        fill(
+            target,
+            Rectangle::new(
+                Point::new(left, point.y),
+                Size::new((right - left) as u32, rise as u32 + 1),
+            ),
+            color,
+        );
+    } else {
+        line(target, previous.unwrap_or(point), point, color);
+        *previous = Some(point);
+    }
 }
