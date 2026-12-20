@@ -1669,7 +1669,7 @@ mod tests {
     }
 
     #[test]
-    fn fft_marks_round_frequencies_under_the_axis() {
+    fn fft_grid_marks_round_frequencies() {
         // The PC viewer redraws footers itself, so only the p-p line is listed.
         let text = drawn_text(ripple_fft, 0);
         assert!(text.contains("64mV p-p"), "{text}");
@@ -1683,6 +1683,15 @@ mod tests {
         assert_eq!(ticks.len(), 4, "{ticks:?}");
         let gaps: Vec<usize> = ticks.windows(2).map(|pair| pair[1] - pair[0]).collect();
         assert!(gaps.iter().all(|gap| (48..=50).contains(gap)), "{ticks:?}");
+        // A grid like Graph's under the bars: a grid line rises from each
+        // tick, the frame closes both sides, and a row crosses at 3/4 of the
+        // strongest bin, hidden only where a bar reaches it.
+        let rule = Rgb565::new(5, 14, 7);
+        let at = |x: usize, y: usize| canvas.0[y * 240 + x];
+        assert!(ticks.iter().all(|&x| at(x, 60) == rule), "{ticks:?}");
+        assert!(at(7, 77) == rule && at(232, 77) == rule);
+        let row = (7..=232).filter(|&x| at(x, 66) == rule).count();
+        assert!(row > 215, "{row} of 226");
     }
 
     #[test]

@@ -248,22 +248,38 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
     };
 
     if page.spectrum {
-        // The FFT has its own frequency axis. Bar heights are relative to the strongest bin.
-        fill(
-            target,
-            Rectangle::new(
-                Point::new(LEFT, bottom),
-                Size::new((RIGHT - LEFT) as u32, 1),
-            ),
-            RULE,
-        );
+        // The FFT has its own frequency axis. Bar heights are relative to the
+        // strongest bin. A grid like Graph's goes under the bars: a frame,
+        // rows at each quarter of the strongest bin, and columns at round
+        // frequencies, each marked under the axis.
         let spectrum = &reading.spectrum;
         let bar = |height: u8| i32::from(height) * (bottom - top) / i32::from(FULL_HEIGHT);
+        let column_line = |target: &mut D, x: i32| {
+            let height = (bottom - top + 1) as u32;
+            fill(
+                target,
+                Rectangle::new(Point::new(x, top), Size::new(1, height)),
+                RULE,
+            );
+        };
+        for x in [LEFT - 1, RIGHT] {
+            column_line(target, x);
+        }
+        for row in 0..=SPECTRUM_ROWS {
+            let y = bottom - row * (bottom - top) / SPECTRUM_ROWS;
+            let width = (RIGHT - LEFT + 2) as u32;
+            fill(
+                target,
+                Rectangle::new(Point::new(LEFT - 1, y), Size::new(width, 1)),
+                RULE,
+            );
+        }
         let columns = spectrum::COLUMNS as u32;
         if let Some(span) = spectrum_span(page) {
             let step = tick_step(span);
             for tick in (step..span).step_by(step as usize) {
                 let x = LEFT + (u64::from(tick) * u64::from(columns) / u64::from(span)) as i32;
+                column_line(target, x);
                 fill(
                     target,
                     Rectangle::new(Point::new(x, bottom + 1), Size::new(1, 3)),
@@ -389,6 +405,9 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
         }
     }
 }
+
+/// Rows of the spectrum's grid: each a quarter of the strongest bin.
+const SPECTRUM_ROWS: i32 = 4;
 
 /// The spectrum's frequency span in Hz, DC to half the capture's sample
 /// rate, when the ADC clock is known.
