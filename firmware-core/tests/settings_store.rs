@@ -779,7 +779,7 @@ fn timer_mode_survives_reopening_and_a_new_sector() {
 #[test]
 fn scan_preserves_inconclusive_probe_reasons_only_for_this_attachment() {
     use firmware_core::settings::{FcpFindings, NextBoot, ScpFindings, Screen, Settings};
-    use firmware_core::single_wire::Failure;
+    use firmware_core::single_wire::{Failure, LineFault};
     use settings_store::Store;
     use single_wire_protocols::Error;
 
@@ -819,6 +819,17 @@ fn scan_preserves_inconclusive_probe_reasons_only_for_this_attachment() {
     };
     assert!(store.save(silent));
     assert_eq!(Store::open_for_boot().1, silent);
+
+    // An electrical stop between reads is not a failure to start discovery.
+    let lines = Settings {
+        scp_findings: Some(ScpFindings::failed(Failure::LineAfterReply(
+            LineFault::DmHigh,
+        ))),
+        fcp_findings: Some(FcpFindings::failed(Failure::Line(LineFault::DpLow))),
+        ..results
+    };
+    assert!(store.save(lines));
+    assert_eq!(Store::open_for_boot().1, lines);
 
     assert!(store.save(Settings::default()));
     assert_eq!(Store::open().1, Some(Settings::default()));

@@ -1037,7 +1037,11 @@ stays on **Charger** across the scan restart and appears in its snapshot:
   while waiting for the charger's discovery pings.
 - `FIRST EXCHANGE TIMEOUT`: the meter saw activity on D−, but the first
   register exchange timed out. Older scans also used this for silence.
-- Other reasons identify a line, VBUS, timing or reply check that failed.
+- `D+ LOW`, `D+ HIGH` or `D- HIGH` means a line was outside its allowed
+  range. `ADC FAILED` means the meter could not read the lines.
+  `BEFORE REPLY` and `AFTER REPLY` tell you whether the charger had
+  already answered a register read. Older scans show `LINE LEVEL CHECK FAILED`.
+- Other reasons identify a VBUS, timing or reply check that failed.
 
 The result and any reported voltage, current, step and power ratings survive
 scan restarts alongside QC. `RATINGS NOT AVAILABLE`

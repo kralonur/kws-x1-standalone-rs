@@ -1255,6 +1255,14 @@ mod tests {
             ("scp no ping", |canvas| {
                 scp_failed(canvas, single_wire_drive::Failure::NoPing)
             }),
+            ("scp line after reply", |canvas| {
+                scp_failed(
+                    canvas,
+                    single_wire_drive::Failure::LineAfterReply(
+                        firmware_core::single_wire::LineFault::DpHigh,
+                    ),
+                )
+            }),
             ("scp probing", scp_probing),
             ("fcp", fcp),
             ("fcp choosing", fcp_choosing),
