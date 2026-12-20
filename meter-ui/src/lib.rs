@@ -752,24 +752,31 @@ fn draw_header<D: Target>(target: &mut D, header: &Header<'_>) {
 /// The bottom hint: `content`, the page's own, unless Left/Right move
 /// between groups.
 fn hint<D: Target>(target: &mut D, header: &Header<'_>, content: &str) {
+    let line = if matches!(header, Header::Tabs { level: Level::Groups, .. }) {
+        "< > groups  OK tabs"
+    } else {
+        content
+    };
     text(
         target,
-        &PLAIN,
-        if matches!(
-            header,
-            Header::Tabs {
-                level: Level::Groups,
-                ..
-            }
-        ) {
-            "< > groups  OK tabs"
-        } else {
-            content
-        },
+        fit_text(firmware_core::buttons::large_text(), line.len(), 224),
+        line,
         Point::new(LEFT, HINT_BASELINE),
         HorizontalAlignment::Left,
         MUTED,
     );
+}
+
+// Single-byte labels only. Choose among the three faces already in flash.
+// Reserve any gaps between adjacent fields before calling this.
+fn fit_text(large: bool, chars: usize, pixels: usize) -> &'static FontRenderer {
+    if large && chars * 8 <= pixels {
+        &BOLD
+    } else if large && chars * 7 <= pixels {
+        &ROW
+    } else {
+        &PLAIN
+    }
 }
 
 /// Badge text and colour for a protocol.

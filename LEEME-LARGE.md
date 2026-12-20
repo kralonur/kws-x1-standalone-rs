@@ -7,7 +7,9 @@ Versión experimental para el KOWSI KWS-X1, basada en el proyecto de [kralonur](
 Arranca en **LARGE**. Desde Overview pulsa **Back**, sitúate en **BRIGHTNESS** sin entrar en la edición y mantén **OK** medio segundo. La línea inferior alterna entre **LARGE** y **NORMAL**. Una pulsación breve sigue ajustando el brillo. El cambio dura hasta reiniciar el equipo, sin escribir una preferencia en la memoria flash.
 
 - Los listados de información muestran seis filas con letra de 16 px en negrita. En filas de más de 27 caracteres se usan 14 px y a partir de 32, 12 px. Pulsa OK para desplazarte y usa las flechas. En CHARGER no mantengas OK para hacer scroll, una pulsación larga inicia un escaneo.
-- Se amplían las filas de ajustes y los campos cortos de corriente y potencia de los selectores. Se conservan el tamaño de las lecturas principales, las pestañas, las ayudas y los gráficos.
+- Se amplían las filas de ajustes y los campos cortos de corriente y potencia de los selectores. También crecen los rangos PPS, AVS y QC 3.0, la salida de esos selectores, los máximos y el protocolo en Overview y las ayudas que tienen espacio.
+- Graph separa NOW y MAX en dos filas. La escala, la magnitud y el intervalo ocupan una línea propia encima de la curva.
+- Ripple amplía RMS, las frecuencias y las escalas mV/div y us/div. La señal tiene 40 píxeles de alto en LARGE y 56 en NORMAL. El cálculo de las medidas permanece igual.
 - El visor local recrea los listados en grande. El tamaño elegido en el momento de una captura no se guarda. El visor web original puede mostrar ocho líneas. Las dos imágenes belkin_1 y belkin_2 son ejemplos generados a partir de perfiles de una BPB029, sin mediciones nuevas.
 
 ## Antes de instalar

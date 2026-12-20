@@ -168,15 +168,18 @@ fn draw_range_card<D: Target>(
     shown: &[Option<Label>; RANGE_LINES],
 ) -> (Rectangle, Rectangle) {
     let count = shown.iter().flatten().count().max(1) as i32;
-    let height = STRIP_VALUE + (count - 1) * RANGE_PITCH + OVERVIEW_PAD + 1;
+    let large = firmware_core::buttons::large_text();
+    let extra = if large { 2 } else { 0 };
+    let pitch = if large { 13 } else { RANGE_PITCH };
+    let height = STRIP_VALUE + extra + (count - 1) * pitch + OVERVIEW_PAD + 1;
     let card = Rectangle::new(Point::new(4, OUTLINED_TOP), Size::new(232, height as u32));
     outlined_card(target, card, label, color, 0);
     for (index, line) in shown.iter().flatten().enumerate() {
         text(
             target,
-            &PLAIN,
+            fit_text(large, line.len, 222),
             line.as_str(),
-            Point::new(CARD_TEXT_LEFT, RANGE_BASELINE + RANGE_PITCH * index as i32),
+            Point::new(CARD_TEXT_LEFT, RANGE_BASELINE + extra + pitch * index as i32),
             HorizontalAlignment::Left,
             color,
         );
@@ -214,19 +217,22 @@ pub(super) fn output_card<D: Target>(
     (state, color): (&str, Rgb565),
 ) {
     outlined_card(target, OUTPUT_CARD, label, color, 0);
+    let large = firmware_core::buttons::large_text();
+    let font = fit_text(large, line.len() + state.len(), 216);
+    let y = OUTPUT_BASELINE + i32::from(large);
     text(
         target,
-        &PLAIN,
+        font,
         line,
-        Point::new(CARD_TEXT_LEFT, OUTPUT_BASELINE),
+        Point::new(CARD_TEXT_LEFT, y),
         HorizontalAlignment::Left,
         WHITE,
     );
     text(
         target,
-        &PLAIN,
+        font,
         state,
-        Point::new(CARD_TEXT_RIGHT, OUTPUT_BASELINE),
+        Point::new(CARD_TEXT_RIGHT, y),
         HorizontalAlignment::Right,
         color,
     );

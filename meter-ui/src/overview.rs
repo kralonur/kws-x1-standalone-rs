@@ -132,6 +132,7 @@ pub fn draw_meter<D: Target>(target: &mut D, header: &Header<'_>, meter: &Meter)
     );
 
     outlined_card(target, PEAKS_CARD, "MAX", MAGENTA, meter.reset_hold);
+    let large = firmware_core::buttons::large_text();
     let peaks = [
         (Label::new().hundredths(meter.peaks.mv).push(b"V"), VOLTS),
         (Label::new().hundredths(meter.peaks.ma).push(b"A"), AMPS),
@@ -140,11 +141,15 @@ pub fn draw_meter<D: Target>(target: &mut D, header: &Header<'_>, meter: &Meter)
     for (index, (peak, color)) in peaks.iter().enumerate() {
         text(
             target,
-            &PLAIN,
+            if large && peak.len <= 6 { &ROW } else { &PLAIN },
             peak.as_str(),
             Point::new(
                 PEAKS_CARD.top_left.x + PEAKS_CARD.size.width as i32 - PAD,
-                PEAKS_CARD.top_left.y + PEAKS_FIRST + PEAKS_PITCH * index as i32,
+                PEAKS_CARD.top_left.y + if large {
+                    14 + 10 * index as i32
+                } else {
+                    PEAKS_FIRST + PEAKS_PITCH * index as i32
+                },
             ),
             HorizontalAlignment::Right,
             *color,
@@ -153,19 +158,22 @@ pub fn draw_meter<D: Target>(target: &mut D, header: &Header<'_>, meter: &Meter)
 
     let (badge, color) = protocol_badge(meter.protocol);
     outlined_card(target, PROTOCOL_STRIP, "PROTOCOL", color, 0);
+    let status = status(meter.protocol, meter.cc);
+    let font = fit_text(large, badge.len() + status.len, 164);
+    let y = STRIP_BASELINE + i32::from(large);
     let badge_end = text(
         target,
-        &PLAIN,
+        font,
         badge,
-        Point::new(PROTOCOL_STRIP.top_left.x + PAD, STRIP_BASELINE),
+        Point::new(PROTOCOL_STRIP.top_left.x + PAD, y),
         HorizontalAlignment::Left,
         color,
     );
     text(
         target,
-        &PLAIN,
-        status(meter.protocol, meter.cc).as_str(),
-        Point::new(badge_end + PAD, STRIP_BASELINE),
+        font,
+        status.as_str(),
+        Point::new(badge_end + PAD, y),
         HorizontalAlignment::Left,
         WHITE,
     );

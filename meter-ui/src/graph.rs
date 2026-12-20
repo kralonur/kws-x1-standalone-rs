@@ -61,18 +61,37 @@ fn scale_label(milli: u32) -> Label {
 /// either without a reading, spread across the card with equal gaps under
 /// a `NOW/MAX` label.
 fn graph_row<D: Target>(target: &mut D, now: Option<Sample>, max: Option<Sample>, reset_hold: u8) {
+    let large = firmware_core::buttons::large_text();
     let pair = |value: fn(Label, Sample) -> Label, blank: &[u8], unit: &[u8]| {
         let half = |sample: Option<Sample>, label: Label| match sample {
             Some(sample) => value(label, sample),
             None => label.push(blank),
         };
-        half(max, half(now, Label::new()).push(b"/")).push(unit)
+        let current = half(now, Label::new());
+        let current = if large { current.push(unit) } else { current };
+        half(max, current.push(b"/")).push(unit)
     };
     let values = [
         pair(|l, s| l.hundredths(s.mv.into()), b"--.--", b"V"),
         pair(|l, s| l.hundredths(s.ma.into()), b"-.--", b"A"),
         pair(|l, s| l.watts(s.mw), b"--.--", b"W"),
     ];
+    if large {
+        // Keep both readings and their units; the legend has a separate line.
+        sweep(target, Rectangle::new(Point::new(4, 23), Size::new(232, 29)), reset_hold);
+        for (y, name, color) in [(35, "NOW", WHITE), (49, "MAX", MAGENTA)] {
+            text(target, &BOLD, name, Point::new(LEFT, y), HorizontalAlignment::Left, color);
+        }
+        for ((value, x), color) in values.iter().zip([98, 164, RIGHT]).zip([VOLTS, AMPS, WATTS]) {
+            if let Some((now, max)) = value.as_str().split_once('/') {
+                for (line, y) in [(now, 35), (max, 49)] {
+                    text(target, fit_text(true, line.len(), 62), line, Point::new(x, y),
+                        HorizontalAlignment::Right, color);
+                }
+            }
+        }
+        return;
+    }
     let area = GRAPH_ROW_CARD;
     outlined_card(target, area, "NOW/MAX", WHITE, reset_hold);
     let label = Point::new(
@@ -124,8 +143,9 @@ pub fn draw_graph<D: Target>(
     let max = history.max(window);
     graph_row(target, history.latest(), max, reset_hold);
 
-    let top = PLOT.top_left.y;
-    let bottom = top + PLOT.size.height as i32 - 1;
+    let large = firmware_core::buttons::large_text();
+    let top = if large { 67 } else { PLOT.top_left.y };
+    let bottom = CONTENT_BOTTOM;
     // Full scale, half scale and zero.
     for y in [top, (top + bottom) / 2, bottom] {
         fill(
@@ -144,11 +164,12 @@ pub fn draw_graph<D: Target>(
         GraphTrace::Current => (AMPS, AMPS_TINT),
     };
     let scale = graph_scale(max.map_or(0, |max| trace.value(max)));
-    let label_baseline = top + GRAPH_SCALE_LABEL_BELOW_TOP;
+    let label_baseline = if large { 63 } else { top + GRAPH_SCALE_LABEL_BELOW_TOP };
+    let font = if large { &BOLD } else { &PLAIN };
     // Drawn first, so the trace stays on top where they meet.
     text(
         target,
-        &PLAIN,
+        font,
         scale_label(scale).push(trace.unit().as_bytes()).as_str(),
         Point::new(PLOT.top_left.x + 2, label_baseline),
         HorizontalAlignment::Left,
@@ -167,10 +188,10 @@ pub fn draw_graph<D: Target>(
         }
     };
     let span = framed(window.label(), focus == Some(GraphFocus::Window));
-    let span_width = width(&PLAIN, span.as_str());
+    let span_width = width(font, span.as_str());
     text(
         target,
-        &PLAIN,
+        font,
         span.as_str(),
         Point::new(PLOT_RIGHT, label_baseline),
         HorizontalAlignment::Right,
@@ -182,7 +203,7 @@ pub fn draw_graph<D: Target>(
     );
     text(
         target,
-        &PLAIN,
+        font,
         framed(trace.label(), focus == Some(GraphFocus::Trace)).as_str(),
         Point::new(PLOT_RIGHT - span_width - GRAPH_LABEL_GAP, label_baseline),
         HorizontalAlignment::Right,
@@ -191,6 +212,7 @@ pub fn draw_graph<D: Target>(
     // A column per second, or, when the window has more seconds than the
     // plot has pixels, the highest of the seconds a pixel column covers, so
     // a short peak stays visible and still reaches the top.
+    let style = (color, tint, (bottom - top) as u32);
     let seconds = window.seconds();
     let columns = seconds.min(PLOT.size.width as usize);
     let mut previous = None;
@@ -198,12 +220,12 @@ pub fn draw_graph<D: Target>(
     for (second, sample) in history.recent(window).enumerate() {
         let index = second * columns / seconds;
         if index != column.0 {
-            plot_column(target, column, columns, scale, (color, tint), &mut previous);
+            plot_column(target, column, columns, scale, style, &mut previous);
             column = (index, None);
         }
         column.1 = column.1.max(sample.map(|sample| trace.value(sample)));
     }
-    plot_column(target, column, columns, scale, (color, tint), &mut previous);
+    plot_column(target, column, columns, scale, style, &mut previous);
 
     hint(
         target,
@@ -224,7 +246,7 @@ fn plot_column<D: Target>(
     (index, value): (usize, Option<u32>),
     columns: usize,
     scale: u32,
-    (color, tint): (Rgb565, Rgb565),
+    (color, tint, height): (Rgb565, Rgb565, u32),
     previous: &mut Option<Point>,
 ) {
     let Some(value) = value else {
@@ -235,7 +257,7 @@ fn plot_column<D: Target>(
     let left = PLOT.top_left.x + (width * index / columns) as i32;
     let right = PLOT.top_left.x + (width * (index + 1) / columns) as i32;
     let bottom = PLOT.top_left.y + PLOT.size.height as i32 - 1;
-    let rise = (u64::from(value) * u64::from(PLOT.size.height - 1) / u64::from(scale)) as i32;
+    let rise = (u64::from(value) * u64::from(height) / u64::from(scale)) as i32;
     let point = Point::new((left + right) / 2, bottom - rise);
     fill(
         target,
