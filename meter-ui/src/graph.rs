@@ -209,16 +209,15 @@ pub fn draw_graph<D: Target>(
         HorizontalAlignment::Right,
         color,
     );
-    // A column per second, or, when the window has more seconds than the
-    // plot has pixels, the highest of the seconds a pixel column covers, so
-    // a short peak stays visible and still reaches the top.
+    // Long windows use 30-second peak bins. Where multiple points share
+    // a column, keep the maximum at that horizontal position.
     let style = (color, tint, (bottom - top) as u32);
-    let seconds = window.seconds();
-    let columns = seconds.min(PLOT.size.width as usize);
+    let points = window.points();
+    let columns = points.min(PLOT.size.width as usize);
     let mut previous = None;
     let mut column = (0, None);
-    for (second, sample) in history.recent(window).enumerate() {
-        let index = second * columns / seconds;
+    for (index_in_window, sample) in history.recent(window).enumerate() {
+        let index = index_in_window * columns / points;
         if index != column.0 {
             plot_column(target, column, columns, scale, style, &mut previous);
             column = (index, None);

@@ -406,6 +406,34 @@ fn graph(canvas: &mut Canvas) -> Result<()> {
     Ok(())
 }
 
+// Two hours of synthetic readings with an early peak, a gap and a taper.
+fn graph_two_hours(canvas: &mut Canvas) -> Result<()> {
+    let mut history = History::default();
+    for second in 0..7200u32 {
+        let mv = 15_000;
+        let ma = match second {
+            120 => 3000,
+            0..=1499 => 2400,
+            _ => 2400 - (second - 1500) * 23 / 57,
+        };
+        let sample = Sample { mv, ma: ma as u16, mw: ma * 15 };
+        history.sample(u64::from(second) * 1000,
+            (!(3000..3150).contains(&second)).then_some(sample));
+    }
+    history.sample(7_200_000, None);
+    let mut strip = Vec::new();
+    ui::draw_graph(
+        canvas,
+        &tabs(Tab::Graph, Level::Page, false, &mut strip),
+        &history,
+        GraphTrace::Power,
+        GraphWindow::Hour2,
+        Some(firmware_core::buttons::GraphFocus::Window),
+        0,
+    );
+    Ok(())
+}
+
 /// Ripple photo (issue #10): 64 mV peak-to-peak and 19.6 mV RMS at 27.9 kHz
 /// on 4.880 V and 2.792 A, held at 20 us/div, automatic 20 mV/div: a
 /// sawtooth rising fast and falling slowly.
@@ -1131,6 +1159,7 @@ fn main() -> Result<()> {
         ("lines_screen", lines),
         ("energy_screen", energy),
         ("graph_screen", graph),
+        ("graph_2h", graph_two_hours),
         ("ripple_screen", ripple),
         ("pd_profiles_screen", pd_profiles),
         ("pps_screen", pps_page),
@@ -1260,7 +1289,7 @@ mod tests {
     // lit pixel of the redraw must be lit in the same colour on the meter.
     #[test]
     fn snapshot_redraws_every_page_text() {
-        let pages: &[(&str, Draw)] = &[("graph", graph), ("ripple", ripple)];
+        let pages: &[(&str, Draw)] = &[("graph", graph), ("graph_2h", graph_two_hours), ("ripple", ripple)];
         for &(name, draw) in pages {
             let mut shown = Canvas::new();
             let mut snapshot = Box::new(Snapshot::EMPTY);
