@@ -1827,6 +1827,21 @@ mod tests {
             assert!(rows[1].starts_with(reason.as_bytes()));
             assert!(rows[2].starts_with(voltage.as_bytes()));
             assert!(rows[5].starts_with(b"RECONNECT TO SAME PORT"));
+
+            // Leaving the silent boot creates a pending sink session but
+            // there is no offer to display if that reset also times out.
+            let mut returning = observation;
+            returning.quick_charge = true;
+            returning.capabilities = None;
+            for next in [NextBoot::ScanPd, NextBoot::CableTest] {
+                let rows = pd::scan_restart_lines(&returning, next).unwrap();
+                assert!(rows[0].starts_with(b"PD RESET FAILED"));
+                assert!(rows[1].starts_with(reason.as_bytes()));
+                assert!(rows[6].starts_with(b"PD SCAN ON POWER-UP"));
+            }
+            assert!(pd::scan_restart_lines(&returning, NextBoot::Normal).is_none());
+            returning.spr.as_mut().unwrap().reset_timeout = None;
+            assert!(pd::scan_restart_lines(&returning, NextBoot::ScanPd).is_none());
         }
     }
 
