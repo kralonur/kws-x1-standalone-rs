@@ -509,7 +509,7 @@ fn graph_two_hours(canvas: &mut Canvas) -> Result<()> {
 /// Ripple photo (issue #10): 64 mV peak-to-peak and 19.6 mV RMS at 27.9 kHz
 /// on 4.880 V and 2.792 A, held at 20 us/div, automatic 20 mV/div: a
 /// sawtooth rising fast and falling slowly.
-fn ripple(canvas: &mut Canvas) -> Result<()> {
+fn ripple_example(canvas: &mut Canvas, tab: Tab, focus: Option<RippleFocus>) -> Result<()> {
     let timebase = Timebase::Us20;
     let sampling = timebase
         .sampling(RIPPLE_CLOCK_HZ)
@@ -538,8 +538,9 @@ fn ripple(canvas: &mut Canvas) -> Result<()> {
     let mut strip = Vec::new();
     ui::draw_ripple(
         canvas,
-        &tabs(Tab::Ripple, Level::Page, false, &mut strip),
+        &tabs(tab, if focus.is_some() { Level::Page } else { Level::Tabs }, false, &mut strip),
         &ui::Ripple {
+            spectrum: tab == Tab::Spectrum,
             reading: Some(&reading),
             reference: Some(RIPPLE_REFERENCE),
             bus: Some(Reading {
@@ -549,11 +550,23 @@ fn ripple(canvas: &mut Canvas) -> Result<()> {
             hold: true,
             timebase,
             scale: Scale::Auto,
-            focus: Some(RippleFocus::Capture),
+            focus,
             clock_hz: Some(RIPPLE_CLOCK_HZ),
         },
     );
     Ok(())
+}
+
+fn ripple(canvas: &mut Canvas) -> Result<()> {
+    ripple_example(canvas, Tab::Ripple, None)
+}
+
+fn ripple_edit(canvas: &mut Canvas) -> Result<()> {
+    ripple_example(canvas, Tab::Ripple, Some(RippleFocus::Capture))
+}
+
+fn ripple_fft(canvas: &mut Canvas) -> Result<()> {
+    ripple_example(canvas, Tab::Spectrum, None)
 }
 
 /// PD Profiles photo: the charger's fixed profiles, 20 V agreed.
@@ -1237,6 +1250,8 @@ fn main() -> Result<()> {
         ("graph_2h", graph_two_hours),
         ("stats_screen", stats),
         ("ripple_screen", ripple),
+        ("ripple_edit", ripple_edit),
+        ("ripple_fft", ripple_fft),
         ("pd_profiles_screen", pd_profiles),
         ("pps_screen", pps_page),
         ("avs_screen", avs_page),
@@ -1355,6 +1370,28 @@ mod tests {
     }
 
     #[test]
+    fn ripple_uses_the_full_height_and_separates_the_spectrum() {
+        let bars = Rgb565::new(22, 16, 29);
+        let trace = Rgb565::new(31, 58, 4);
+        for focus in [None, Some(RippleFocus::Time), Some(RippleFocus::Scale), Some(RippleFocus::Capture)] {
+            let mut canvas = Canvas::new();
+            ripple_example(&mut canvas, Tab::Ripple, focus).unwrap();
+            let (top, step) = if focus.is_some() { (40usize, 20) } else { (37usize, 24) };
+            for i in 0..=4 {
+                let start = (top + i * step) * 240 + 8;
+                assert!(canvas.0[start..start + 224].iter().all(|c| *c != Rgb565::BLACK));
+            }
+            let plot = &canvas.0[top * 240..(top + 4 * step + 1) * 240];
+            assert!(plot.contains(&trace));
+            assert!(!plot.contains(&bars));
+        }
+        let mut fft = Canvas::new();
+        ripple_fft(&mut fft).unwrap();
+        assert!(fft.0[55 * 240..100 * 240].contains(&bars));
+        assert!(!fft.0[55 * 240..100 * 240].contains(&trace));
+    }
+
+    #[test]
     fn graph_has_96_rows_and_stats_uses_the_same_window() {
         let mut canvas = Canvas::new();
         graph_two_hours(&mut canvas).unwrap();
@@ -1401,7 +1438,7 @@ mod tests {
     // lit pixel of the redraw must be lit in the same colour on the meter.
     #[test]
     fn snapshot_redraws_every_page_text() {
-        let pages: &[(&str, Draw)] = &[("graph", graph), ("graph_2h", graph_two_hours), ("stats", stats), ("ripple", ripple)];
+        let pages: &[(&str, Draw)] = &[("graph", graph), ("graph_2h", graph_two_hours), ("stats", stats), ("ripple", ripple), ("ripple_edit", ripple_edit), ("ripple_fft", ripple_fft)];
         for &(name, draw) in pages {
             let mut shown = Canvas::new();
             let mut snapshot = Box::new(Snapshot::EMPTY);

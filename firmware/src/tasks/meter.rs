@@ -687,6 +687,7 @@ fn draw_view(
                 canvas,
                 header,
                 &ui::Ripple {
+                    spectrum: state.page.tab() == Some(Tab::Spectrum),
                     reading: state.ripple_reading,
                     reference: state.ripple_reference,
                     bus: reading(last_raw_v, last_raw_i, input.settings.calibration),

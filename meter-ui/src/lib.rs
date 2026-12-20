@@ -90,9 +90,9 @@ const QC3_ACCENT: Rgb565 = Rgb565::new(31, 50, 18);
 const SCP_ACCENT: Rgb565 = MAGENTA;
 const FCP_ACCENT: Rgb565 = Rgb565::new(31, 44, 31);
 const AFC_ACCENT: Rgb565 = Rgb565::new(8, 40, 31);
-/// Ripple spectrum bars, dim purple behind the cyan trace, and their peak
+/// Spectrum bars and their peak
 /// labels.
-const SPECTRUM: Rgb565 = Rgb565::new(12, 6, 14);
+const SPECTRUM: Rgb565 = Rgb565::new(22, 16, 29);
 const SPECTRUM_LABEL: Rgb565 = MAGENTA;
 /// The reset hold's sweep, a neutral fill lighter than every tint, so each
 /// accent stays readable over it.
@@ -362,6 +362,7 @@ fn tab_style(tab: Tab, passthrough: bool) -> (&'static str, Rgb565) {
         Tab::Graph => ("GRAPH", ORANGE),
         Tab::Stats => ("STATS", CYAN),
         Tab::Ripple => ("RIPPLE", MAGENTA),
+        Tab::Spectrum => ("FFT", CYAN),
         Tab::Lines => ("LINES", YELLOW),
         Tab::Energy => ("ENERGY", GREEN),
         Tab::Fixed => ("PD PROFILES", PD_ACCENT),

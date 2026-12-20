@@ -184,13 +184,14 @@ impl Group {
 
     /// The group's tabs, in Left/Right order.
     const fn tabs(self) -> &'static [Tab] {
-        const MONITOR: [Tab; 6] = [
+        const MONITOR: [Tab; 7] = [
             Tab::Overview,
             Tab::Lines,
             Tab::Energy,
             Tab::Graph,
             Tab::Stats,
             Tab::Ripple,
+            Tab::Spectrum,
         ];
         const TRIGGER: [Tab; MAX_TABS] = [
             Tab::Fixed,
@@ -249,6 +250,8 @@ pub enum Tab {
     Energy,
     /// Uncalibrated ADC ripple capture.
     Ripple,
+    /// Spectrum and readings from the same capture as Ripple.
+    Spectrum,
     /// Fixed PD profile selector.
     Fixed,
     /// PPS voltage and current selector.
@@ -278,7 +281,7 @@ impl From<Tab> for Screen {
             Tab::Overview | Tab::Graph | Tab::Stats => Self::Overview,
             Tab::Lines => Self::Lines,
             Tab::Energy => Self::Energy,
-            Tab::Ripple => Self::Ripple,
+            Tab::Ripple | Tab::Spectrum => Self::Ripple,
             Tab::Fixed => Self::Fixed,
             Tab::Pps => Self::Pps,
             Tab::Avs => Self::Avs,
@@ -328,7 +331,7 @@ impl Tab {
 
     pub const fn group(self) -> Group {
         match self {
-            Self::Overview | Self::Graph | Self::Stats | Self::Lines | Self::Energy | Self::Ripple => {
+            Self::Overview | Self::Graph | Self::Stats | Self::Lines | Self::Energy | Self::Ripple | Self::Spectrum => {
                 Group::Monitor
             }
             Self::Fixed
@@ -364,6 +367,7 @@ impl Tab {
                     | Self::Lines
                     | Self::Energy
                     | Self::Ripple
+                    | Self::Spectrum
                     | Self::Detail {
                         page: Detail::Pd | Detail::System,
                         ..
@@ -857,7 +861,7 @@ impl Page {
                 Tab::Stats => View::Stats,
                 Tab::Lines => View::Lines,
                 Tab::Energy => View::Energy,
-                Tab::Ripple => View::Ripple,
+                Tab::Ripple | Tab::Spectrum => View::Ripple,
                 Tab::Fixed => View::Fixed { choosing: false },
                 Tab::Pps => View::Pps(None),
                 Tab::Avs => View::Avs { adjusting: false },
@@ -1539,8 +1543,8 @@ impl Navigation {
         if let Some(tab) = self.input.page.tab() {
             self.last[tab.group() as usize] = tab;
         }
-        // A hold lasts only while Ripple is shown: coming back starts live.
-        if self.input.page.tab() != Some(Tab::Ripple) {
+        // Both views share one acquisition. Keep it frozen across tabs.
+        if !matches!(self.input.page.tab(), Some(Tab::Ripple | Tab::Spectrum)) {
             self.input.ripple_hold = false;
         }
         if self.silent {
@@ -1872,7 +1876,7 @@ impl Navigation {
         let input = &mut self.input;
         let (page, command) = match input.page {
             Page::Groups(tab) => (Page::Tabs(tab), None),
-            page @ Page::Tabs(Tab::Overview | Tab::Lines | Tab::Energy | Tab::Stats) => (page, None),
+            page @ Page::Tabs(Tab::Overview | Tab::Lines | Tab::Energy | Tab::Stats | Tab::Spectrum) => (page, None),
             Page::Tabs(Tab::Ripple) => (Page::Open(Open::Ripple(RippleFocus::Time)), None),
             Page::Open(Open::Ripple(focus)) => (Page::Open(Open::Ripple(focus.next())), None),
             Page::Tabs(Tab::Graph) => (Page::Open(Open::Graph(GraphFocus::Trace)), None),

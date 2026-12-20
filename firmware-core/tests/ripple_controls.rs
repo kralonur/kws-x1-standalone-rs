@@ -1,5 +1,5 @@
 //! Protect the ripple controls from changing tabs or issuing power requests
-//! while changing settings, keep hold to the Ripple tab and let a long OK
+//! while changing settings, keep hold in the Ripple/FFT pair and let a long OK
 //! restore the defaults.
 use firmware_core::buttons::{
     BACK, DEFAULT_THRESHOLD, Input, LEFT, Navigation, OK, Open, POLL_MS, Page, RIGHT, RippleFocus,
@@ -42,8 +42,10 @@ fn passthrough_can_navigate_to_ripple_and_hold_without_requesting_power() {
     assert_eq!(tap(&mut nav, OK).page, CAPTURE);
     assert!(tap(&mut nav, RIGHT).ripple_hold);
     assert_eq!(tap(&mut nav, BACK).page, Page::Tabs(Tab::Ripple));
+    assert_eq!(tap(&mut nav, RIGHT).page, Page::Tabs(Tab::Spectrum));
     assert_eq!(tap(&mut nav, RIGHT).page, Page::Tabs(Tab::Overview));
     // Returning must not show a stale held capture from an earlier visit.
+    assert_eq!(tap(&mut nav, LEFT).page, Page::Tabs(Tab::Spectrum));
     let returned = tap(&mut nav, LEFT);
     assert_eq!(returned.page, Page::Tabs(Tab::Ripple));
     assert!(!returned.ripple_hold);
@@ -82,6 +84,7 @@ fn ok_moves_focus_and_arrows_change_only_the_focused_setting() {
     assert_eq!(retimed.ripple_timebase, Timebase::Us20);
     assert!(!retimed.ripple_hold);
     assert_eq!(tap(&mut nav, BACK).page, Page::Tabs(Tab::Ripple));
+    assert_eq!(tap(&mut nav, RIGHT).page, Page::Tabs(Tab::Spectrum));
     assert_eq!(tap(&mut nav, RIGHT).page, Page::Tabs(Tab::Overview));
 }
 
@@ -156,4 +159,32 @@ fn graph_seconds_are_left_of_one_minute_and_wrap_to_two_hours() {
     assert_eq!(tap(&mut nav, RIGHT).graph_window, Sec10);
     assert_eq!(tap(&mut nav, OK).page, Page::Tabs(Tab::Graph));
     assert_eq!(tap(&mut nav, RIGHT).graph_window, Sec10);
+}
+
+#[test]
+fn ripple_and_spectrum_share_a_hold_only_until_leaving_both_tabs() {
+    for passive in [false, true] {
+        let mut nav = Navigation::new(Page::Tabs(Tab::Ripple), Settings::default());
+        nav.set_passthrough(passive);
+        tap(&mut nav, OK);
+        tap(&mut nav, LEFT);
+        tap(&mut nav, OK);
+        tap(&mut nav, RIGHT);
+        tap(&mut nav, OK);
+        assert!(tap(&mut nav, RIGHT).ripple_hold);
+        let wave = tap(&mut nav, BACK);
+        let fft = tap(&mut nav, RIGHT);
+        assert_eq!(fft.page, Page::Tabs(Tab::Spectrum));
+        assert_eq!(fft.page.view(), wave.page.view());
+        assert!(fft.ripple_hold);
+        assert_eq!(tap(&mut nav, OK).page, fft.page);
+        let back = tap(&mut nav, LEFT);
+        assert_eq!(back.page, wave.page);
+        assert!(back.ripple_hold);
+        assert_eq!(back.ripple_timebase, Timebase::Us20);
+        assert_eq!(back.ripple_scale, Scale::Mv2);
+        let stats = tap(&mut nav, LEFT);
+        assert_eq!(stats.page, Page::Tabs(Tab::Stats));
+        assert!(!stats.ripple_hold);
+    }
 }
