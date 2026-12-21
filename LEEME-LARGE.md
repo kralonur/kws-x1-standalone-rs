@@ -19,7 +19,7 @@ Los textos pequeños usan la letra t0 de 12 px en negrita, de la misma familia q
 
 ## Arranque en passthrough (OFF/PASS)
 
-El chip PD arranca con sus resistencias de pull-down conectadas. En passthrough el medidor las desconecta nada más arrancar, antes de leer los ajustes de la memoria flash y de iniciar los sensores. Tras un encendido lo hace incluso antes de comprobar la región superior de la flash: lee solo dos registros del chip y, después, la tarea PD comprueba todos los demás. Mientras las del medidor y las del dispositivo están conectadas a la vez, un cargador estricto puede interpretar que no hay ningún dispositivo y cortar la alimentación, lo que reinicia el medidor. En System, la fila **CC RD OFF** indica cuántos milisegundos tardó en desconectarlas desde que arrancó el firmware.
+El chip PD arranca con sus resistencias de pull-down conectadas. En passthrough el medidor las desconecta nada más arrancar, antes de leer los ajustes de la memoria flash y de iniciar los sensores. Tras un encendido lo hace en el mismo instante del reinicio, antes incluso de preparar la RAM y los relojes: lee solo dos registros del chip y, después, la tarea PD comprueba todos los demás. Así no le da tiempo a un cargador estricto a cortar la alimentación. Para escuchar la negociación PD, el medidor elige la línea CC con sus propias lecturas de tensión (las de la página Lines), sin conmutar el chip entre CC1 y CC2. Mientras las del medidor y las del dispositivo están conectadas a la vez, un cargador estricto puede interpretar que no hay ningún dispositivo y cortar la alimentación, lo que reinicia el medidor. En System, la fila **CC RD OFF** indica cuántos milisegundos tardó en desconectarlas desde que arrancó el firmware.
 
 ## Historial de Graph
 

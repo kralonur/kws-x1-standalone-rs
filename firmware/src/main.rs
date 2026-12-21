@@ -33,6 +33,7 @@ mod pd_task;
 mod pd_trial;
 mod protocol;
 mod qc_drive;
+mod reset_release;
 mod single_wire_drive;
 
 mod pd_service;
@@ -610,6 +611,8 @@ async fn release_early(bus: &mut hc32f460_hal::i2c::I2c3) -> pd::Early {
     let pair = |switches0| u16::from_be_bytes([pd_cc::EXPECTED[0], switches0]);
     match bus.read_register(FUSB302B, DEVICE_ID).await {
         Ok(value) if value == pair(pd_cc::EXPECTED[1]) => {}
+        // Already released at reset (`reset_release`).
+        Ok(value) if value == pair(pd_cc::PASSIVE_SWITCHES0) => return pd::Early::Released(0),
         Ok(_) => return pd::Early::Passthrough,
         Err(error) => {
             bus::note_bus_failure(bus, error);

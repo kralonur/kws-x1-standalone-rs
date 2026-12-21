@@ -258,6 +258,9 @@ async fn sniff(observation: &mut pd::Observation, released: pd::Snapshot) {
     let mut view = pd::SniffObservation::new();
     observation.sniff = Some(view);
     publish_observation(observation);
+    // The active CC from the meter's own ADC, so the chip's CC pins are not
+    // switched for measurement while the source and sink negotiate.
+    let known = adc_orientation().await;
     let started = {
         let mut guard = I2C3.lock().await;
         if bus_failed() {
@@ -266,7 +269,10 @@ async fn sniff(observation: &mut pd::Observation, released: pd::Snapshot) {
         } else if let Some(bus) = guard.as_mut() {
             let mut delay = embassy_time::Delay;
             // Sole bus ownership through both nominal 10 ms CC settles.
-            match pd_sniff::once().start(bus, &mut delay, released).await {
+            match pd_sniff::once()
+                .start(bus, &mut delay, released, known)
+                .await
+            {
                 Ok(mut sniffer) => {
                     view.cc_status = Some(sniffer.cc_status());
                     view.cc = Some(sniffer.selected());
@@ -351,6 +357,22 @@ async fn sniff(observation: &mut pd::Observation, released: pd::Snapshot) {
     crate::logger::pd_stopped();
     observation.sniff = Some(view);
     publish_observation(observation);
+}
+
+/// The active CC from the line task's ADC readings, waiting up to 0.5 s for
+/// one. `None` if none arrives or they are ambiguous; the sniffer then
+/// measures with the chip.
+async fn adc_orientation() -> Option<u8> {
+    let deadline = Instant::now() + embassy_time::Duration::from_millis(500);
+    loop {
+        if let Some(Some(lines)) = crate::LINE_VOLTAGES.try_get() {
+            return fusb302_pd::pd_sniff::orientation_mv([lines.cc1_mv, lines.cc2_mv]);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        Timer::after_millis(5).await;
+    }
 }
 
 /// Record why the sniffer stopped. Bus errors and configuration mismatches latch

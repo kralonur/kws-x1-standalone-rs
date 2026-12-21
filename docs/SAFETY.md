@@ -85,18 +85,28 @@ from a verified baseline and then listens without GoodCRC, transmission or
 reset signaling. A changed configuration or any transmit evidence halts it.
 The controller powers up with Rd on both CCs, and with a device's own Rd on
 the same CC the pair can read as Ra (USB Type-C Table 4-36), so passthrough
-releases Rd as early as it can. After a power-up, one high slider sample
-releases it before the upper region check, from main-region code:
-DEVICE_ID and SWITCHES0 must read their power-on values, then SWITCHES0 =
-0x00 is written and read back. The PD task, started right after the upper
-check, then requires every configuration register at the released baseline
-and halts on any mismatch. After a reset that kept power, the PD task
+releases Rd as early as it can: a strict charger may remove VBUS within
+its detach debounce. After a power-up, main-region code releases it at reset,
+before RAM initialization and clock setup (`reset_release`), by driving
+I2C3's pins directly: only with the slider high, without the log chord, on
+an idle bus, and only if DEVICE_ID and SWITCHES0 read their power-on values;
+then it writes SWITCHES0 = 0x00. Any NACK or other value leaves the
+controller alone. Before the upper region check, one high slider sample
+then reads both registers again: the released value is accepted, the
+power-on values are released and read back as before. The PD task, started
+right after the upper check, then requires every configuration register at
+the released baseline and halts on any mismatch. After a reset that kept power, the PD task
 releases Rd itself from the full power-on baseline, before startup's flash
 work; the log chord's boot leaves the controller alone. One high slider
 sample already selects passthrough.
 Startup waits for the samples (and the release) before any flash write
 masks interrupts; the sink session and the sniffer still start after that
 flash work.
+The sniffer takes the active CC from the meter's own ADC readings of CC1
+and CC2 when one line reads in the Rd range (0.25-2.0 V) and the other
+below 0.15 V or above 2.3 V, so the controller's measure switches never
+toggle while source and sink negotiate; otherwise it measures both CCs
+with the controller as before.
 The hold diagnostic keeps Rd but does not start the policy engine.
 
 A boot into a saved silent mode stops the sink after the CC check: verified

@@ -109,15 +109,21 @@ impl Sniffer {
         Self { baseline, measure }
     }
     /// Orientation, clean FIFO boundary, then listen on the active CC.
-    /// `released` is the verified post-release snapshot.
+    /// `released` is the verified post-release snapshot. With `known`, the
+    /// active CC the caller found without the chip, the CC pins are not
+    /// switched for measurement before the receiver listens on it.
     pub async fn start<B: I2c, D: DelayNs>(
         self,
         bus: &mut B,
         delay: &mut D,
         released: pd::Snapshot,
+        known: Option<u8>,
     ) -> Result<ActiveSniffer, StartFailure<B::Error>> {
         let mut evidence = Evidence::default();
-        match self.listen(&mut evidence, bus, delay, released).await {
+        match self
+            .listen(&mut evidence, bus, delay, released, known)
+            .await
+        {
             Ok((selected, cc_status)) => Ok(ActiveSniffer {
                 receiver: pd_service::Receiver::for_sniffer(),
                 acknowledged: evidence.acknowledged,
@@ -141,6 +147,7 @@ impl Sniffer {
         bus: &mut B,
         delay: &mut D,
         released: pd::Snapshot,
+        known: Option<u8>,
     ) -> Result<(u8, [u8; 2]), Error<B::Error>> {
         for (i, expected) in self.baseline.into_iter().enumerate() {
             if released.values[i] != expected {
@@ -157,19 +164,24 @@ impl Sniffer {
                 value: measure,
             }));
         }
-        // Measure block + references (also powers the receiver; flushed below).
-        evidence.write(bus, Setting::Power(Power::Measure)).await?;
         let mut cc = [0; 2];
-        for (i, switches) in [switches0::MEAS_CC1, switches0::MEAS_CC2]
-            .into_iter()
-            .enumerate()
-        {
-            evidence.write(bus, Setting::Switches0(switches)).await?;
-            delay.delay_ms(10).await; // nominal settling; comparator levels only
-            cc[i] = read(bus, Readable::Status0).await?;
-        }
-        evidence.cc_status = Some(cc);
-        let selected = pd_sniff::orientation(cc).ok_or(Error::Orientation(cc))?;
+        let selected = match known {
+            Some(selected @ (1 | 2)) => selected,
+            _ => {
+                // Measure block + references (also powers the receiver; flushed below).
+                evidence.write(bus, Setting::Power(Power::Measure)).await?;
+                for (i, switches) in [switches0::MEAS_CC1, switches0::MEAS_CC2]
+                    .into_iter()
+                    .enumerate()
+                {
+                    evidence.write(bus, Setting::Switches0(switches)).await?;
+                    delay.delay_ms(10).await; // nominal settling; comparator levels only
+                    cc[i] = read(bus, Readable::Status0).await?;
+                }
+                evidence.cc_status = Some(cc);
+                pd_sniff::orientation(cc).ok_or(Error::Orientation(cc))?
+            }
+        };
         // Keep receiver/references OFF while clocking the flush.
         evidence
             .write(bus, Setting::Power(Power::WakeAndOscillator))
@@ -210,6 +222,10 @@ impl Sniffer {
         evidence.write(bus, Setting::Power(Power::Measure)).await?;
         if let Some((register, value)) = mismatch(bus, listening(self.baseline, selected)).await? {
             return Err(Error::Config(pd_cc::Error::Verify { register, value }));
+        }
+        if known.is_some() {
+            // One sample of the listened line, for the page; the other stays 00.
+            cc[usize::from(selected - 1)] = read(bus, Readable::Status0).await?;
         }
         Ok((selected, cc))
     }
