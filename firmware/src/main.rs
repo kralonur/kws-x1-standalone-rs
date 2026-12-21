@@ -990,6 +990,7 @@ async fn main(spawner: Spawner) {
         }
         if logger_boot {
             // Wait for the first INA226 average (~141 ms), as in the tested export.
+            write_meter(ina226::CONFIGURATION, ina226::AVERAGED).await;
             const SETTLE_MS: u64 = 160;
             Timer::after_millis(SETTLE_MS).await;
             let export = logger::check_export().await;
@@ -1028,6 +1029,8 @@ async fn main(spawner: Spawner) {
                 core::hint::spin_loop();
             }
         }
+        // The first single-sample reading is in; average from here on.
+        write_meter(ina226::CONFIGURATION, ina226::AVERAGED).await;
     }
 
     spawner.spawn(

@@ -35,12 +35,17 @@ const CALIBRATION_VALUE: u16 = 2048;
 /// two periods of 64 × (1.1 ms bus + 1.1 ms shunt), rounded up.
 pub const DEFAULT_SETTLE_MS: u64 = 300;
 
+/// Continuous shunt and bus conversions of 1.1 ms each, one sample per result.
+const CONFIG_SINGLE: u16 = CONFIG_RESERVED | VBUSCT_1100_US | VSHCT_1100_US | MODE_CONTINUOUS;
+/// The working configuration: each result averages 64 conversions (about
+/// 141 ms). Startup writes it once the panel is up (or, in the log export,
+/// right away), after `INIT`'s single samples gave a first reading in about
+/// 2.2 ms; the result registers keep that reading until the first average.
+pub const AVERAGED: u16 = CONFIG_SINGLE | AVG_64;
+
 /// Start-up writes, in order: configuration, alert source, then calibration.
 pub const INIT: [(u8, u16); 3] = [
-    (
-        CONFIGURATION,
-        CONFIG_RESERVED | AVG_64 | VBUSCT_1100_US | VSHCT_1100_US | MODE_CONTINUOUS,
-    ),
+    (CONFIGURATION, CONFIG_SINGLE),
     (MASK_ENABLE, CNVR),
     (CALIBRATION, CALIBRATION_VALUE),
 ];

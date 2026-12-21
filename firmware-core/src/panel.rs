@@ -65,6 +65,6 @@ pub const CMD_ROW_ADDRESS: u8 = 0x2b;
 pub const CMD_MEMORY_WRITE: u8 = 0x2c;
 pub const CMD_MEMORY_ACCESS_CONTROL: u8 = 0x36;
 pub const CMD_PIXEL_FORMAT: u8 = 0x3a;
-/// Wait after Sleep Out, in milliseconds: commands need 5 ms and Sleep In needs
-/// 120 ms (ST 9.1.12); the longer wait covers both.
-pub const SLEEP_OUT_MS: u32 = 120;
+/// Wait after Sleep Out, in milliseconds: commands need 5 ms (ST 9.1.12). Sleep
+/// In would need 120 ms, but the firmware never sends it.
+pub const SLEEP_OUT_MS: u32 = 10;

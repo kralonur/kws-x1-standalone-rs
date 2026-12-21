@@ -123,9 +123,9 @@ const SPI_CFG1: u32 = 1 << 4;
 /// the panel's full redraws slower, and the ST7789V needs no gap.
 const SPI_CFG2: u32 = 1 << 15 | 1 << 14 | 0b0100 << 8 | 1 << 1 | 1 << 0;
 
-/// Reset pulse and settle time, in ms. Retained from the original driver;
-/// the ST7789V needs a 10 µs pulse and 5 ms before the next command.
-const RESET_MS: u32 = 10;
+/// Reset pulse and settle time, in ms: the ST7789V needs a 10 µs pulse and
+/// 5 ms before the next command.
+const RESET_MS: u32 = 5;
 
 /// Pulse the panel's reset line and wait for it to settle.
 async fn hard_reset(bus: &mut Spi) {
