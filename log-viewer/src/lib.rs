@@ -27,6 +27,9 @@ pub mod settings_store {
     pub use firmware_core::settings::SaveStatus as Status;
 }
 
+// The viewer must continue to support snapshots from full firmware.
+const CHARGING_LOGS: bool = true;
+
 /// Timing peak globals read by `firmware/src/render.rs`.
 pub static FRAME_MS: AtomicU32 = AtomicU32::new(0);
 pub static BUTTON_GAP_MS: AtomicU32 = AtomicU32::new(0);

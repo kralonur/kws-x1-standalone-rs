@@ -1,5 +1,13 @@
 # Meter guide
 
+**Lite is the default in this fork.** The log menu, recording, snapshots
+and USB disk export below apply only to the optional `charging-logs` build.
+Lite leaves the journal reserved and ignores the saved recording preference.
+Stop recording and export any files you need before switching. Reinstalling
+the full build restores access and can resume recording if it was left on.
+Live PD Sniff, the graph history in RAM, Energy Memory and USB firmware
+updates work in both versions.
+
 [Project home](../README.md) · [Flashing](flashing.md#flashing) · [Charging protocol details](protocols.md)
 
 - [Using the meter](#using-the-meter): controls, modes, pages and saved settings
@@ -178,7 +186,7 @@ validation before treating an energy-memory build as qualified.
 
 ## Charging Logs
 
-Published firmware starting with v0.13.0 includes Charging Logs. Firmware
+The optional full build includes Charging Logs. Firmware
 v0.14.0 added compressed PD logs and page snapshots. Recording is off on a
 fresh install.
 
@@ -1300,10 +1308,10 @@ health. Press OK to scroll through its sections.
 
 #### Settings
 
-<img src="../pictures/settings_screen.webp" width="480" alt="Settings screen">
+<img src="../pictures/settings_screen.webp" width="480" alt="Settings screen in the full build">
 
 This is the **Settings** screen (Back on the overview): display preferences,
-energy persistence, timer mode, calibration and
+energy persistence, timer mode and calibration. The full build also has
 [Charging Logs](#charging-logs).
 
 - **`BRIGHTNESS`**: five bars, 20%, 40%, 60%, 80% and 95%. Saved; the backlight
@@ -1320,7 +1328,7 @@ energy persistence, timer mode, calibration and
 - **`CALIBRATION`**: `FACTORY` or `CUSTOM`. OK starts the calibration steps
   below; holding OK sweeps the row and, once full, restores the factory
   values. Saved.
-- **`CHARGING LOGS`**: OK opens recording controls and log clearing.
+- **`CHARGING LOGS`** (full build only): OK opens recording controls and log clearing.
 - A failed settings save shows a storage-full or write-failure warning in
   place of the hint row.
 - **Hint row**: `< > row  OK edit  BACK exit`, then

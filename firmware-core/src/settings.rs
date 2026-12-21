@@ -725,6 +725,15 @@ impl Item {
         Self::Calibration,
         Self::ChargingLogs,
     ];
+
+    /// The optional row is last so the remaining snapshot IDs stay stable.
+    pub fn rows(logs: bool) -> &'static [Self] {
+        if logs {
+            &Self::ALL
+        } else {
+            &Self::ALL[..Self::ALL.len() - 1]
+        }
+    }
 }
 
 #[cfg(test)]

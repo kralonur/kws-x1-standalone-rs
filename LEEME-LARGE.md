@@ -1,16 +1,27 @@
 # KWS-X1 Large
 
-Versión experimental para el KOWSI KWS-X1, basada en el proyecto de [kralonur](https://github.com/kralonur/kws-x1-standalone-rs) en el commit `7984e8a`. No se ha probado en hardware. Conserva una versión que ya te funcione y su flasher.
+Versión experimental para el KOWSI KWS-X1, basada en el proyecto de [kralonur](https://github.com/kralonur/kws-x1-standalone-rs) con los cambios del fork de Chrislna. No se ha probado en hardware. Conserva una versión que ya te funcione y su flasher.
+
+## Versiones
+
+La versión predeterminada es Lite. Mantiene las gráficas de tres horas, ENERGY MEMORY,
+PD Sniff en directo y la instalación por USB. Omite las sesiones de carga, las
+capturas de pantalla y la unidad USB CHARGE LOG. Las combinaciones de botones
+para grabar o capturar quedan inactivas. Los sectores de datos siguen reservados.
+
+Para compilar Lite usa `cargo fw --locked`. Para recuperar la versión completa
+usa `cargo fw --locked --features charging-logs`. El instalador USB sigue
+usando la opción independiente `usb-install` en ambos casos.
 
 ## Pantalla
 
-La interfaz usa siempre la letra grande y suaviza las cinco fuentes. Los textos largos conservan el ajuste automático para que quepan. La última fila de Settings es CHARGING LOGS. El firmware ignora la preferencia de tamaño de versiones anteriores y conserva los demás ajustes.
+La interfaz usa siempre la letra grande y suaviza las cinco fuentes. Los textos largos conservan el ajuste automático para que quepan. La última fila de Settings es CALIBRATION en Lite y CHARGING LOGS en la versión completa. El firmware ignora la preferencia de tamaño de versiones anteriores y conserva los demás ajustes.
 
 Los textos pequeños usan la letra t0 de 12 px en negrita, de la misma familia que las de 14 y 16 px, con la «a» de dos pisos. Ocupa lo mismo que ProFont 12, la que usaba antes, por lo que todo cabe en el mismo sitio.
 
 - Los listados de información muestran seis filas con letra de 16 px en negrita. Cada sección usa una sola letra, según su fila más larga: 14 px si pasa de 27 caracteres y 12 px a partir de 32. Pulsa OK para desplazarte y usa las flechas. En CHARGER no mantengas OK para hacer scroll, una pulsación larga inicia un escaneo.
 - Se amplían las filas de ajustes y los campos cortos de corriente y potencia de los selectores. También crecen los rangos PPS, AVS y QC 3.0, la salida de esos selectores y las ayudas que tienen espacio. Las ayudas inferiores tienen como máximo 28 caracteres para verse con letra de 16 px. Solo las tres de los ajustes de RIPPLE, que indican el ajuste siguiente y el reinicio, usan 14 px.
-- **Overview** muestra la tensión, la corriente y la potencia en tres líneas con letra de 27 px y tres decimales (mV, mA y mW), sin recuadros, y abajo una línea con el protocolo, las flechas de sentido y el punto de actividad. El indicador REC sigue en la cabecera. Para que quepa, Overview no muestra ayuda inferior ni el cuadro MAX. Los máximos se siguen registrando y guardando en las capturas, y mantener OK los reinicia. STATS muestra el máximo del intervalo de Graph.
+- **Overview** muestra la tensión, la corriente y la potencia en tres líneas con letra de 27 px y tres decimales (mV, mA y mW), sin recuadros, y abajo una línea con el protocolo, las flechas de sentido y el punto de actividad. La versión completa muestra REC en la cabecera mientras graba. Para que quepa, Overview no muestra ayuda inferior ni el cuadro MAX. Los máximos se siguen registrando y guardando en las capturas, y mantener OK los reinicia. STATS muestra el máximo del intervalo de Graph.
 - **ENERGY** sigue el mismo diseño: carga (Ah), energía (Wh) y tiempo en tres líneas grandes sin recuadros. Un total demasiado largo se desplaza a la derecha y, si aun así no cabe, usa letra de 19 px. Al mantener OK, el fondo de las líneas se llena de izquierda a derecha hasta reiniciar. La ayuda inferior indica cómo se guardan los totales, por ejemplo **hold OK reset  save 30s**.
 - Graph dedica 96 filas de píxeles a la curva al navegar por pestañas y 83 al editar o elegir grupo. La escala, la magnitud y el intervalo siguen encima. Pulsa la flecha derecha desde Graph para ver STATS y la izquierda para volver. Si estás ajustando la gráfica, pulsa primero Back para salir del ajuste. STATS muestra NOW y MAX para el mismo intervalo, con una fila para tensión, otra para corriente y otra para potencia. La pestaña siguiente es Ripple.
 - RIPPLE muestra la señal en una cuadrícula de 8 × 4 divisiones. Hay 96 píxeles de altura entre los extremos y 80 al editar o elegir grupo. Se ven RUN/HOLD, la escala vertical y la base de tiempo. OK abre los ajustes y pasa de tiempo a escala y luego a RUN/HOLD. Usa las flechas para cambiar el ajuste y Back para volver a la curva grande. Un OK mantenido dentro del ajuste restaura los valores iniciales.
@@ -34,12 +45,12 @@ El historial empieza automáticamente y sigue en otras pantallas. Cambiar de int
 - **10s y 30s** guardan 50 y 150 puntos. Cada punto conserva por separado los máximos de tensión, corriente y potencia leídos en 200 ms, antes de calcular los promedios. NOW muestra la última lectura y MAX el máximo de cada magnitud en la ventana. El sensor puede atenuar o perder transitorios breves. Las imágenes graph_10s.webp y graph_30s.webp ilustran picos simulados.
 - **De 1min a 3h**. Los últimos diez minutos conservan un promedio por segundo. Las ventanas largas usan los máximos independientes de esos promedios en bloques de 30 segundos. El bloque en curso se actualiza cada segundo. Los tres máximos pueden corresponder a instantes distintos. NOW sigue mostrando el último segundo completado.
 - Cada nuevo bloque sustituye al más antiguo de la ventana. En 2h hay 240 bloques y en 3h hay 360. Se incluye el bloque actual, por lo que la cobertura puede ser hasta 29 segundos inferior al intervalo indicado. En 3h cada cuadro horizontal equivale a 18 minutos, y la vista completa lo indica en la cabecera como **18min/div**. Los bloques sin lecturas se dejan vacíos. La pantalla agrupa varios puntos si hace falta para que entren en los 230 píxeles de ancho.
-- El gráfico reside en RAM y se pierde al reiniciar. Para guardar una sesión aparte, mantén ambas flechas 0,5 s y comprueba REC. Charging Logs guarda muestras selectivas, con capacidad limitada. Detén la grabación y espera a que desaparezca REC antes de desenchufar. Guarda una copia de CHARGE LOG. La captura de Graph conserva los textos, no la curva completa.
+- El gráfico reside en RAM y se pierde al reiniciar. En la versión completa, para guardar una sesión aparte, mantén ambas flechas 0,5 s y comprueba REC. Charging Logs guarda muestras selectivas, con capacidad limitada. Detén la grabación y espera a que desaparezca REC antes de desenchufar. Guarda una copia de CHARGE LOG. La captura de Graph conserva los textos, no la curva completa.
 - Las imágenes graph_2h.webp y stats_screen.webp muestran la misma sesión simulada con un pico al principio y un tramo sin lecturas. La imagen graph_3h.webp muestra una sesión simulada de tres horas.
 
 ## Antes de instalar
 
-1. Comprueba que la compilación ha terminado correctamente y revisa las imágenes de la carpeta `pantallas`. Guarda los registros y capturas que quieras conservar. Con la grabación detenida y la salida desconectada, en OFF/PASS mantén ambas flechas mientras enchufas el medidor al PC y copia la unidad CHARGE LOG. Expulsa y desconecta.
+1. Comprueba que la compilación ha terminado correctamente y revisa las imágenes de la carpeta `pantallas`. Si vienes de la versión con registros, guarda antes las sesiones y capturas que quieras conservar. Con la grabación detenida y la salida desconectada, en OFF/PASS mantén ambas flechas mientras enchufas el medidor al PC y copia la unidad CHARGE LOG. Expulsa y desconecta.
 2. Usa el flasher incluido junto con la imagen de **la misma compilación**. El instalador USB de dos etapas y su flasher comparten un identificador. No mezcles archivos de otras versiones. La compilación de Actions usa el identificador público del fork `Chrislna.github.io`.
 3. Abre PowerShell en la carpeta del resultado extraído. Compara los SHA256 con el registro del trabajo de compilación o con una copia fiable de SHA256SUMS. Haz la simulación sin conectar el medidor.
 

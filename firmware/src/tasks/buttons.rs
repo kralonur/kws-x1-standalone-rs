@@ -41,12 +41,13 @@ pub async fn button_task(
         .is_some_and(|record| record.error >= flash_log::PANIC);
     #[cfg(not(feature = "cable-log"))]
     let fatal = false;
+    type Navigation = button_logic::Navigation<{ crate::CHARGING_LOGS }>;
     let mut navigation = if cfg!(feature = "pd-boot-diagnostic") || fatal {
-        button_logic::Navigation::new(Page::Groups(Tab::detail(Detail::Pd)), saved)
+        Navigation::for_build(Page::Groups(Tab::detail(Detail::Pd)), saved)
     } else if let Some(screen) = resume {
-        button_logic::Navigation::new(Page::resume(screen, requested.silent()), saved)
+        Navigation::for_build(Page::resume(screen, requested.silent()), saved)
     } else {
-        button_logic::Navigation::new(Page::default(), saved)
+        Navigation::for_build(Page::default(), saved)
     };
     let input_sender = BUTTON_STATE.sender();
     let mut release = QC_STATUS.anon_receiver();
@@ -169,7 +170,7 @@ pub async fn button_task(
             navigation.update(if restart_pending || switching { 0 } else { raw });
         let command = scan_end.or(command);
         rotation = input.settings.rotation;
-        let log_changed = log_enabled != input.settings.log_enabled;
+        let log_changed = crate::CHARGING_LOGS && log_enabled != input.settings.log_enabled;
         log_enabled = input.settings.log_enabled;
         // Save once editing finishes, or before a restart. The recording
         // shortcut saves its own switch even while another value is being edited.

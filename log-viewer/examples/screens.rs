@@ -3,7 +3,7 @@
 //! use illustrative values or states.
 //!
 //! `cargo run -p log-viewer --example screens --locked -- <directory>`
-//! writes lossless WebPs with the release firmware's Charging Logs UI.
+//! writes the Lite gallery. Append `--charging-logs` for the optional full UI.
 //!
 //! `... -- snapshots <STORAGE.BIN> <directory>` redraws the page snapshots
 //! saved on a meter instead, as a WebP and a text file each. Add
@@ -1184,12 +1184,16 @@ fn firmware_version() -> Result<&'static str> {
 /// Settings photo: full brightness, automatic rotation, the energy memory
 /// interval being changed at 30 s.
 fn settings(canvas: &mut Canvas) -> Result<()> {
+    settings_for::<true>(canvas)
+}
+
+fn settings_for<const LOGS: bool>(canvas: &mut Canvas) -> Result<()> {
     let settings = Settings {
         brightness: 4,
         energy_memory: EnergyMemory::Seconds30,
         ..Settings::default()
     };
-    ui::draw_settings(
+    ui::draw_settings_for::<LOGS>(
         canvas,
         &Header::Settings,
         settings,
@@ -1306,7 +1310,7 @@ fn snapshots(storage: &Path, directory: &Path, only: Option<&str>) -> Result<()>
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let first = args.next().context(
-        "usage: screens <directory> | snapshots <STORAGE.BIN> <directory> | example-storage <file>",
+        "usage: screens <directory> [--charging-logs] | snapshots <STORAGE.BIN> <directory> | example-storage <file>",
     )?;
     if first == "example-storage" {
         let (Some(output), None) = (args.next(), args.next()) else {
@@ -1327,6 +1331,11 @@ fn main() -> Result<()> {
         };
         return snapshots(Path::new(&storage), Path::new(&directory), only.as_deref());
     }
+    let logs = match (args.next().as_deref(), args.next()) {
+        (None, None) => false,
+        (Some("--charging-logs"), None) => true,
+        _ => anyhow::bail!("usage: screens <directory> [--charging-logs]"),
+    };
     let directory = PathBuf::from(first);
     let pages: &[(&str, Draw)] = &[
         ("overview_screen", overview),
@@ -1362,7 +1371,14 @@ fn main() -> Result<()> {
         ("cable_screen", cable),
         ("cable_details_screen", cable_details),
         ("system_screen", system),
-        ("settings_screen", settings),
+        (
+            "settings_screen",
+            if logs {
+                settings
+            } else {
+                settings_for::<false>
+            },
+        ),
         ("charging_logs_screen", charging_logs),
         ("calibration_screen", calibration),
         ("passthrough_overview_screen", passthrough_overview),
@@ -1370,6 +1386,9 @@ fn main() -> Result<()> {
         ("pd_sniff_screen", pd_sniff),
     ];
     for &(name, draw) in pages {
+        if !logs && matches!(name, "charging_logs_screen" | "recording_overview_screen") {
+            continue;
+        }
         let mut canvas = Canvas::new();
         draw(&mut canvas)?;
         save(&directory, name, &canvas)?;
@@ -1883,6 +1902,35 @@ mod tests {
         assert!(at(7, 77) == rule && at(232, 77) == rule);
         let row = (7..=232).filter(|&x| at(x, 66) == rule).count();
         assert!(row > 215, "{row} of 226");
+    }
+
+    #[test]
+    fn lite_menu_fits_five_rows_and_has_no_recorder() {
+        let mut canvas = Canvas::new();
+        let mut snapshot = Box::new(Snapshot::EMPTY);
+        snapshot.start(NOT_DETAIL, 1 << 2, 0, 1, "test");
+        snapshot.keep_text();
+        canvas.1 = Some(snapshot);
+        settings_for::<false>(&mut canvas).unwrap();
+        let data: Vec<_> = canvas
+            .1
+            .take()
+            .unwrap()
+            .chunks(256)
+            .flatten()
+            .copied()
+            .collect();
+        let saved = Saved::parse(&data).unwrap();
+        let rows: Vec<_> = saved
+            .texts()
+            .filter(|t| t.x == 22)
+            .map(|t| (t.y, t.text))
+            .collect();
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0].1, b"BRIGHTNESS");
+        assert_eq!(rows[4].1, b"CALIBRATION");
+        assert_eq!(rows[4].0, 115);
+        assert!(!saved.texts().any(|t| t.text == b"CHARGING LOGS"));
     }
 
     #[test]

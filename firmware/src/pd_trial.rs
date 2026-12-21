@@ -333,6 +333,7 @@ pub async fn run(observation: &mut pd::Observation, report: pd_cc::Report) {
             // The cable test's restart: from the stopped idle contract, a Hard
             // Reset makes the charger start over as at attach (`docs/SAFETY.md`).
             if restart_requested() && matches!(error, Some(pd_spr_phy::Error::StopRequested)) {
+                #[cfg(feature = "charging-logs")]
                 crate::logger::prepare_restart().await;
                 sent_hard_reset = true;
                 error = phy.restart().await.err();
@@ -430,6 +431,7 @@ pub async fn restart_unheard(observation: &mut pd::Observation, report: pd_cc::R
     .await;
     let mut error = started.err();
     if error.is_none() {
+        #[cfg(feature = "charging-logs")]
         crate::logger::prepare_restart().await;
         error = phy.restart_unheard().await.err();
     }

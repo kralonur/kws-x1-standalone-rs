@@ -36,7 +36,7 @@ pub use graph::{GraphView, draw_graph, draw_stats, graph_pixel};
 pub use overview::{Meter, draw_energy, draw_lines, draw_meter};
 pub use pd_triggers::{draw_avs, draw_fixed, draw_pps};
 pub use ripple::{Ripple, draw_ripple};
-pub use settings::{draw_calibration, draw_settings};
+pub use settings::{draw_calibration, draw_settings, draw_settings_for};
 pub use wire_triggers::{
     AFC_LEVELS_MV, Afc, Fcp, Qc2, Qc3, Scp, draw_afc, draw_fcp, draw_probe, draw_qc2, draw_qc3,
     draw_scp,

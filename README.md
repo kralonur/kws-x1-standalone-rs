@@ -4,6 +4,11 @@ Open Rust firmware for the **KOWSI KWS-X1** USB-C power meter. Replaces the
 meter’s application while keeping the factory USB bootloader intact. Not
 affiliated with or endorsed by KOWSI.
 
+**This fork defaults to Lite.** Live monitoring, PD Sniff, the three-hour graph,
+Energy Memory and USB firmware installation remain available. Charging sessions,
+page snapshots and USB disk export require the optional `charging-logs` feature.
+See [build options](docs/development.md#build-and-validation).
+
 [Open Web Viewer](https://kralonur.github.io/kws-x1-standalone-rs/) · [Flashing](docs/flashing.md) · [Meter guide](docs/meter-guide.md) · [Screen gallery (29)](docs/meter-guide.md#screens) · [Charging Logs](#charging-logs) · [Protocols](docs/protocols.md) · [Development](docs/development.md)
 
 | [Overview](docs/meter-guide.md#1-overview) | [PD Profiles](docs/meter-guide.md#6-pd-profiles) |
@@ -65,6 +70,8 @@ you are reading the README bundled with the flasher archive, open the
 [online flashing guide](https://github.com/kralonur/kws-x1-standalone-rs/blob/main/docs/flashing.md).
 
 ## Charging Logs
+
+This section describes the optional `charging-logs` build.
 
 1. **Record:** Hold **Left + Right** for half a second to start (`REC` appears)
    or stop recording. Hold **OK + Right** to save the current page as a snapshot,

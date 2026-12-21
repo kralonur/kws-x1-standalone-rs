@@ -377,6 +377,7 @@ async fn sniff(observation: &mut pd::Observation, released: pd::Snapshot) {
                         changed = true;
                     }
                     if let pd_service::Outcome::Packet(packet) = outcome {
+                        #[cfg(feature = "charging-logs")]
                         crate::logger::pd_packet(packet.bytes());
                         view.record(&packet.frame());
                         changed = true;
@@ -394,6 +395,7 @@ async fn sniff(observation: &mut pd::Observation, released: pd::Snapshot) {
             publish_observation(observation);
         }
     }
+    #[cfg(feature = "charging-logs")]
     crate::logger::pd_stopped();
     observation.sniff = Some(view);
     publish_observation(observation);

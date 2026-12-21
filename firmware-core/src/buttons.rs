@@ -1068,7 +1068,7 @@ impl Input {
 /// acts when released unless it was held long. Held on the overview, graph or
 /// energy tab, OK sweeps a reset across it, which resets once full.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Navigation {
+pub struct Navigation<const LOGS: bool = true> {
     debounce: Debounced,
     input: Input,
     /// The current Left/Right press already repeated.
@@ -1102,7 +1102,22 @@ pub struct Navigation {
 impl Navigation {
     /// Start on `page` (e.g. a diagnostic boot page) with saved `settings`.
     pub fn new(page: Page, settings: Settings) -> Self {
+        Self::for_build(page, settings)
+    }
+}
+
+impl<const LOGS: bool> Navigation<LOGS> {
+    /// Match the settings page and the shortcuts to the compiled firmware.
+    pub fn for_build(page: Page, settings: Settings) -> Self {
         let mut navigation = Self::default();
+        let page = match page {
+            Page::Settings(SettingsFocus::Row(Item::ChargingLogs) | SettingsFocus::Logs(_))
+                if !LOGS =>
+            {
+                Page::Settings(SettingsFocus::Row(Item::Brightness))
+            }
+            _ => page,
+        };
         navigation.input.page = page;
         navigation.input.settings = settings;
         navigation.input.scan = ChargerScan::from_boot(page, settings);
@@ -1382,13 +1397,15 @@ impl Navigation {
         self.mean = mean;
     }
 
+    // Consume both chords in Lite as well: releasing the old snapshot
+    // shortcut must not turn into a separate OK or Right on a trigger page.
     fn log_shortcut(&mut self, raw: u8) -> u8 {
         let (raw, fired) = self.chord(raw, LOG_CHORD, |nav| &mut nav.log_shortcut);
-        if fired {
+        if LOGS && fired {
             self.input.settings.log_enabled = !self.input.settings.log_enabled;
         }
         let (raw, fired) = self.chord(raw, SNAPSHOT_CHORD, |nav| &mut nav.snapshot_shortcut);
-        if fired {
+        if LOGS && fired {
             self.input.snapshot = self.input.snapshot.wrapping_add(1);
         }
         raw
@@ -1438,7 +1455,7 @@ impl Navigation {
             return (self.input, None);
         }
         let page_before = self.input.page;
-        if page_before == Page::Settings(SettingsFocus::Logs(LogFocus::Confirm)) {
+        if LOGS && page_before == Page::Settings(SettingsFocus::Logs(LogFocus::Confirm)) {
             self.confirm_log_clear(raw_pressed);
             return (self.input, None);
         }
@@ -1736,8 +1753,9 @@ impl Navigation {
                 };
             }
             Page::Settings(SettingsFocus::Row(item)) => {
-                let index = Item::ALL.iter().position(|row| row == item).unwrap_or(0);
-                *item = cycle(&Item::ALL, index, forward);
+                let rows = Item::rows(LOGS);
+                let index = rows.iter().position(|row| row == item).unwrap_or(0);
+                *item = cycle(rows, index, forward);
             }
             Page::Settings(SettingsFocus::Brightness) => input.settings.step_brightness(forward),
             Page::Settings(SettingsFocus::Rotation) => input.settings.step_rotation(forward),
@@ -2020,11 +2038,11 @@ impl Navigation {
                 }),
                 None,
             ),
-            page @ Page::Settings(SettingsFocus::Logs(LogFocus::Recording)) => {
+            page @ Page::Settings(SettingsFocus::Logs(LogFocus::Recording)) if LOGS => {
                 input.settings.log_enabled = !input.settings.log_enabled;
                 (page, None)
             }
-            page @ Page::Settings(SettingsFocus::Logs(LogFocus::Clear)) => {
+            page @ Page::Settings(SettingsFocus::Logs(LogFocus::Clear)) if LOGS => {
                 if log_clear_blocker(input.settings.log_enabled, input.passthrough).is_some() {
                     (page, None)
                 } else {

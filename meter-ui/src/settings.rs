@@ -5,12 +5,11 @@ use firmware_core::buttons::SettingsFocus;
 use firmware_core::calibration::{Calibration, Quantity, Step, Wizard};
 use firmware_core::settings::{BRIGHTNESS_PERCENT, Item, Rotation, Settings};
 
-// Give the six rows all the available height without moving the logging page.
-const MENU_PITCH: i32 = 16;
-const MENU_HEIGHT: u32 = MENU_PITCH as u32;
-
-const _: () =
-    assert!(SETTINGS_BASELINE + (Item::ALL.len() as i32 - 1) * MENU_PITCH + 4 < HINT_BASELINE - 10);
+// Both layouts end at y=115 and leave the footer clear. Keep frames
+// the same size, with a little more space between them in Lite.
+const MENU_HEIGHT: u32 = 16;
+const LAST_BASELINE: i32 = 115;
+const _: () = assert!(LAST_BASELINE + 4 < HINT_BASELINE - 10);
 
 /// The frame round a settings value while Left/Right change it.
 fn value_frame<D: Target>(target: &mut D, left: i32, baseline: i32) {
@@ -22,11 +21,22 @@ fn value_frame<D: Target>(target: &mut D, left: i32, baseline: i32) {
     );
 }
 
-/// The settings page: the cursor row is highlighted, and the value being
-/// changed is framed.
-#[inline(never)]
+/// Snapshots can only come from the full firmware.
 pub fn draw_settings<D: Target>(
     target: &mut D,
+    header: &Header<'_>,
+    settings: Settings,
+    focus: SettingsFocus,
+    save_status: firmware_core::settings::SaveStatus,
+    reset_hold: u8,
+) {
+    draw_settings_for::<true>(target, header, settings, focus, save_status, reset_hold);
+}
+
+/// Draw the same rows the button task navigates in this build.
+#[inline(never)]
+pub fn draw_settings_for<const LOGS: bool>(
+    target: &mut impl Target,
     header: &Header<'_>,
     settings: Settings,
     focus: SettingsFocus,
@@ -41,8 +51,10 @@ pub fn draw_settings<D: Target>(
     draw_header(target, header);
     // Rows, their cursor and their values share one face.
     let row_font = &BOLD;
-    for (index, item) in Item::ALL.into_iter().enumerate() {
-        let baseline = SETTINGS_BASELINE + index as i32 * MENU_PITCH;
+    let rows = Item::rows(LOGS);
+    let pitch = (LAST_BASELINE - SETTINGS_BASELINE) / (rows.len() as i32 - 1);
+    for (index, &item) in rows.iter().enumerate() {
+        let baseline = SETTINGS_BASELINE + index as i32 * pitch;
         let selected = item == focus.row();
         if selected && item == Item::Calibration {
             sweep(

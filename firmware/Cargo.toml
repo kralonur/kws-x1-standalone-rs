@@ -20,6 +20,8 @@ test = false
 bench = false
 
 [features]
+# Optional persistent charging sessions, page snapshots and USB disk export.
+charging-logs = ["dep:git-version", "dep:usb-device"]
 i2c-rx-poll-diagnostic = ["hc32f460-hal/i2c-rx-poll-diagnostic"]
 # Hold Rd without starting a sink session; no GoodCRC or transmit.
 pd-hold-diagnostic = []
@@ -31,7 +33,7 @@ cable-log = []
 # upper sectors); never writes or erases.
 flash-probe = []
 # Unpacker only: take the upper region from the flasher over USB.
-usb-install = []
+usb-install = ["dep:usb-device"]
 
 [dependencies]
 cortex-m = { workspace = true, features = ["critical-section-single-core"] }
@@ -45,7 +47,7 @@ embedded-hal-async.workspace = true
 firmware-core.workspace = true
 firmware-image.workspace = true
 fusb302-pd.workspace = true
-git-version.workspace = true
+git-version = { workspace = true, optional = true }
 hc32f460-hal.workspace = true
 hc32f460-pac = { workspace = true, features = ["rt"] }
 meter-ui.workspace = true
@@ -53,5 +55,5 @@ panic-halt.workspace = true
 qc-protocol.workspace = true
 single-wire-protocols.workspace = true
 u8g2-fonts.workspace = true
-usb-device.workspace = true
+usb-device = { workspace = true, optional = true }
 usbpd = { workspace = true, default-features = false, features = ["epr"] }

@@ -111,3 +111,60 @@ fn snapshot_chord_counts_once_and_consumes_its_buttons() {
     assert_eq!(released.page, page);
     assert!(!released.settings.log_enabled);
 }
+
+#[test]
+fn lite_wraps_after_calibration_and_ignores_saved_log_focus() {
+    let row = |item| Page::Settings(SettingsFocus::Row(item));
+    for page in [
+        row(Item::ChargingLogs),
+        Page::Settings(SettingsFocus::Logs(LogFocus::Confirm)),
+    ] {
+        let mut nav = Navigation::<false>::for_build(page, Settings::default());
+        assert_eq!(nav.update(0).0.page, row(Item::Brightness));
+        for (key, item) in [(LEFT, Item::Calibration), (RIGHT, Item::Brightness)] {
+            for raw in [key, 0] {
+                for _ in 0..DEFAULT_THRESHOLD {
+                    assert!(nav.update(raw).1.is_none());
+                }
+            }
+            assert_eq!(nav.update(0).0.page, row(item));
+        }
+    }
+}
+
+#[test]
+fn lite_consumes_old_shortcuts_without_triggering_or_overwriting_the_preference() {
+    use firmware_core::buttons::{SNAPSHOT_CHORD, Tab};
+    for log_enabled in [false, true] {
+        let settings = Settings {
+            log_enabled,
+            ..Settings::default()
+        };
+        for page in [
+            Page::default(),
+            Page::Settings(SettingsFocus::Row(Item::Calibration)),
+            Page::Tabs(Tab::Pps),
+        ] {
+            for (chord, last) in [
+                (LOG_CHORD, LEFT),
+                (LOG_CHORD, RIGHT),
+                (SNAPSHOT_CHORD, OK),
+                (SNAPSHOT_CHORD, RIGHT),
+            ] {
+                let mut nav = Navigation::<false>::for_build(page, settings);
+                for raw in [chord, last, 0] {
+                    for _ in 0..(2000 / POLL_MS) {
+                        let (input, command) = nav.update(raw);
+                        assert_eq!(input.page, page);
+                        assert_eq!(input.settings, settings);
+                        assert_eq!(
+                            (input.snapshot, input.logs_clear, input.reset_hold),
+                            (0, 0, 0)
+                        );
+                        assert!(command.is_none());
+                    }
+                }
+            }
+        }
+    }
+}

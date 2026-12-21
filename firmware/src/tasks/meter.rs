@@ -20,6 +20,8 @@ use crate::bus::{
 use crate::flash_log;
 #[cfg(feature = "flash-probe")]
 use crate::flash_probe;
+#[cfg(feature = "charging-logs")]
+use crate::logger;
 use crate::panel::{self, Orientation};
 use crate::render::{self, Canvas, Counters, Frame};
 #[cfg(feature = "cable-log")]
@@ -30,7 +32,7 @@ use crate::{
     DETAIL_VIEW, FAULT, FCP_RESULT, FRAME_MS, IRQ_REG_FAILURES, LINE_VOLTAGES, METER_MEAN,
     METER_READ_PERIOD, METER_TICK_MS, ORIENTATION, PULSES, QC_STATUS, RIPPLE, SCP_RESULT,
     SETTINGS_SAVE, TEMPERATURE, WindowPeak, backlight_compare, dm_sniff, energy_store, flash,
-    framebuffer, ina226, latest_observation, logger, pd, protocol, qc_drive, reset_flags,
+    framebuffer, ina226, latest_observation, pd, protocol, qc_drive, reset_flags,
     single_wire_drive, stack_use, storage_diag, ui,
 };
 
@@ -217,7 +219,9 @@ pub async fn meter_task(
     let mut last_pulse = None;
     let detail_sender = DETAIL_VIEW.sender();
     let mut frame_time = WindowPeak::new(&FRAME_MS);
+    #[cfg(feature = "charging-logs")]
     let mut journal = logger::Writer::new();
+    #[cfg(feature = "charging-logs")]
     let mut snapshots = logger::Snapshots::new();
 
     // Without this build's upper region the pages would call the PD stack's
@@ -234,6 +238,7 @@ pub async fn meter_task(
         }
     }
 
+    #[cfg(feature = "charging-logs")]
     if saved.log_enabled {
         // Auto-resumed sessions use boot-relative time, including PD packets
         // buffered before the display was ready.
@@ -250,21 +255,24 @@ pub async fn meter_task(
 
         // The input task owns debounce/navigation, independently of this frame.
         if let Some(update) = input_updates.try_changed() {
-            let enabled = update.settings.log_enabled;
-            if input.settings.log_enabled != enabled {
-                if enabled {
-                    journal.start(now.as_millis());
-                } else {
-                    journal.flush(now.as_millis(), false).await;
+            #[cfg(feature = "charging-logs")]
+            {
+                let enabled = update.settings.log_enabled;
+                if input.settings.log_enabled != enabled {
+                    if enabled {
+                        journal.start(now.as_millis());
+                    } else {
+                        journal.flush(now.as_millis(), false).await;
+                    }
                 }
-            }
-            if input.snapshot != update.snapshot {
-                snapshots.request();
-            }
-            if input.logs_clear != update.logs_clear {
-                journal
-                    .clear(enabled, latest_observation().pc13_high == Some(true))
-                    .await;
+                if input.snapshot != update.snapshot {
+                    snapshots.request();
+                }
+                if input.logs_clear != update.logs_clear {
+                    journal
+                        .clear(enabled, latest_observation().pc13_high == Some(true))
+                        .await;
+                }
             }
             input = update;
             // A fresh QC result supersedes the previous boot's full scan.
@@ -277,6 +285,7 @@ pub async fn meter_task(
             }
             dirty = true;
         }
+        #[cfg(feature = "charging-logs")]
         if logger::FLUSH_FOR_RESTART.try_take().is_some() {
             journal.flush(now.as_millis(), true).await;
             logger::RESTART_READY.signal(());
@@ -369,9 +378,12 @@ pub async fn meter_task(
             }
             METER_MEAN.sender().send(average.mean());
             let read_ms = Instant::now().as_millis();
-            let old = journal.message();
-            journal.sample(read_ms, sample.map(|r| (r.mv, r.ma))).await;
-            dirty |= old != journal.message();
+            #[cfg(feature = "charging-logs")]
+            {
+                let old = journal.message();
+                journal.sample(read_ms, sample.map(|r| (r.mv, r.ma))).await;
+                dirty |= old != journal.message();
+            }
             energy.sample(
                 read_ms,
                 sample.map(|reading| (reading.mv, reading.ma)),
@@ -523,7 +535,10 @@ pub async fn meter_task(
             let mut tabs = [Tab::default(); MAX_TABS];
             let header = header(page, input.passthrough, &mut tabs);
             render::clear(frame);
+            #[cfg(feature = "charging-logs")]
             let snapshot = snapshots.begin(page, input.passthrough, secs);
+            #[cfg(not(feature = "charging-logs"))]
+            let snapshot = None;
             let canvas = &mut Canvas(frame, snapshot);
             if let Some(detail_view) = draw_view(
                 canvas,
@@ -556,6 +571,7 @@ pub async fn meter_task(
                     current_rotation,
                     pulse_now,
                     pulses,
+                    #[cfg(feature = "charging-logs")]
                     journal: &journal,
                 },
             ) {
@@ -565,6 +581,7 @@ pub async fn meter_task(
                     changed
                 });
             }
+            #[cfg(feature = "charging-logs")]
             snapshots.finish(frame, secs);
             let frame_start = Instant::now();
             unsafe {
@@ -605,6 +622,7 @@ struct FrameState<'a> {
     current_rotation: Orientation,
     pulse_now: Rgb565,
     pulses: u32,
+    #[cfg(feature = "charging-logs")]
     journal: &'a logger::Writer,
 }
 
@@ -652,6 +670,7 @@ fn draw_view(
                     reset_hold: input.reset_hold,
                 },
             );
+            #[cfg(feature = "charging-logs")]
             if let Some(badge) = state.journal.badge(input.settings.log_enabled) {
                 ui::logger::draw_recording_badge(canvas, badge);
             }
@@ -853,6 +872,7 @@ fn draw_view(
             );
             None
         }
+        #[cfg(feature = "charging-logs")]
         View::Settings(button_logic::SettingsFocus::Logs(focus)) => {
             let blocker = if focus == button_logic::LogFocus::Clear {
                 button_logic::log_clear_blocker(input.settings.log_enabled, input.passthrough)
@@ -871,7 +891,7 @@ fn draw_view(
             None
         }
         View::Settings(focus) => {
-            ui::draw_settings(
+            ui::draw_settings_for::<{ crate::CHARGING_LOGS }>(
                 canvas,
                 header,
                 input.settings,
@@ -1017,6 +1037,7 @@ fn draw_view(
                         render::system_lines(counters, bus_failed(), env!("CARGO_PKG_VERSION"))
                             .into_iter()
                             .chain([storage_diag::lines()]);
+                    #[cfg(feature = "charging-logs")]
                     let sections =
                         sections.chain(core::iter::once_with(|| state.journal.system_lines()));
                     #[cfg(feature = "flash-probe")]

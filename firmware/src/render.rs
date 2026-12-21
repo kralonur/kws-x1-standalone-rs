@@ -40,7 +40,11 @@ impl crate::ui::Target for Canvas<'_> {
     }
 
     fn snapshot(&mut self) -> Option<&mut Snapshot> {
-        self.1.as_deref_mut()
+        if crate::CHARGING_LOGS {
+            self.1.as_deref_mut()
+        } else {
+            None
+        }
     }
 }
 

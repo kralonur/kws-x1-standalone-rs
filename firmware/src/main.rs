@@ -19,10 +19,15 @@ mod flash_probe;
 mod ina226;
 mod line_adc;
 mod lis3dh;
+#[cfg(feature = "charging-logs")]
 mod logger;
+const CHARGING_LOGS: bool = cfg!(feature = "charging-logs");
+#[cfg(feature = "charging-logs")]
 mod usb_bus;
+#[cfg(feature = "charging-logs")]
 mod usb_export;
-// The application presents MSC; the unpacker uses the same controller for HID.
+// Only the logging application presents MSC. The unpacker has its own HID bus.
+#[cfg(feature = "charging-logs")]
 const USB_EP1_BULK: bool = true;
 #[path = "panel.rs"]
 mod panel;
@@ -56,9 +61,11 @@ use embassy_sync::watch::Watch;
 use hc32f460_hal::gpio::{self, AlternateMode, AlternatePin, InputPin, Port};
 // The `#[cortex_m_rt::interrupt]` expansion checks `interrupt::INT0xx`, and the
 // PAC exposes the generated `Interrupt` enum through that path.
-use bus::{BUS_LATCH, I2C3, read_meter, write_meter, write_sensor};
+#[cfg(feature = "charging-logs")]
+use bus::read_meter;
+use bus::{BUS_LATCH, I2C3, write_meter, write_sensor};
 use button_logic::Detail;
-use embassy_time::{Instant, Timer};
+use embassy_time::Instant;
 use embedded_graphics::pixelcolor::{Rgb565, RgbColor};
 use firmware_core::buttons as button_logic;
 use firmware_core::calibration::Mean;
@@ -759,11 +766,12 @@ async fn main(spawner: Spawner) {
             InputPin::new_pull_up(Port::C, 14),
         ]
     };
-    let logger_boot = button_inputs
-        .iter()
-        .enumerate()
-        .fold(0, |mask, (i, pin)| mask | (u8::from(pin.is_low()) << i))
-        == button_logic::LOG_CHORD;
+    let logger_boot = crate::CHARGING_LOGS
+        && button_inputs
+            .iter()
+            .enumerate()
+            .fold(0, |mask, (i, pin)| mask | (u8::from(pin.is_low()) << i))
+            == button_logic::LOG_CHORD;
     #[cfg(any(feature = "pd-boot-diagnostic", feature = "cable-log"))]
     if !logger_boot {
         flash_log::start();
@@ -988,11 +996,12 @@ async fn main(spawner: Spawner) {
                 break;
             }
         }
+        #[cfg(feature = "charging-logs")]
         if logger_boot {
             // Wait for the first INA226 average (~141 ms), as in the tested export.
             write_meter(ina226::CONFIGURATION, ina226::AVERAGED).await;
             const SETTLE_MS: u64 = 160;
-            Timer::after_millis(SETTLE_MS).await;
+            embassy_time::Timer::after_millis(SETTLE_MS).await;
             let export = logger::check_export().await;
             if panel::init(backlight.1).await {
                 logger::boot_notice(export).await;
@@ -1013,6 +1022,7 @@ async fn main(spawner: Spawner) {
         // tFirstSourceCap (250 ms, USB PD Table 7.10) of VBUS reaching
         // vSafe5V. The meter boots from that same VBUS.
         if upper_installed {
+            #[cfg(feature = "charging-logs")]
             if settings.log_enabled {
                 logger::arm_boot_capture();
             }
