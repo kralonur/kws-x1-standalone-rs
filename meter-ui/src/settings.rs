@@ -285,12 +285,12 @@ pub fn draw_calibration<D: Target>(
         _ => reading.ma.unsigned_abs(),
     };
     let entered = match wizard.step.entered() {
-        Some(value) => Label::new().fixed(value, 3),
+        Some(value) => Label::number(value, 3),
         None if wizard.step == Step::Zero => match live {
-            Some(reading) => Label::new().fixed(live_value(reading), 3),
-            None => Label::new().push(b"-.---"),
+            Some(reading) => Label::number(live_value(reading), 3),
+            None => Label::starting(b"-.---"),
         },
-        None => Label::new().push(b"-.---"),
+        None => Label::starting(b"-.---"),
     };
     let editing = wizard.step != Step::Zero;
     value_box(
@@ -304,13 +304,10 @@ pub fn draw_calibration<D: Target>(
     );
     if editing {
         let now = match live {
-            Some(reading) => Label::new()
-                .push(b"This meter now ")
+            Some(reading) => Label::starting(b"This meter now ")
                 .fixed(live_value(reading), 3)
                 .push(unit.as_bytes()),
-            None => Label::new()
-                .push(b"This meter now -.---")
-                .push(unit.as_bytes()),
+            None => Label::starting(b"This meter now -.---").push(unit.as_bytes()),
         };
         text(
             target,

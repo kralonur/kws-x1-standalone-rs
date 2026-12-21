@@ -37,13 +37,13 @@ fn graph_scale(peak: u32) -> u32 {
 /// is "25", 1500 is "1.5" and 250 is "0.25".
 fn scale_label(milli: u32) -> Label {
     if milli < 100 {
-        Label::new().fixed(milli, 0).push(b"m")
+        Label::number(milli, 0).push(b"m")
     } else if milli.is_multiple_of(1000) {
-        Label::new().fixed(milli / 1000, 0)
+        Label::number(milli / 1000, 0)
     } else if milli.is_multiple_of(100) {
-        Label::new().fixed(milli / 100, 1)
+        Label::number(milli / 100, 1)
     } else {
-        Label::new().fixed(milli / 10, 2)
+        Label::number(milli / 10, 2)
     }
 }
 
@@ -85,7 +85,7 @@ fn axis_label(scale: u32, trace: GraphTrace, full: bool) -> Label {
     }
     let step = scale / ROWS;
     let value = if step < 1000 {
-        Label::new().fixed(step, 0).push(b"m")
+        Label::number(step, 0).push(b"m")
     } else {
         scale_label(step)
     };
@@ -134,7 +134,7 @@ pub fn draw_stats<D: Target>(
                 Label::new().hundredths(ma.into()),
                 Label::new().watts(mw),
             ],
-            None => core::array::from_fn(|_| Label::new().push(b"--.--")),
+            None => core::array::from_fn(|_| Label::starting(b"--.--")),
         };
         for (value, (y, unit, color)) in
             values
@@ -228,12 +228,9 @@ pub fn draw_graph<D: Target>(
     // Arrows surround the setting selected by Left/Right.
     let framed = |content: &str, focused: bool| {
         if focused {
-            Label::new()
-                .push(b"< ")
-                .push(content.as_bytes())
-                .push(b" >")
+            Label::starting(b"< ").push(content.as_bytes()).push(b" >")
         } else {
-            Label::new().push(content.as_bytes())
+            Label::starting(content.as_bytes())
         }
     };
     let mut span = framed(window.label(), focus == Some(GraphFocus::Window));

@@ -4,8 +4,8 @@
 use embassy_time::{Duration, Timer};
 use firmware_core::buttons::View;
 use firmware_core::ripple::{
-    MIN_SAMPLE_CYCLES, PeakHistory, Reading, SAMPLE_COUNT, Sampling, Timebase, analyze,
-    widen_eight_bit,
+    LIVE_PERIOD_MS, MIN_SAMPLE_CYCLES, PeakHistory, Reading, SAMPLE_COUNT, Sampling, Timebase,
+    analyze, widen_eight_bit,
 };
 use firmware_core::spectrum::Spectrum;
 use hc32f460_hal::adc::{Adc1, AmplifiedPin, CaptureError, SampleTime};
@@ -30,8 +30,8 @@ const FAST_SAMPLE_TIME: SampleTime =
 /// slower 30 MHz clock, takes 9.2 ms for 1024 samples; the timebases use
 /// at most 6.4 ms.
 const CAPTURE_TIMEOUT: Duration = Duration::from_millis(20);
-/// UI capture cadence, in milliseconds; no acquisition between captures.
-const UPDATE_PERIOD: Duration = Duration::from_millis(100);
+/// Keep the original poll interval outside RIPPLE and during HOLD.
+const IDLE_PERIOD: Duration = Duration::from_millis(100);
 
 /// # Safety
 /// Call once during startup. Hands ADC1, PA2, PWC FCG3.ADC1, DMA1 and its
@@ -69,6 +69,13 @@ pub async fn run(mut adc: Option<Adc1>, clock_hz: u32) {
         let live = crate::BUTTON_STATE
             .try_get()
             .filter(|input| input.page.view() == View::Ripple && !input.ripple_hold);
+        // Start the timer before DMA and FFT. Use a fresh deadline each
+        // iteration, so a delayed frame never queues catch-up captures.
+        let next = Timer::after(if live.is_some() {
+            Duration::from_millis(LIVE_PERIOD_MS)
+        } else {
+            IDLE_PERIOD
+        });
         match live {
             Some(input) => {
                 // Peaks at another sample rate are not comparable.
@@ -93,7 +100,7 @@ pub async fn run(mut adc: Option<Adc1>, clock_hz: u32) {
             // A smoothed readout restarts with the next live capture.
             None => history.clear(),
         }
-        Timer::after(UPDATE_PERIOD).await;
+        next.await;
     }
 }
 

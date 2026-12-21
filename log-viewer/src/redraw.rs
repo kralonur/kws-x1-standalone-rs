@@ -120,6 +120,10 @@ impl OriginDimensions for Canvas {
 }
 
 impl ui::Target for Canvas {
+    fn background(&self, index: usize) -> Rgb565 {
+        self.0[index]
+    }
+
     fn snapshot(&mut self) -> Option<&mut Snapshot> {
         self.1.as_deref_mut()
     }
@@ -857,7 +861,7 @@ fn redraw_values(saved: &Saved<'_>) -> Result<Option<(Canvas, String)>> {
 /// laid out as text by baseline.
 fn redraw_text(saved: &Saved<'_>) -> Result<(Canvas, String)> {
     use embedded_graphics::pixelcolor::raw::RawU16;
-    use u8g2_fonts::types::{FontColor, HorizontalAlignment, VerticalPosition};
+    use u8g2_fonts::types::{HorizontalAlignment, VerticalPosition};
     let mut canvas = Canvas::new();
     let mut lines: std::collections::BTreeMap<i16, Vec<(i32, String)>> = Default::default();
     for text in saved.texts() {
@@ -877,18 +881,14 @@ fn redraw_text(saved: &Saved<'_>) -> Result<(Canvas, String)> {
         };
         let content = String::from_utf8_lossy(text.text);
         let position = Point::new(i32::from(text.x), i32::from(text.y));
-        let area = font
-            .render_aligned(
-                content.as_ref(),
-                position,
-                VerticalPosition::Baseline,
-                align,
-                FontColor::Transparent(Rgb565::from(RawU16::new(text.color))),
-                &mut canvas,
-            )
-            .ok()
-            .flatten();
-        let left = area.map_or(position.x, |area| area.top_left.x);
+        let (left, _) = ui::draw_text_run(
+            &mut canvas,
+            &font,
+            content.as_ref(),
+            position,
+            align,
+            Rgb565::from(RawU16::new(text.color)),
+        );
         if i32::from(text.y) != ui::HINT_BASELINE {
             lines
                 .entry(text.y)

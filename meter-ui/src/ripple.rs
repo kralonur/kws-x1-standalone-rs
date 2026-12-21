@@ -48,9 +48,9 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
     let setting = |content: &str, field| {
         if page.focus == Some(field) {
             let (left, right) = (b"<", b">");
-            Label::new().push(left).push(content.as_bytes()).push(right)
+            Label::starting(left).push(content.as_bytes()).push(right)
         } else {
-            Label::new().push(content.as_bytes())
+            Label::starting(content.as_bytes())
         }
     };
     let active = |field, color| {
@@ -83,9 +83,8 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
         Some(_) if sampling.is_none() => "--kS",
         Some(r) => {
             let hz = sampling.unwrap_or(0);
-            rate = Label::new()
-                .fixed((hz + 500) / 1000, 0)
-                .push(if r.triggered { b"kS T" } else { b"kS" });
+            rate =
+                Label::number((hz + 500) / 1000, 0).push(if r.triggered { b"kS T" } else { b"kS" });
             rate.as_str()
         }
     };
@@ -109,8 +108,8 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
         let value_y = 35;
         let rms = normalized.and_then(|(r, reference)| r.rms_tenths_mv(reference, REFERENCE_MV));
         let value = match mv {
-            Some(mv) => Label::new().fixed(u32::from(mv), 0),
-            None => Label::new().push(b"--"),
+            Some(mv) => Label::number(u32::from(mv), 0),
+            None => Label::starting(b"--"),
         };
         text(
             target,
@@ -121,11 +120,10 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
             VOLTS,
         );
         let rms = match rms {
-            Some(rms) => Label::new()
-                .push(b"RMS ")
+            Some(rms) => Label::starting(b"RMS ")
                 .fixed(u32::from(rms), 1)
                 .push(b"mV"),
-            None => Label::new().push(b"RMS --mV"),
+            None => Label::starting(b"RMS --mV"),
         };
         text(
             target,
@@ -136,13 +134,12 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
             WHITE,
         );
         let bus = match page.bus {
-            Some(bus) => Label::new()
-                .fixed(bus.mv, 3)
+            Some(bus) => Label::number(bus.mv, 3)
                 .push(b"V ")
                 .push(if bus.ma < 0 { b"-" } else { b"" })
                 .fixed(bus.ma.unsigned_abs(), 3)
                 .push(b"A"),
-            None => Label::new().push(b"--V --A"),
+            None => Label::starting(b"--V --A"),
         };
         let font = fit_text(large, bus.len + capture.len, 212);
         text(
@@ -164,38 +161,35 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
         let per_tick = match span {
             Some(span) => {
                 let step = tick_step(span);
-                let label = Label::new().push(b"< RIPPLE   ");
+                let label = Label::starting(b"< RIPPLE   ");
                 label.fixed(step / 1000, 0).push(b"kHz/div")
             }
-            None => Label::new().push(b"< RIPPLE   FREQ (kHz)"),
+            None => Label::starting(b"< RIPPLE   FREQ (kHz)"),
         };
         hint(target, header, per_tick.as_str());
     } else {
         let scale = match (plot.and_then(|plot| plot.mv_per_div), page.scale) {
-            (Some(mv), scale) => Label::new()
-                .push(if scale == Scale::Auto {
-                    b"AUTO "
-                } else {
-                    b"LOCK "
-                })
-                .fixed(u32::from(mv), 0)
-                .push(b"mV/div"),
+            (Some(mv), scale) => Label::starting(if scale == Scale::Auto {
+                b"AUTO "
+            } else {
+                b"LOCK "
+            })
+            .fixed(u32::from(mv), 0)
+            .push(b"mV/div"),
             // Before a capture: the chosen scale, not yet a voltage.
-            (None, Scale::Auto) if page.reading.is_none() => Label::new().push(b"AUTO"),
-            (None, scale) if page.reading.is_none() => Label::new()
-                .push(b"LOCK ")
+            (None, Scale::Auto) if page.reading.is_none() => Label::starting(b"AUTO"),
+            (None, scale) if page.reading.is_none() => Label::starting(b"LOCK ")
                 .fixed(u32::from(scale.millivolts().unwrap_or(0)), 0)
                 .push(b"mV/div"),
-            (None, _) => Label::new().push(b"RAW AUTO"),
+            (None, _) => Label::starting(b"RAW AUTO"),
         };
         let scale = setting(scale.as_str(), RippleFocus::Scale);
         // ASCII `us` is microseconds; `~` marks a nominal, unmeasured timebase.
         let timebase = match sampling {
-            Some(_) => Label::new()
-                .push(b"~")
+            Some(_) => Label::starting(b"~")
                 .fixed(timebase.us_per_div(), 0)
                 .push(b"us/div"),
-            None => Label::new().push(b"--us/div"),
+            None => Label::starting(b"--us/div"),
         };
         let timebase = setting(timebase.as_str(), RippleFocus::Time);
         let font = fit_text(

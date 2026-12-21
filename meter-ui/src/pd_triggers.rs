@@ -102,7 +102,7 @@ pub fn draw_fixed<D: Target>(target: &mut D, header: &Header<'_>, offer: &Offer,
     {
         let amps = Label::new().hundredths(u32::from(profile.ma)).push(b"A");
         let watts = u32::from(profile.mv) * u32::from(profile.ma) / 1_000_000;
-        let watts = Label::new().fixed(watts, 0).push(b"W");
+        let watts = Label::number(watts, 0).push(b"W");
         let active = offer
             .contract
             .is_some_and(|contract| contract.kind == Kind::Fixed && contract.mv == profile.mv);
@@ -410,7 +410,7 @@ fn set_values(set: Option<Supply>) -> (Label, Label) {
             Label::new().hundredths(u32::from(set.mv)),
             Label::new().hundredths(u32::from(set.ma)),
         ),
-        None => (Label::new().push(b"--.--"), Label::new().push(b"-.--")),
+        None => (Label::starting(b"--.--"), Label::starting(b"-.--")),
     }
 }
 
@@ -465,7 +465,7 @@ fn supply_status<D: Target>(
             .push(b"V  ")
             .hundredths(live.ma.unsigned_abs())
             .push(b"A"),
-        None => Label::new().push(b"--.--V  -.--A"),
+        None => Label::starting(b"--.--V  -.--A"),
     };
     output_card(target, "OUTPUT", line.as_str(), state);
 }

@@ -35,6 +35,10 @@ pub fn clear(frame: &mut Frame) {
 pub struct Canvas<'a>(pub &'a mut Frame, pub Option<&'a mut Snapshot>);
 
 impl crate::ui::Target for Canvas<'_> {
+    fn background(&self, index: usize) -> Rgb565 {
+        Rgb565::from(RawU16::new(self.0[index].swap_bytes()))
+    }
+
     fn snapshot(&mut self) -> Option<&mut Snapshot> {
         self.1.as_deref_mut()
     }

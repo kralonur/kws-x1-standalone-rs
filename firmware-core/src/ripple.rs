@@ -91,9 +91,11 @@ const COMPARISON_CYCLES_8_BIT: u32 = 9;
 /// One million µs per second.
 #[cfg(test)]
 const US_PER_SECOND: u64 = 1_000_000;
-/// Captures in the smoothed p-p readout, about 3 s at the 100 ms capture
-/// cadence. The reference firmware keeps up to 30 (recovered behavior).
-const PEAK_HISTORY: usize = 30;
+/// Target start-to-start interval for live waveform and spectrum captures.
+/// Independent of the ADC conversion clock and selected timebase.
+pub const LIVE_PERIOD_MS: u64 = 33;
+/// About three seconds of live p-p readings at the nominal cadence.
+const PEAK_HISTORY: usize = (3000 / LIVE_PERIOD_MS) as usize;
 /// Smoothed p-p weights in percent: mean and maximum of the history. The
 /// reference firmware's faster-timebase blend (recovered behavior); it uses
 /// 75/25 in slower modes.
@@ -344,11 +346,21 @@ impl Reading {
 /// Rolling peak-to-peak history behind the smoothed readout, so one noisy
 /// capture does not make the number jump. The caller clears it when the
 /// sample rate changes or capture pauses.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct PeakHistory {
     values: [u16; PEAK_HISTORY],
     len: usize,
     next: usize,
+}
+
+impl Default for PeakHistory {
+    fn default() -> Self {
+        Self {
+            values: [0; PEAK_HISTORY],
+            len: 0,
+            next: 0,
+        }
+    }
 }
 
 impl PeakHistory {
@@ -477,6 +489,27 @@ mod tests {
             }
         }
         assert_eq!(Timebase::Us20.sampling(0), None);
+    }
+
+    #[test]
+    fn live_peak_window_retains_three_seconds_and_expires_on_time() {
+        assert_eq!(LIVE_PERIOD_MS, 33);
+        let mut history = PeakHistory::default();
+        let mut samples = [0; SAMPLE_COUNT];
+        samples[0] = FULL_SCALE;
+        let mut spike = analyze(&samples, Timebase::Us3, 45);
+        history.add(&mut spike);
+        let mut flat = analyze(&[0; SAMPLE_COUNT], Timebase::Us3, 45);
+        for _ in 1..90 {
+            history.add(&mut flat);
+        }
+        assert!(flat.smoothed > 0);
+        history.add(&mut flat);
+        assert_eq!(flat.smoothed, 0);
+        history.add(&mut spike);
+        history.clear();
+        history.add(&mut flat);
+        assert_eq!(flat.smoothed, 0);
     }
 
     #[test]

@@ -89,23 +89,20 @@ pub fn scp_charger_lines(
                 ratings
             };
             if let Some(cap) = ratings {
-                let vout = Label::new()
-                    .push(b"RATED V: ")
+                let vout = Label::starting(b"RATED V: ")
                     .fixed(u32::from(cap.min_mv) / 100, 1)
                     .push(b"-")
                     .fixed(u32::from(cap.max_mv) / 100, 1)
                     .push(b"V");
                 line(vout.as_str().as_bytes());
-                let iout = Label::new()
-                    .push(b"RATED I: ")
+                let iout = Label::starting(b"RATED I: ")
                     .hundredths(u32::from(cap.min_ma))
                     .push(b"-")
                     .hundredths(u32::from(cap.max_ma))
                     .push(b"A");
                 line(iout.as_str().as_bytes());
                 if let (Some(vstep), Some(istep)) = (cap.vstep_mv, cap.istep_ma) {
-                    let step = Label::new()
-                        .push(b"STEP: ")
+                    let step = Label::starting(b"STEP: ")
                         .fixed(u32::from(vstep), 0)
                         .push(b"MV / ")
                         .fixed(u32::from(istep), 0)
@@ -113,8 +110,7 @@ pub fn scp_charger_lines(
                     line(step.as_str().as_bytes());
                 }
                 if let Some(dw) = cap.max_power_dw {
-                    let power = Label::new()
-                        .push(b"MAX POWER: ")
+                    let power = Label::starting(b"MAX POWER: ")
                         .fixed(u32::from(dw), 1)
                         .push(b"W");
                     line(power.as_str().as_bytes());
@@ -177,20 +173,18 @@ pub fn fcp_charger_lines(
                     .levels()
                     .iter()
                     .enumerate()
-                    .fold(Label::new().push(b"VOUT: "), |label, (index, &mv)| {
+                    .fold(Label::starting(b"VOUT: "), |label, (index, &mv)| {
                         let label = if index > 0 { label.push(b" / ") } else { label };
                         label.fixed(u32::from(mv) / 100, 1)
                     })
                     .push(b"V"),
-                None => Label::new()
-                    .push(b"VOUT: UP TO ")
+                None => Label::starting(b"VOUT: UP TO ")
                     .fixed(u32::from(max_mv) / 100, 1)
                     .push(b"V"),
             };
             line(vout.as_str().as_bytes());
             if let Some(mw) = max_power_mw {
-                let power = Label::new()
-                    .push(b"MAX POWER: ")
+                let power = Label::starting(b"MAX POWER: ")
                     .fixed(mw / 100, 1)
                     .push(b"W");
                 line(power.as_str().as_bytes());
@@ -257,7 +251,7 @@ pub fn afc_charger_lines(
                         VoltageCheck::NotVerified => b"NOT VERIFIED",
                         VoltageCheck::Verified => b"VERIFIED",
                     };
-                    line(Label::new().push(prefix).push(result).as_str().as_bytes());
+                    line(Label::starting(prefix).push(result).as_str().as_bytes());
                 }
                 if report.restore_failed {
                     return rows;
@@ -306,8 +300,7 @@ pub(super) fn step_span(report: Report) -> Option<Label> {
         Voltage::V12
     };
     Some(
-        Label::new()
-            .fixed(u32::from(MIN_MV) / 100, 1)
+        Label::number(u32::from(MIN_MV) / 100, 1)
             .push(b"-")
             .fixed(u32::from(max.millivolts()) / 1000, 0)
             .push(b"V"),
@@ -316,7 +309,7 @@ pub(super) fn step_span(report: Report) -> Option<Label> {
 
 /// "0.2V", the Quick Charge 3.0 step.
 pub(super) fn step_size() -> Label {
-    Label::new().fixed(u32::from(STEP_MV) / 100, 1).push(b"V")
+    Label::number(u32::from(STEP_MV) / 100, 1).push(b"V")
 }
 
 /// Sections of the charger page's Quick Charge part: Quick Charge 2.0 and
@@ -360,7 +353,7 @@ pub fn qc_charger_lines(findings: Option<QcFindings>, mode: QcMode, section: u32
             ];
             for (volts, taken) in fixed {
                 let answer: &[u8] = if taken { b"  YES" } else { b"  NO" };
-                line(Label::new().push(volts).push(answer).as_str().as_bytes());
+                line(Label::starting(volts).push(answer).as_str().as_bytes());
             }
         }
         Some(QcFindings::Detected(report)) => {
@@ -369,15 +362,13 @@ pub fn qc_charger_lines(findings: Option<QcFindings>, mode: QcMode, section: u32
                 Some(span) => {
                     line(b"SUPPORTED");
                     line(
-                        Label::new()
-                            .push(b"RANGE ")
+                        Label::starting(b"RANGE ")
                             .push(span.as_str().as_bytes())
                             .as_str()
                             .as_bytes(),
                     );
                     line(
-                        Label::new()
-                            .push(b"STEP ")
+                        Label::starting(b"STEP ")
                             .push(step_size().as_str().as_bytes())
                             .as_str()
                             .as_bytes(),

@@ -162,7 +162,7 @@ pub fn draw_scp<D: Target>(target: &mut D, header: &Header<'_>, scp: &Scp) {
     {
         let lines = match adapter.capabilities {
             Some(cap) => scp_range(cap),
-            None => Label::new().push(b"ratings not reported"),
+            None => Label::starting(b"ratings not reported"),
         };
         let (volts_box, amps_box) = range_card(target, "SCP RANGE", SCP_ACCENT, [lines]);
         let (volts, amps) = match adapter.capabilities {
@@ -170,7 +170,7 @@ pub fn draw_scp<D: Target>(target: &mut D, header: &Header<'_>, scp: &Scp) {
                 Label::new().hundredths(u32::from(cap.max_mv)),
                 Label::new().hundredths(u32::from(cap.max_ma)),
             ),
-            None => (Label::new().push(b"--.--"), Label::new().push(b"-.--")),
+            None => (Label::starting(b"--.--"), Label::starting(b"-.--")),
         };
         value_box(target, volts_box, "MAX VOLTAGE", volts, "V", VOLTS, false);
         value_box(target, amps_box, "MAX CURRENT", amps, "A", AMPS, false);
@@ -238,8 +238,8 @@ pub fn draw_fcp<D: Target>(target: &mut D, header: &Header<'_>, page: &Fcp) {
         .adapter
         .and_then(|adapter| adapter.max_power_mw)
         .map(|mw| match mw % 1_000 {
-            0 => Label::new().fixed(mw / 1_000, 0),
-            _ => Label::new().fixed(mw / 100, 1),
+            0 => Label::number(mw / 1_000, 0),
+            _ => Label::number(mw / 100, 1),
         })
         .map(|watts| watts.push(b"W rated"));
     let (pill, failure) = wire_progress(page.status);
@@ -530,16 +530,13 @@ pub fn draw_probe<D: Target>(target: &mut D, header: &Header<'_>, status: Status
             "TESTING THE CHARGER",
             match stage {
                 Stage::Fixed(voltage) => {
-                    step = Label::new()
-                        .push(b"asking for ")
-                        .volts(voltage.millivolts());
+                    step = Label::starting(b"asking for ").volts(voltage.millivolts());
                     step.as_str()
                 }
                 Stage::Back => "back to 5V",
                 Stage::Continuous => "QC 3.0 continuous mode",
                 Stage::StepUp(sent) => {
-                    step = Label::new()
-                        .push(b"QC 3.0 steps +")
+                    step = Label::starting(b"QC 3.0 steps +")
                         .hundredths(u32::from(sent) * u32::from(STEP_MV))
                         .push(b"V");
                     step.as_str()
@@ -606,8 +603,7 @@ pub fn draw_qc3<D: Target>(target: &mut D, header: &Header<'_>, page: &Qc3) {
     }
     // The range the probe found, else both classes' (NCP4371 Table 4).
     let class_range = |max: Voltage, class: &[u8]| {
-        Label::new()
-            .fixed(u32::from(MIN_MV) / 100, 1)
+        Label::number(u32::from(MIN_MV) / 100, 1)
             .push(b"-")
             .fixed(u32::from(max.millivolts()) / 1000, 0)
             .push(b"V by ")
@@ -626,7 +622,7 @@ pub fn draw_qc3<D: Target>(target: &mut D, header: &Header<'_>, page: &Qc3) {
 
     let set = match target_mv {
         Some(mv) => Label::new().hundredths(u32::from(mv)),
-        None => Label::new().push(b"--.--"),
+        None => Label::starting(b"--.--"),
     };
     value_box(target, volts_box, "SET VOLTAGE", set, "V", VOLTS, adjusting);
     value_box(
@@ -639,8 +635,7 @@ pub fn draw_qc3<D: Target>(target: &mut D, header: &Header<'_>, page: &Qc3) {
         false,
     );
 
-    let readback = Label::new()
-        .push(b"D+ ")
+    let readback = Label::starting(b"D+ ")
         .push(line_volts(lines, |l| l.dp_mv).as_str().as_bytes())
         .push(b"V  D- ")
         .push(line_volts(lines, |l| l.dm_mv).as_str().as_bytes())

@@ -395,6 +395,17 @@ struct Label {
 }
 
 impl Label {
+    // Share construction of labels that begin with text or a numeric field.
+    #[inline(never)]
+    fn starting(text: &[u8]) -> Self {
+        Self::new().push(text)
+    }
+
+    #[inline(never)]
+    fn number(value: u32, places: u32) -> Self {
+        Self::new().fixed(value, places)
+    }
+
     fn new() -> Self {
         Self {
             bytes: [0; 32],
@@ -490,6 +501,8 @@ impl Label {
 
 /// A frame to draw on, which may also record the page for a snapshot.
 pub trait Target: DrawTarget<Color = Rgb565> {
+    /// Read the existing RGB565 pixel under a glyph edge (panel order).
+    fn background(&self, index: usize) -> Rgb565;
     fn snapshot(&mut self) -> Option<&mut firmware_core::snapshot::Snapshot>;
 }
 
@@ -515,6 +528,78 @@ fn record(
     );
 }
 
+/// One text run, one bit per pixel. The two guard columns keep the
+/// neighbouring glyph bits separate from nearby graphics and selection fills.
+/// All five UI faces fit between 27 rows above and 4 below the baseline.
+struct Glyphs([u32; WIDTH as usize + 2]);
+
+impl OriginDimensions for Glyphs {
+    fn size(&self) -> Size {
+        Size::new(WIDTH, 32)
+    }
+}
+
+impl DrawTarget for Glyphs {
+    type Color = Rgb565;
+    type Error = core::convert::Infallible;
+    fn draw_iter<I: IntoIterator<Item = Pixel<Rgb565>>>(
+        &mut self,
+        iter: I,
+    ) -> Result<(), Self::Error> {
+        for Pixel(p, _) in iter {
+            if (p.x as u32) < WIDTH && (p.y as u32) < 32 {
+                self.0[p.x as usize + 1] |= 1 << p.y;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Mix in eighths on the actual background, including inverted text and
+/// partial reset sweeps. Leave solid strokes and straight edges alone.
+fn paint<D: Target>(target: &mut D, glyphs: &Glyphs, top: i32, ink: Rgb565, large: bool) {
+    for x in 0..WIDTH as usize {
+        let w = glyphs.0[x];
+        let c = glyphs.0[x + 1];
+        let e = glyphs.0[x + 2];
+        if c | w | e == 0 {
+            continue;
+        }
+        let n = c << 1;
+        let s = c >> 1;
+        let corners = (w ^ e) & (n ^ s);
+        // Diagonals flanking each corner, compared with the centre.
+        let flip = w ^ n;
+        let a = c ^ (((w << 1) & flip) | ((e << 1) & !flip));
+        let b = c ^ (((e >> 1) & flip) | ((w >> 1) & !flip));
+        let edges = corners & (a | b);
+        let mut pixels = c | edges;
+        while pixels != 0 {
+            let bit = pixels.isolate_lowest_one();
+            let y = top + pixels.trailing_zeros() as i32;
+            pixels &= pixels - 1;
+            if y as u32 >= firmware_core::panel::HEIGHT as u32 {
+                continue;
+            }
+            let mut color = ink;
+            if edges & bit != 0 {
+                let v = 2 + u16::from(large && a & b & bit != 0);
+                let alpha = if c & bit == 0 { v } else { 8 - v };
+                let bg = target.background(y as usize * WIDTH as usize + x);
+                let mix = |f: u8, d: u8| {
+                    ((u16::from(f) * alpha + u16::from(d) * (8 - alpha) + 4) >> 3) as u8
+                };
+                color = Rgb565::new(
+                    mix(ink.r(), bg.r()),
+                    mix(ink.g(), bg.g()),
+                    mix(ink.b(), bg.b()),
+                );
+            }
+            let _ = target.draw_iter([Pixel(Point::new(x as i32, y), color)]);
+        }
+    }
+}
+
 /// Draw `content` on its baseline and return the x just past it, recording
 /// it in the target's snapshot, if any.
 fn text<D: Target>(
@@ -528,19 +613,41 @@ fn text<D: Target>(
     if let Some(snapshot) = target.snapshot() {
         record(snapshot, font, content, position, horizontal, color);
     }
-    // Glyph lookups cannot fail (unknown characters are skipped) and drawing
-    // into the frame is infallible.
-    font.render_aligned(
-        content,
-        position,
-        VerticalPosition::Baseline,
-        horizontal,
-        FontColor::Transparent(color),
-        target,
-    )
-    .ok()
-    .flatten()
-    .map_or(position.x, |area| area.top_left.x + area.size.width as i32)
+    draw_text_run(target, font, content, position, horizontal, color).1
+}
+
+/// Paint a baseline-aligned run without recording a snapshot. Returns the
+/// left and exclusive right edges, also used to position saved text on PC.
+pub fn draw_text_run<D: Target>(
+    target: &mut D,
+    font: &FontRenderer,
+    content: &str,
+    position: Point,
+    horizontal: HorizontalAlignment,
+    color: Rgb565,
+) -> (i32, i32) {
+    let mut glyphs = Glyphs([0; WIDTH as usize + 2]);
+    let area = font
+        .render_aligned(
+            content,
+            Point::new(position.x, POWER_INK),
+            VerticalPosition::Baseline,
+            horizontal,
+            FontColor::Transparent(color),
+            &mut glyphs,
+        )
+        .ok()
+        .flatten();
+    let large = font
+        .get_font_bounding_box(VerticalPosition::Baseline)
+        .size
+        .height
+        > 16;
+    paint(target, &glyphs, position.y - POWER_INK, color, large);
+    area.map_or((position.x, position.x), |area| {
+        let left = area.top_left.x;
+        (left, left + area.size.width as i32)
+    })
 }
 
 fn fill<D: Target>(target: &mut D, area: Rectangle, color: Rgb565) {

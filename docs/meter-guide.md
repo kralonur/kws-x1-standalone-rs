@@ -377,9 +377,10 @@ right:
 
 <img src="../pictures/overview_screen.webp" width="480" alt="Overview screen">
 
-This is the **Overview** screen (tab `OVERVIEW` in Monitor): the live bus
-readings in outlined cards, each named on its top edge, and the protocol in
-use in the `PROTOCOL` strip along the bottom. The meter starts on it.
+The meter starts on **Overview** (tab `OVERVIEW` in Monitor). All five fonts
+use intermediate colours along diagonal edges, including units, menus and
+plot labels. Small text uses lighter smoothing to keep thin strokes clear.
+The grid, plotted samples and the spectrum bars are drawn separately.
 
 - **`VOLTAGE`**: bus voltage, in volts. `--.--` until the first reading, or
   while the sensor bus is closed.
@@ -473,8 +474,9 @@ System scans include the meter-temperature input.
 
 <img src="../pictures/energy_screen.webp" width="480" alt="Energy screen">
 
-The **Energy** screen (tab `ENERGY` in Monitor, after Lines) shows, in three
-outlined cards, **CHARGE** in Ah and **ENERGY** in Wh, with three decimals, and
+The **Energy** screen (tab `ENERGY` in Monitor, after Lines) uses the same
+smoothing, including over the reset sweep. It shows charge in Ah and energy
+in Wh, with three decimals, and
 **TIME** since the last reset (`h:mm:ss`). It counts current magnitude in either direction, sampling
 voltage/current every nominal 100 ms regardless of the shown page. Failed
 samples and gaps over one second are not extrapolated. By default, time counts
@@ -529,8 +531,13 @@ The **Ripple** screen (tab `RIPPLE` in Monitor, after Graph) captures fast
 bus-voltage variations. Statistics cover 1024 samples; the plot shows at
 most 640, so peaks can lie outside the visible trace.
 
-- **`mV p-p`**: highest minus lowest sample, smoothed over the last 30
-  captures (about 3 s): 65% their average, 35% their maximum, a blend
+RIPPLE and FFT aim to start a new capture every 33 ms while running.
+The display takes the latest available capture and can skip frames under
+load. HOLD pauses acquisition. The kS indication describes the sampling
+rate inside a capture, independent of how often the screen refreshes.
+
+- **`mV p-p`**: highest minus lowest sample, smoothed over the last 90
+  captures (about 3 s at the target rate): 65% their average, 35% their maximum, a blend
   recovered from the stock firmware. It restarts when the timebase changes
   or the capture resumes.
 - **`RMS`**: ripple RMS with the capture's mean removed, not total bus RMS.

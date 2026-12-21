@@ -1572,13 +1572,201 @@ mod tests {
         for y in 23..=37 {
             for x in 0..240 {
                 match canvas.0[y * 240 + x] {
-                    color if color == muted => gray.push(x),
+                    color
+                        if [8, 6, 2]
+                            .into_iter()
+                            .any(|a| color == blended(muted, Rgb565::BLACK, a)) =>
+                    {
+                        gray.push(x)
+                    }
                     color if color != Rgb565::BLACK => named.push(x),
                     _ => {}
                 }
             }
         }
         (gray, named)
+    }
+
+    fn blended(ink: Rgb565, bg: Rgb565, a: u16) -> Rgb565 {
+        let mix = |x: u8, y: u8| ((u16::from(x) * a + u16::from(y) * (8 - a) + 4) / 8) as u8;
+        Rgb565::new(
+            mix(ink.r(), bg.r()),
+            mix(ink.g(), bg.g()),
+            mix(ink.b(), bg.b()),
+        )
+    }
+
+    fn line_inks() -> [Rgb565; 4] {
+        [
+            Rgb565::new(31, 58, 4),
+            Rgb565::new(6, 54, 31),
+            Rgb565::new(10, 62, 10),
+            Rgb565::new(30, 61, 30),
+        ]
+    }
+
+    fn digit_colour(pixel: Rgb565) -> Rgb565 {
+        line_inks()
+            .into_iter()
+            .find(|&ink| {
+                [8, 6, 5, 3, 2]
+                    .into_iter()
+                    .any(|w| pixel == blended(ink, Rgb565::BLACK, w))
+            })
+            .expect("unexpected shade in a numeric line")
+    }
+
+    #[test]
+    fn text_keeps_the_original_glyphs_and_bounds_on_light_and_dark_backgrounds() {
+        use embedded_graphics::prelude::Point;
+        use u8g2_fonts::{
+            FontRenderer, fonts,
+            types::{FontColor, HorizontalAlignment, VerticalPosition},
+        };
+        let ascii = (32u8..=126).collect::<Vec<_>>();
+        let faces = [
+            FontRenderer::new::<fonts::u8g2_font_inb19_mn>(),
+            FontRenderer::new::<fonts::u8g2_font_inb27_mn>(),
+            FontRenderer::new::<fonts::u8g2_font_t0_16b_mr>(),
+            FontRenderer::new::<fonts::u8g2_font_t0_14b_mr>(),
+            FontRenderer::new::<fonts::u8g2_font_t0_12b_mr>(),
+        ];
+        for (i, font) in faces.iter().enumerate() {
+            let font = font.clone().with_ignore_unknown_chars(true);
+            let chars = if i < 2 {
+                b"0123456789.-:".as_slice()
+            } else {
+                &ascii
+            };
+            let mut edges = 0;
+            for bytes in chars.chunks(7) {
+                let content = std::str::from_utf8(bytes).unwrap();
+                for (p, align, fg, bg) in [
+                    (
+                        Point::new(120, 50),
+                        HorizontalAlignment::Center,
+                        Rgb565::WHITE,
+                        Rgb565::BLACK,
+                    ),
+                    (
+                        Point::new(243, 134),
+                        HorizontalAlignment::Right,
+                        Rgb565::BLACK,
+                        Rgb565::CYAN,
+                    ),
+                    (
+                        Point::new(-2, 6),
+                        HorizontalAlignment::Left,
+                        Rgb565::BLACK,
+                        Rgb565::WHITE,
+                    ),
+                ] {
+                    let mut raw = Canvas::new();
+                    let mut aa = Canvas::new();
+                    raw.0.fill(bg);
+                    aa.0.fill(bg);
+                    let rect = font
+                        .render_aligned(
+                            content,
+                            p,
+                            VerticalPosition::Baseline,
+                            align,
+                            FontColor::Transparent(fg),
+                            &mut raw,
+                        )
+                        .unwrap();
+                    let bounds = ui::draw_text_run(&mut aa, &font, content, p, align, fg);
+                    assert_eq!(
+                        bounds,
+                        rect.map_or((p.x, p.x), |r| (
+                            r.top_left.x,
+                            r.top_left.x + r.size.width as i32
+                        ))
+                    );
+                    for (&old, &new) in raw.0.iter().zip(&aa.0) {
+                        if old == new {
+                            continue;
+                        }
+                        edges += 1;
+                        let weight = if old == fg { 6 } else { 2 };
+                        let extra = if old == fg { 5 } else { 3 };
+                        assert!(
+                            new == blended(fg, bg, weight)
+                                || (i < 2 && new == blended(fg, bg, extra)),
+                            "face {i}, {content:?} changed a stroke or lost a pixel"
+                        );
+                    }
+                }
+            }
+            assert!(edges > 0, "missing smoothing on face {i}");
+        }
+    }
+
+    #[test]
+    fn large_digits_keep_solid_ink_and_add_inner_and_outer_shades() {
+        for draw in [overview as Draw, passthrough_overview, energy] {
+            let mut canvas = Canvas::new();
+            draw(&mut canvas).unwrap();
+            for y in [24, 57, 90] {
+                let mut shades = [false; 3];
+                for row in canvas.0.chunks_exact(240).skip(y).take(29) {
+                    for &c in &row[8..172] {
+                        if c != Rgb565::BLACK {
+                            let ink = digit_colour(c);
+                            shades[if c == ink {
+                                0
+                            } else if c.g() >= 32 {
+                                1
+                            } else {
+                                2
+                            }] = true;
+                        }
+                    }
+                    // Units use the gentler small-font edge weights.
+                    for &c in &row[175..] {
+                        if c != Rgb565::BLACK {
+                            let ink = digit_colour(c);
+                            assert!(
+                                [8, 6, 2]
+                                    .into_iter()
+                                    .any(|w| c == blended(ink, Rgb565::BLACK, w))
+                            );
+                        }
+                    }
+                }
+                assert_eq!(shades, [true; 3]);
+            }
+        }
+    }
+
+    #[test]
+    fn energy_sweep_blends_each_edge_with_its_actual_background() {
+        let mut canvas = Canvas::new();
+        ui::draw_energy(
+            &mut canvas,
+            &tabs(Tab::Energy, Level::Tabs, false, &mut Vec::new()),
+            Totals::default(),
+            EnergyMemory::Off,
+            energy_store::Status::Ready,
+            6,
+        );
+        let sweep = Rgb565::new(10, 20, 10);
+        let mut seen = [false; 2];
+        for row in canvas.0.chunks_exact(240).skip(28).take(86) {
+            for (x, &c) in row.iter().enumerate().take(227).skip(10) {
+                let bg = if x < 120 { sweep } else { Rgb565::BLACK };
+                if c == bg || line_inks().contains(&c) {
+                    continue;
+                }
+                assert!(
+                    line_inks()
+                        .into_iter()
+                        .any(|ink| [6, 5, 3, 2].into_iter().any(|a| c == blended(ink, bg, a)))
+                );
+                seen[usize::from(x >= 120)] = true;
+            }
+        }
+        assert_eq!(seen, [true, true]);
     }
 
     /// Runs of inked rows between the header rule and the bottom line, each
@@ -1591,6 +1779,7 @@ mod tests {
             for (x, &c) in canvas.0[y * 240..(y + 1) * 240].iter().enumerate() {
                 if c != Rgb565::BLACK {
                     (left, right) = (left.min(x), right.max(x));
+                    let c = digit_colour(c);
                     if !colors.contains(&c) {
                         colors.push(c);
                     }
@@ -1946,7 +2135,9 @@ mod tests {
 
     // Any page's snapshot must keep every string it drew where it drew it.
     // The PC picture has only the text, so compare the text pixels: each
-    // lit pixel of the redraw must be lit in the same colour on the meter.
+    // lit pixel must match the meter. The FFT draws peak digits over grid
+    // lines and bars absent from the text-only replay. Check those exact
+    // foreground/background mixtures rather than allowing a tolerance.
     #[test]
     fn snapshot_redraws_every_page_text() {
         let pages: &[(&str, Draw)] = &[
@@ -1970,11 +2161,24 @@ mod tests {
             let (redrawn, full, _) = redraw(&saved).unwrap();
             assert!(full.is_none());
             let lit = redrawn.0.iter().filter(|p| **p != Rgb565::BLACK).count();
+            let peak = Rgb565::new(31, 24, 30);
+            let grid = Rgb565::new(5, 14, 7);
+            let bar = Rgb565::new(22, 16, 29);
             let matching = redrawn
                 .0
                 .iter()
                 .zip(&shown.0)
-                .filter(|(r, s)| **r != Rgb565::BLACK && r == s)
+                .filter(|&(&r, &s)| {
+                    r != Rgb565::BLACK
+                        && (r == s
+                            || name == "ripple_fft"
+                                && [2, 6].into_iter().any(|a| {
+                                    r == blended(peak, Rgb565::BLACK, a)
+                                        && [grid, bar]
+                                            .into_iter()
+                                            .any(|bg| s == blended(peak, bg, a))
+                                }))
+                })
                 .count();
             assert!(lit > 100 && matching == lit, "{name}: {matching} of {lit}");
         }

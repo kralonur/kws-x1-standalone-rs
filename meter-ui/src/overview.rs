@@ -72,9 +72,9 @@ pub fn draw_meter<D: Target>(target: &mut D, header: &Header<'_>, meter: &Meter)
             Label::new().thousandths(reading.mw()),
         ),
         None => (
-            Label::new().push(b"--.---"),
-            Label::new().push(b"-.---"),
-            Label::new().push(b"--.---"),
+            Label::starting(b"--.---"),
+            Label::starting(b"-.---"),
+            Label::starting(b"--.---"),
         ),
     };
     big_lines(
@@ -189,7 +189,7 @@ pub fn draw_energy<D: Target>(
         (_, firmware_core::energy_store::Status::SaveFailed) => b"save failed",
         (_, firmware_core::energy_store::Status::Ready) => b"save ",
     };
-    let mut hint_text = Label::new().push(b"hold OK reset  ").push(note);
+    let mut hint_text = Label::starting(b"hold OK reset  ").push(note);
     if memory != EnergyMemory::Off && save_status == firmware_core::energy_store::Status::Ready {
         hint_text = hint_text.push(memory.label().as_bytes());
     }
@@ -235,7 +235,7 @@ fn flow<D: Target>(target: &mut D, ma: i32, flipped: bool, pulses: u32) {
 /// "CC1  20V 3.00A": attached CC pin and contract.
 fn status(protocol: Protocol, cc: Option<u8>) -> Label {
     let label = match cc {
-        Some(cc) => Label::new().push(b"CC").push(&[b'0' + cc % 10, b' ', b' ']),
+        Some(cc) => Label::starting(b"CC").push(&[b'0' + cc % 10, b' ', b' ']),
         None => Label::new(),
     };
     match protocol {
@@ -284,7 +284,7 @@ const LINES_FIRST: i32 = HEADER_RULE_Y + (LINES_PITCH + READING_INK) / 2;
 pub(super) fn volts_or_blank(mv: Option<u32>) -> Label {
     match mv {
         Some(mv) => Label::new().hundredths(mv),
-        None => Label::new().push(b"-.--"),
+        None => Label::starting(b"-.--"),
     }
 }
 
