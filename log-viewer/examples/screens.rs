@@ -1674,16 +1674,17 @@ mod tests {
         // The PC viewer redraws footers itself, so only the p-p line is listed.
         let text = drawn_text(ripple_fft, 0);
         assert!(text.contains("64mV p-p"), "{text}");
-        // About 457 kHz across 224 px: ticks at 100, 200, 300 and 400 kHz,
-        // 49 px apart, under the axis and clear of the bars above it.
+        // About 750 kHz across 224 px (8-bit at 20 us/div): ticks every
+        // 100 kHz up to 700, 30 px apart, under the axis and clear of the
+        // bars above it.
         let mut canvas = Canvas::new();
         ripple_fft(&mut canvas).unwrap();
         let ticks: Vec<usize> = (0..240)
             .filter(|&x| canvas.0[100 * 240 + x] != Rgb565::BLACK)
             .collect();
-        assert_eq!(ticks.len(), 4, "{ticks:?}");
+        assert_eq!(ticks.len(), 7, "{ticks:?}");
         let gaps: Vec<usize> = ticks.windows(2).map(|pair| pair[1] - pair[0]).collect();
-        assert!(gaps.iter().all(|gap| (48..=50).contains(gap)), "{ticks:?}");
+        assert!(gaps.iter().all(|gap| (29..=31).contains(gap)), "{ticks:?}");
         // A grid like Graph's under the bars: a grid line rises from each
         // tick, the frame closes both sides, and a row crosses at 3/4 of the
         // strongest bin, hidden only where a bar reaches it.

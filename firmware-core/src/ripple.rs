@@ -6,6 +6,12 @@ use crate::spectrum::Spectrum;
 pub const SAMPLE_COUNT: usize = 1024;
 /// Trace columns: two pixels each inside the display's 224-pixel plot.
 pub const TRACE_COLUMNS: usize = 112;
+/// Fewest samples a trace shows: the 5 us/div zoom at the top rate. Below
+/// one sample per column the trace interpolates between samples.
+const MIN_WINDOW: usize = 32;
+/// Extra sampling cycles tried on short screens, so a zoom step with few
+/// samples can still land within 1% of its label.
+const SHORT_SCREEN_SEARCH: u64 = 4;
 /// Most samples a trace shows, leaving 384 for trigger alignment. At 512,
 /// 500 us/div on the faster 37.5 MHz clock would need longer than the
 /// ADC's 255-cycle maximum sampling time.
@@ -75,10 +81,18 @@ impl Scale {
 /// Shortest sampling time in ADC cycles, the capture's settling minimum
 /// (datasheet table 3-38's formula; see the capture driver).
 pub const MIN_SAMPLE_CYCLES: u8 = 20;
+/// Shortest sampling time on the fast 8-bit steps: the datasheet minimum
+/// (table 3-38), below the settling formula's 20 cycles. Trades settling
+/// accuracy for sample rate, as the stock firmware's fast steps do.
+pub const FAST_SAMPLE_CYCLES: u8 = 11;
 /// Longest sampling time: SSTRn is an 8-bit cycle count (RM 16.4.11).
 const MAX_SAMPLE_CYCLES: u8 = u8::MAX;
 /// Successive comparison takes 13 ADCLK cycles at 12 bits (RM 16.3.8).
 const COMPARISON_CYCLES: u32 = 13;
+/// Assumed 9 at 8 bits: the 12-bit count less the four bits not compared.
+/// Not confirmed in the RM; if wrong, fast-step labels and frequencies
+/// are off by the same few percent.
+const COMPARISON_CYCLES_8_BIT: u32 = 9;
 /// One million µs per second.
 const US_PER_SECOND: u64 = 1_000_000;
 /// Captures in the smoothed p-p readout, about 3 s at the 100 ms capture
@@ -93,6 +107,8 @@ const PEAK_MAX_PERCENT: u32 = 35;
 /// Horizontal timebase in a scope's 1-2-5 steps; transient, never persisted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Timebase {
+    Us5,
+    Us10,
     Us20,
     #[default]
     Us50,
@@ -106,17 +122,37 @@ pub enum Timebase {
 pub struct Sampling {
     pub sample_cycles: u8,
     pub window: usize,
+    /// 8-bit conversion, for speed; [`widen_eight_bit`] rescales it.
+    pub eight_bit: bool,
 }
 
 impl Sampling {
     /// Samples per second at `adc_clock_hz`, for the spectrum's axis.
     pub fn rate_hz(self, adc_clock_hz: u32) -> u32 {
-        adc_clock_hz / (u32::from(self.sample_cycles) + COMPARISON_CYCLES)
+        adc_clock_hz / (u32::from(self.sample_cycles) + comparison_cycles(self.eight_bit))
+    }
+}
+
+const fn comparison_cycles(eight_bit: bool) -> u32 {
+    if eight_bit {
+        COMPARISON_CYCLES_8_BIT
+    } else {
+        COMPARISON_CYCLES
+    }
+}
+
+/// Spread 8-bit results over the 12-bit range the statistics use, so 255
+/// still reads as the top rail.
+pub fn widen_eight_bit(samples: &mut [u16]) {
+    for sample in samples {
+        *sample = *sample << 4 | *sample >> 4;
     }
 }
 
 impl Timebase {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
+        Self::Us5,
+        Self::Us10,
         Self::Us20,
         Self::Us50,
         Self::Us100,
@@ -126,6 +162,8 @@ impl Timebase {
 
     pub const fn us_per_div(self) -> u32 {
         match self {
+            Self::Us5 => 5,
+            Self::Us10 => 10,
             Self::Us20 => 20,
             Self::Us50 => 50,
             Self::Us100 => 100,
@@ -134,29 +172,57 @@ impl Timebase {
         }
     }
 
+    /// The 5 to 20 us/div steps convert at 8 bits with the shortest
+    /// sampling, for about 1.5-1.9 MS/s; slower steps keep 12 bits.
+    pub const fn eight_bit(self) -> bool {
+        matches!(self, Self::Us5 | Self::Us10 | Self::Us20)
+    }
+
     /// The nearest sampling to this timebase at `adc_clock_hz`: as many
     /// samples as possible (up to [`MAX_WINDOW`]), or, for a shorter screen,
-    /// fewer samples at the fastest rate settling allows; at least one per
-    /// trace column. `None` when the clock cannot reach it. Nominal:
+    /// fewer samples at the fastest rate settling allows, down to
+    /// [`MIN_WINDOW`]. `None` when the clock cannot reach it. Nominal:
     /// rounding leaves it within 1% (tested for both clock profiles).
     pub fn sampling(self, adc_clock_hz: u32) -> Option<Sampling> {
         let screen_cycles = u64::from(self.us_per_div())
             * u64::from(HORIZONTAL_DIVISIONS)
             * u64::from(adc_clock_hz)
             / US_PER_SECOND;
-        let fastest = u64::from(MIN_SAMPLE_CYCLES) + u64::from(COMPARISON_CYCLES);
-        let slowest = u64::from(MAX_SAMPLE_CYCLES) + u64::from(COMPARISON_CYCLES);
+        let eight_bit = self.eight_bit();
+        let comparison = u64::from(comparison_cycles(eight_bit));
+        let shortest = if eight_bit {
+            FAST_SAMPLE_CYCLES
+        } else {
+            MIN_SAMPLE_CYCLES
+        };
+        let fastest = u64::from(shortest) + comparison;
+        let slowest = u64::from(MAX_SAMPLE_CYCLES) + comparison;
         // Round up, so the window never needs more than the maximum.
         let cycles = screen_cycles
             .div_ceil(MAX_WINDOW as u64)
             .clamp(fastest, slowest);
+        // At the top rate a short screen has few samples, so rounding them
+        // can miss the label by 1%: then take the nearest of a few slightly
+        // slower rates.
+        let error = |cycles: u64| {
+            let samples = (screen_cycles + cycles / 2) / cycles;
+            (samples * cycles).abs_diff(screen_cycles)
+        };
+        let cycles = if cycles == fastest && error(fastest) * 100 >= screen_cycles {
+            (fastest..=fastest + SHORT_SCREEN_SEARCH)
+                .min_by_key(|&cycles| error(cycles))
+                .unwrap_or(fastest)
+        } else {
+            cycles
+        };
         let window = usize::try_from((screen_cycles + cycles / 2) / cycles).ok()?;
-        if !(TRACE_COLUMNS..=MAX_WINDOW).contains(&window) {
+        if !(MIN_WINDOW..=MAX_WINDOW).contains(&window) {
             return None;
         }
         Some(Sampling {
-            sample_cycles: u8::try_from(cycles - u64::from(COMPARISON_CYCLES)).ok()?,
+            sample_cycles: u8::try_from(cycles - comparison).ok()?,
             window,
+            eight_bit,
         })
     }
 }
@@ -303,7 +369,7 @@ impl PeakHistory {
 /// Statistics over the whole capture, trace over the first `window`
 /// samples from the trigger ([`Sampling::window`]).
 pub fn analyze(samples: &[u16; SAMPLE_COUNT], timebase: Timebase, window: usize) -> Reading {
-    let window = window.clamp(TRACE_COLUMNS, MAX_WINDOW);
+    let window = window.clamp(MIN_WINDOW, MAX_WINDOW);
     let mut min = u16::MAX;
     let mut max = 0;
     let mut sum = 0u32;
@@ -334,6 +400,19 @@ pub fn analyze(samples: &[u16; SAMPLE_COUNT], timebase: Timebase, window: usize)
         });
     let start = trigger.unwrap_or(0);
     let trace = core::array::from_fn(|column| {
+        if window < TRACE_COLUMNS {
+            // Fewer samples than columns: each column is the straight line
+            // between its two neighbouring samples, in 1/256 sample steps.
+            let position = column * window * 256 / TRACE_COLUMNS;
+            let index = start + position / 256;
+            let a = i32::from(samples[index]);
+            let b = i32::from(samples[(index + 1).min(SAMPLE_COUNT - 1)]);
+            let value = (a + (b - a) * (position % 256) as i32 / 256) as u16;
+            return Envelope {
+                min: value,
+                max: value,
+            };
+        }
         let first = start + column * window / TRACE_COLUMNS;
         let end = start + (column + 1) * window / TRACE_COLUMNS;
         let mut bin = Envelope {
@@ -375,9 +454,12 @@ mod tests {
                 let Some(sampling) = timebase.sampling(clock) else {
                     panic!("{timebase:?} unreachable at {clock} Hz");
                 };
-                assert!(sampling.sample_cycles >= MIN_SAMPLE_CYCLES);
-                assert!((TRACE_COLUMNS..=MAX_WINDOW).contains(&sampling.window));
-                let cycles = u64::from(sampling.sample_cycles) + u64::from(COMPARISON_CYCLES);
+                assert_eq!(sampling.eight_bit, timebase.eight_bit());
+                assert!(sampling.sample_cycles >= FAST_SAMPLE_CYCLES);
+                assert!(sampling.eight_bit || sampling.sample_cycles >= MIN_SAMPLE_CYCLES);
+                assert!((MIN_WINDOW..=MAX_WINDOW).contains(&sampling.window));
+                let cycles = u64::from(sampling.sample_cycles)
+                    + u64::from(comparison_cycles(sampling.eight_bit));
                 let screen_us =
                     (sampling.window as u64 * cycles * US_PER_SECOND) as f64 / f64::from(clock);
                 let label = f64::from(timebase.us_per_div() * HORIZONTAL_DIVISIONS);
@@ -582,5 +664,32 @@ mod tests {
                 max: 4000
             }
         );
+    }
+
+    #[test]
+    fn eight_bit_results_span_the_twelve_bit_range() {
+        let mut samples = [0, 1, 128, 255];
+        widen_eight_bit(&mut samples);
+        assert_eq!(samples, [0, 16, 2056, FULL_SCALE]);
+        // The fast steps really are faster than the 12-bit settling allows.
+        let fast = Timebase::Us5.sampling(37_500_000).unwrap();
+        assert_eq!(fast.sample_cycles, FAST_SAMPLE_CYCLES);
+        assert_eq!(fast.rate_hz(37_500_000), 1_875_000);
+        assert!(!Timebase::Us50.sampling(37_500_000).unwrap().eight_bit);
+    }
+
+    #[test]
+    fn short_windows_interpolate_between_samples() {
+        // Alternating samples trigger at index 1; at two columns per sample,
+        // even columns land on samples and odd ones halfway between.
+        let samples = core::array::from_fn(|index| 1000 + (index % 2) as u16 * 100);
+        let reading = analyze(&samples, Timebase::Us5, TRACE_COLUMNS / 2);
+        assert!(reading.triggered);
+        let values: [u16; 4] = core::array::from_fn(|column| {
+            let bin = reading.trace[column];
+            assert_eq!(bin.min, bin.max);
+            bin.min
+        });
+        assert_eq!(values, [1100, 1050, 1000, 1050]);
     }
 }

@@ -5,6 +5,7 @@ use embassy_time::{Duration, Timer};
 use firmware_core::buttons::View;
 use firmware_core::ripple::{
     MIN_SAMPLE_CYCLES, PeakHistory, Reading, SAMPLE_COUNT, Sampling, Timebase, analyze,
+    widen_eight_bit,
 };
 use firmware_core::spectrum::Spectrum;
 use hc32f460_hal::adc::{Adc1, AmplifiedPin, CaptureError, SampleTime};
@@ -60,7 +61,8 @@ pub async fn run(mut adc: Option<Adc1>, clock_hz: u32) {
     // The spectrum's working buffer, kept with the task rather than on the
     // stack.
     let mut scratch = [0f32; SAMPLE_COUNT];
-    let mut sample_cycles = MIN_SAMPLE_CYCLES;
+    // The sampling set up last: cycles and 8-bit conversion.
+    let mut sample_cycles = (MIN_SAMPLE_CYCLES, false);
     let mut timebase = Timebase::default();
     let mut history = PeakHistory::default();
     loop {
@@ -99,17 +101,31 @@ pub async fn run(mut adc: Option<Adc1>, clock_hz: u32) {
 async fn capture(
     adc: &mut Adc1,
     samples: &mut [u16; SAMPLE_COUNT],
-    sample_cycles: &mut u8,
+    sample_cycles: &mut (u8, bool),
     timebase: Timebase,
     sampling: Sampling,
 ) -> Option<Reading> {
-    if *sample_cycles != sampling.sample_cycles {
+    let wanted = (sampling.sample_cycles, sampling.eight_bit);
+    if *sample_cycles != wanted {
         let sample_time = SampleTime::new(sampling.sample_cycles)?;
+        // Also stops conversion, so the resolution can change below.
         adc.set_sample_time(sample_time).ok()?;
-        *sample_cycles = sampling.sample_cycles;
+        // The driver captures at 12 bits and has no resolution setting:
+        // CR0.ACCSEL is 0 for 12 bits and 2 for 8 (RM 16.4.2), written only
+        // while this task's ADC1 is stopped.
+        // SAFETY: this task owns ADC1 (see `new`), and conversion is stopped.
+        unsafe {
+            hc32f460_pac::Adc1::steal()
+                .cr0()
+                .modify(|_, w| w.accsel().bits(if sampling.eight_bit { 2 } else { 0 }));
+        }
+        *sample_cycles = wanted;
     }
     // SAFETY: always awaited, never leaked; no access to the task-owned
     // buffer until capture has quiesced DMA.
     unsafe { adc.capture(samples).await }.ok()?;
+    if sampling.eight_bit {
+        widen_eight_bit(samples);
+    }
     Some(analyze(samples, timebase, sampling.window))
 }
