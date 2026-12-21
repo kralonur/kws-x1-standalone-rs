@@ -195,6 +195,24 @@ async fn passthrough(observation: &mut pd::Observation, early: pd::Early) -> Opt
                         unverified: true,
                     })
                 }
+                // A VBUS dip can reset the MCU while the controller keeps an
+                // earlier boot's sniffer listening (Rd already off). Its only
+                // differences from the released baseline are SWITCHES0 (one
+                // CC's measure bit) and POWER (Measure): the sniffer resumes
+                // on that CC from the checked released values, writing
+                // nothing here.
+                pd::Early::NotTried | pd::Early::Passthrough
+                    if snapshot.values[7] == 0x07 && matches!(snapshot.values[1], 0x04 | 0x08) =>
+                {
+                    observation.selected_cc = Some(snapshot.values[1] >> 2);
+                    let mut idle = snapshot;
+                    idle.values[1] = pd_cc::PASSIVE_EXPECTED[1];
+                    idle.values[7] = pd_cc::PASSIVE_EXPECTED[7];
+                    early_check(idle).map_err(|error| fusb302_pd::startup::Failure {
+                        error,
+                        unverified: false,
+                    })
+                }
                 pd::Early::NotTried | pd::Early::Passthrough => {
                     pd_cc::passive().release(bus, snapshot).await
                 }
@@ -249,6 +267,11 @@ fn early_check(
 /// executor load with the screen starved, against 6% in the I2C handlers.
 const SNIFF_FULL_POLL: embassy_time::Duration = embassy_time::Duration::from_millis(10);
 
+/// How long the sniffer listens on one CC, while both read alike and no
+/// message has arrived yet, before trying the other. A PPS sink repeats its
+/// request at least every 10 s (USB PD tPPSRequest).
+const SNIFF_HUNT: embassy_time::Duration = embassy_time::Duration::from_secs(12);
+
 /// Receive-only passthrough sniffer: verified start (orientation, flush,
 /// listen), then per I2C3 lock every nominal 1 ms a STATUS1 sample or a full
 /// poll (see [`SNIFF_FULL_POLL`]) and a read-only configuration check every
@@ -260,7 +283,14 @@ async fn sniff(observation: &mut pd::Observation, released: pd::Snapshot) {
     publish_observation(observation);
     // The active CC from the meter's own ADC, so the chip's CC pins are not
     // switched for measurement while the source and sink negotiate.
-    let known = adc_orientation().await;
+    let known = match observation.selected_cc {
+        Some(cc) => Some(cc),
+        None => adc_orientation().await,
+    };
+    // Both CCs read alike: start on CC1 and alternate until a message shows
+    // which line carries the traffic (`SNIFF_HUNT`).
+    let mut hunting = known == Some(0);
+    let known = known.map(|cc| cc.max(1));
     let started = {
         let mut guard = I2C3.lock().await;
         if bus_failed() {
@@ -299,6 +329,7 @@ async fn sniff(observation: &mut pd::Observation, released: pd::Snapshot) {
     };
     let mut next_check = Instant::now() + embassy_time::Duration::from_secs(1);
     let mut next_poll = Instant::now();
+    let mut next_switch = Instant::now() + SNIFF_HUNT;
     while view.stop.is_none() {
         Timer::after_millis(1).await;
         let mut changed = false;
@@ -309,9 +340,18 @@ async fn sniff(observation: &mut pd::Observation, released: pd::Snapshot) {
                 break;
             };
             let now = Instant::now();
+            hunting &= view.log.messages == 0;
             let result = if now >= next_check {
                 next_check += embassy_time::Duration::from_secs(1);
                 sniffer.check(bus).await.map(|()| None)
+            } else if hunting && now >= next_switch && sniffer.pending(bus).await == Ok(false) {
+                // Only between messages: nothing waits in the receiver.
+                next_switch = now + SNIFF_HUNT;
+                let switched = sniffer.switch_cc(bus).await.map(|()| None);
+                view.cc = Some(sniffer.selected());
+                view.rp = None;
+                changed = true;
+                switched
             } else {
                 let due = if now >= next_poll {
                     Ok(true)

@@ -5,7 +5,6 @@
 //! VIN = 5 V.
 
 use qc_protocol::{
-    detect::{Follow, Outcome},
     lines::{self, Request},
     qc2::Voltage,
 };
@@ -251,10 +250,14 @@ fn instant_quick_charge(dp_mv: u16, dm_mv: u16, vbus_mv: Option<u32>) -> Option<
     match lines::request(dp_mv, dm_mv)? {
         Request::Continuous => Some(Driven::Qc3),
         Request::Fixed(Voltage::V5) => None,
+        // VBUS must sit at the requested voltage, as a decoded request's must
+        // (`Decoded::driven`): a PD contract's 9 V with a phone's BC1.2 0.6 V
+        // on both lines (the 12 V levels) is past halfway from 5 V, not 12 V.
         Request::Fixed(voltage) => {
-            let vbus_mv = u16::try_from(vbus_mv?).unwrap_or(u16::MAX);
-            let from_5v = Follow::start(0, Voltage::V5.millivolts(), voltage.millivolts());
-            (from_5v.poll(0, vbus_mv) == Outcome::Followed).then_some(Driven::Qc2 {
+            let mv = u32::from(voltage.millivolts());
+            let low = mv * (100 - FOLLOW_BELOW_PERCENT) / 100;
+            let high = mv * (100 + FOLLOW_ABOVE_PERCENT) / 100;
+            (low..=high).contains(&vbus_mv?).then_some(Driven::Qc2 {
                 mv: voltage.millivolts(),
             })
         }

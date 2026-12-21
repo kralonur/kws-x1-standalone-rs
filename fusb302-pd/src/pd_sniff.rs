@@ -45,10 +45,13 @@ pub fn orientation(status0: [u8; 2]) -> Option<u8> {
 /// with no Rd of the sniffing port. The same rule as [`orientation`], with a
 /// margin around its 0.2 V and 2.1 V thresholds for the ADC's error:
 /// active between 0.25 and 2.0 V, idle below 0.15 V or above 2.3 V.
+/// `Some(0)`: both lines loaded alike (a source with Rp on both pins and a
+/// sink with Rd on both), so only traffic can tell them apart.
 pub fn orientation_mv(cc_mv: [u16; 2]) -> Option<u8> {
     let active = |mv: u16| (250..=2000).contains(&mv);
     let idle = |mv: u16| !(150..=2300).contains(&mv);
     match (active(cc_mv[0]), active(cc_mv[1])) {
+        (true, true) => Some(0),
         (true, false) if idle(cc_mv[1]) => Some(1),
         (false, true) if idle(cc_mv[0]) => Some(2),
         _ => None,
@@ -63,7 +66,7 @@ mod tests {
     fn picks_the_loaded_line() {
         assert_eq!(orientation_mv([1680, 0]), Some(1));
         assert_eq!(orientation_mv([3300, 1560]), Some(2));
-        assert_eq!(orientation_mv([1820, 1560]), None);
+        assert_eq!(orientation_mv([1820, 1560]), Some(0));
         assert_eq!(orientation_mv([2150, 0]), None);
         assert_eq!(orientation_mv([0, 0]), None);
     }

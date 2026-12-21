@@ -333,6 +333,23 @@ fn passive_static_scp_candidate_is_not_traffic() {
 }
 
 #[test]
+fn passive_qc_levels_need_vbus_at_the_requested_voltage() {
+    use firmware_core::dcp::{Driven, Passive};
+    // 0.6 V on both lines (QC 12 V levels, or a phone's BC1.2 VDP_SRC over a
+    // DCP short) under a 9 V PD contract is not a QC 12 V request.
+    let mut tracker = Passive::default();
+    for now in [0, 200, 400, 600] {
+        assert_eq!(tracker.update(now, 600, 600, Some(8_960)), None);
+    }
+    let mut tracker = Passive::default();
+    assert_eq!(tracker.update(0, 600, 600, Some(12_000)), None);
+    assert_eq!(
+        tracker.update(400, 600, 600, Some(11_800)),
+        Some(Driven::Qc2 { mv: 12_000 })
+    );
+}
+
+#[test]
 fn passive_divider_like_pulse_survives_but_stable_divider_clears_traffic() {
     use firmware_core::dcp::{Driven, Passive};
     let mut tracker = Passive::default();

@@ -243,6 +243,7 @@ fn status(protocol: Protocol, cc: Option<u8>) -> Label {
         Protocol::TypeC { ma: 0 } => label.push(b"5V default"),
         Protocol::TypeC { ma } => label.push(b"5V ").hundredths(u32::from(ma)).push(b"A"),
         Protocol::PdOffer => label.push(b"offer, 5V"),
+        Protocol::PdUnheard { mv } => label.volts(mv).push(b" not heard"),
         Protocol::Pd { mv, ma, .. }
         | Protocol::Pps { mv, ma }
         | Protocol::Avs { mv, ma }
@@ -269,26 +270,15 @@ fn status(protocol: Protocol, cc: Option<u8>) -> Label {
     }
 }
 
-/// Line cards, two by two: the data pair on top, the CC pair below.
-/// Two rows of them fill the page.
-const LINE_CARD_HEIGHT: u32 = outlined_height(2);
-const LINE_VALUE: i32 = outlined_value(LINE_CARD_HEIGHT, READING_INK);
-const DP_CARD: Rectangle = Rectangle::new(
-    Point::new(4, outlined_top(0, LINE_CARD_HEIGHT)),
-    Size::new(114, LINE_CARD_HEIGHT),
-);
-const DM_CARD: Rectangle = Rectangle::new(
-    Point::new(122, outlined_top(0, LINE_CARD_HEIGHT)),
-    Size::new(114, LINE_CARD_HEIGHT),
-);
-const CC1_CARD: Rectangle = Rectangle::new(
-    Point::new(4, outlined_top(1, LINE_CARD_HEIGHT)),
-    Size::new(114, LINE_CARD_HEIGHT),
-);
-const CC2_CARD: Rectangle = Rectangle::new(
-    Point::new(122, outlined_top(1, LINE_CARD_HEIGHT)),
-    Size::new(114, LINE_CARD_HEIGHT),
-);
+/// Line readings, two by two without frames: the data pair on top, the CC
+/// pair below, each line's name at the left of its value. The two rows'
+/// baselines split the space under the header rule evenly.
+const LINES_LEFT: i32 = 6;
+const LINES_COLUMN: i32 = 118;
+/// The value's left edge from its name's: "CC1" in `BOLD` and a gap.
+const LINES_VALUE: i32 = 32;
+const LINES_PITCH: i32 = (CONTENT_BOTTOM - HEADER_RULE_Y) / 2;
+const LINES_FIRST: i32 = HEADER_RULE_Y + (LINES_PITCH + READING_INK) / 2;
 
 /// A reading in volts from mV, or a blank one before the first.
 pub(super) fn volts_or_blank(mv: Option<u32>) -> Label {
@@ -303,22 +293,6 @@ pub(super) fn line_volts(lines: Option<LineVoltages>, mv: fn(&LineVoltages) -> u
     volts_or_blank(lines.map(|l| u32::from(mv(&l))))
 }
 
-/// Outlined cards each showing a reading in volts: area, accent, label and
-/// value.
-fn volt_cards<D: Target>(target: &mut D, cards: &[(Rectangle, Rgb565, &str, Label)]) {
-    for (area, color, label, value) in cards {
-        outlined_card(target, *area, label, *color, 0);
-        value_with_unit(
-            target,
-            &READING,
-            value,
-            "V",
-            area.top_left + Point::new(PAD, LINE_VALUE),
-            *color,
-        );
-    }
-}
-
 /// The line voltage page. `lines` is `None` before the first scan and after
 /// a failed one.
 pub fn draw_lines<D: Target>(target: &mut D, header: &Header<'_>, lines: Option<LineVoltages>) {
@@ -327,14 +301,33 @@ pub fn draw_lines<D: Target>(target: &mut D, header: &Header<'_>, lines: Option<
     }
     draw_header(target, header);
     let value = |mv| line_volts(lines, mv);
-    volt_cards(
-        target,
-        &[
-            (DP_CARD, YELLOW, "D+", value(|l| l.dp_mv)),
-            (DM_CARD, CYAN, "D-", value(|l| l.dm_mv)),
-            (CC1_CARD, GREEN, "CC1", value(|l| l.cc1_mv)),
-            (CC2_CARD, MAGENTA, "CC2", value(|l| l.cc2_mv)),
-        ],
-    );
+    for (index, (color, label, volts)) in [
+        (YELLOW, "D+", value(|l| l.dp_mv)),
+        (CYAN, "D-", value(|l| l.dm_mv)),
+        (GREEN, "CC1", value(|l| l.cc1_mv)),
+        (MAGENTA, "CC2", value(|l| l.cc2_mv)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let x = LINES_LEFT + (index as i32 % 2) * LINES_COLUMN;
+        let y = LINES_FIRST + (index as i32 / 2) * LINES_PITCH;
+        text(
+            target,
+            &BOLD,
+            label,
+            Point::new(x, y),
+            HorizontalAlignment::Left,
+            color,
+        );
+        value_with_unit(
+            target,
+            &READING,
+            &volts,
+            "V",
+            Point::new(x + LINES_VALUE, y),
+            color,
+        );
+    }
     hint(target, header, "< > tabs  approximate");
 }

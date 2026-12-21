@@ -2,7 +2,8 @@
 //! has. The first that applies wins: this meter's own Quick Charge, SCP,
 //! FCP or AFC output (a PD contract would have stopped it), PD, Quick
 //! Charge or FCP/SCP data another device drives, register-verified SCP at
-//! the default output, a Type-C current above default, a D+/D− signature,
+//! the default output, a raised VBUS in passthrough (a PD contract the
+//! sniffer did not hear), a Type-C current above default, a D+/D− signature,
 //! the BC1.2 short the Quick Charge test found, then the Type-C default.
 
 use crate::line_adc::LineVoltages;
@@ -32,6 +33,9 @@ pub struct Sources<'a> {
     pub vbus_mv: Option<u32>,
 }
 
+/// VBUS above USB's 5 V range (5.5 V, USB PD vSafe5V) with a rounding margin.
+const PD_UNHEARD_MIN_MV: u16 = 6_000;
+
 /// The protocol the overview names, in the order the module docs give.
 pub fn identify(sources: &Sources<'_>) -> Protocol {
     let observation = sources.observation;
@@ -60,6 +64,13 @@ pub fn identify(sources: &Sources<'_>) -> Protocol {
                 .is_some_and(|mv| DEFAULT_VBUS_MV.contains(&mv));
             (sources.scp == Some(ScpFindings::Confirmed) && at_default)
                 .then_some(Protocol::ScpDetected)
+        })
+        .or_else(|| {
+            // Passthrough after a negotiation it did not hear: VBUS above
+            // 5 V's range is a PD contract, whatever Rp now says.
+            let mv = sources.vbus_mv.and_then(|mv| u16::try_from(mv).ok())?;
+            (observation.sniff.is_some() && mv > PD_UNHEARD_MIN_MV)
+                .then_some(Protocol::PdUnheard { mv })
         })
         .or(type_c.filter(|protocol| *protocol != Protocol::TypeC { ma: 0 }))
         .or_else(|| {

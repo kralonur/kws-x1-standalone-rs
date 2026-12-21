@@ -63,6 +63,7 @@ fn protocol(values: &mut Values, protocol: Protocol) {
         Protocol::Afc { mv } => (13, 0, mv, 0),
         Protocol::Dcp(dcp) => (14, dcp as u8, 0, 0),
         Protocol::Bc12 => (15, 0, 0, 0),
+        Protocol::PdUnheard { mv } => (16, 0, mv, 0),
     };
     values.u8(tag).u8(x).u16(a).u16(b);
 }

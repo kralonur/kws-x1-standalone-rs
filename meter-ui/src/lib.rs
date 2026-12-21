@@ -59,10 +59,6 @@ const ROW: FontRenderer =
 /// 8-row capitals, so the same text fits where ProFont's did.
 const PLAIN: FontRenderer =
     FontRenderer::new::<fonts::u8g2_font_t0_12b_mr>().with_ignore_unknown_chars(true);
-/// Outlined cards' labels: Nokia Small, proportional, so its digits are
-/// narrow.
-const SMALL: FontRenderer =
-    FontRenderer::new::<fonts::u8g2_font_NokiaSmallPlain_tr>().with_ignore_unknown_chars(true);
 
 const BLACK: Rgb565 = Rgb565::BLACK;
 const WHITE: Rgb565 = Rgb565::new(30, 61, 30);
@@ -174,6 +170,11 @@ pub enum Protocol {
     },
     /// The source offered PD capabilities, but no contract is known.
     PdOffer,
+    /// VBUS raised above 5 V while passthrough heard no negotiation: a PD
+    /// contract made before the sniffer listened; `mv` is VBUS.
+    PdUnheard {
+        mv: u16,
+    },
     /// Fixed PD contract; `revision` is the major PD revision (2 or 3).
     Pd {
         revision: Option<u8>,
@@ -804,7 +805,9 @@ fn protocol_badge(protocol: Protocol) -> (&'static str, Rgb565) {
         Protocol::Unknown => ("NONE", MUTED),
         Protocol::TypeC { ma: 0 } => ("USB", WHITE),
         Protocol::TypeC { .. } => ("TYPE-C", WHITE),
-        Protocol::PdOffer | Protocol::Pd { revision: None, .. } => ("PD", PD_ACCENT),
+        Protocol::PdOffer | Protocol::PdUnheard { .. } | Protocol::Pd { revision: None, .. } => {
+            ("PD", PD_ACCENT)
+        }
         Protocol::Pd {
             revision: Some(3), ..
         } => ("PD 3.x", PD_ACCENT),
@@ -843,35 +846,25 @@ fn level_color(mv: u16) -> Rgb565 {
 const PAD: i32 = 5;
 const CONTENT_BOTTOM: i32 = HINT_BASELINE - PLAIN_INK - 3;
 /// Rows the fonts ink above their baseline, measured by rendering them:
-/// `PLAIN` capitals and digits, `SMALL`, `READING` and
-/// `POWER` digits.
+/// `PLAIN` capitals and digits, `READING` and `POWER` digits.
 const PLAIN_INK: i32 = 8;
-const SMALL_INK: i32 = 7;
 const READING_INK: i32 = 19;
 const POWER_INK: i32 = 27;
 
-/// Outlined cards, on the overview, lines and energy pages: an outline in
-/// the card's colour on the bare background, with its label in `SMALL`
+/// Outlined cards, on the PD trigger pages: an outline in
+/// the card's colour on the bare background, with its label in `PLAIN`
 /// sitting on the top edge, the edge running through the label's middle
 /// and cut away round it. The first label's ink starts just under the
 /// header rule, the next label's 2 clear rows under the cards above.
 const OUTLINED_GAP: i32 = 2;
 /// Rows of label ink above and below a card's top edge.
-const LABEL_ABOVE_EDGE: i32 = SMALL_INK / 2;
-const LABEL_BELOW_EDGE: i32 = SMALL_INK - LABEL_ABOVE_EDGE;
+const LABEL_ABOVE_EDGE: i32 = PLAIN_INK / 2;
+const LABEL_BELOW_EDGE: i32 = PLAIN_INK - LABEL_ABOVE_EDGE;
 const OUTLINED_TOP: i32 = HEADER_RULE_Y + 2 + LABEL_ABOVE_EDGE;
 /// A label's left edge, from its card's.
 const OUTLINED_LABEL_LEFT: i32 = PAD + 2;
 /// Rows from one outlined card's bottom to the next one's top edge.
 const OUTLINED_SPACING: i32 = OUTLINED_GAP + LABEL_ABOVE_EDGE;
-/// The height of `rows` outlined cards filling the page, and the top edge
-/// of the card `row` rows down.
-const fn outlined_height(rows: i32) -> u32 {
-    ((CONTENT_BOTTOM + 1 - OUTLINED_TOP - (rows - 1) * OUTLINED_SPACING) / rows) as u32
-}
-const fn outlined_top(row: i32, height: u32) -> i32 {
-    OUTLINED_TOP + row * (height as i32 + OUTLINED_SPACING)
-}
 /// The baseline, under an outlined card's top edge, of an `ink` row value
 /// centred between the label's lower half and the bottom edge.
 const fn outlined_value(height: u32, ink: i32) -> i32 {
@@ -980,13 +973,13 @@ fn labelled_outline<D: Target>(
         target,
         Rectangle::new(
             Point::new(left - 2, area.top_left.y),
-            Size::new((width(&SMALL, label) + 4) as u32, 1),
+            Size::new((width(&PLAIN, label) + 4) as u32, 1),
         ),
         BLACK,
     );
     text(
         target,
-        &SMALL,
+        &PLAIN,
         label,
         Point::new(left, area.top_left.y + LABEL_BELOW_EDGE),
         HorizontalAlignment::Left,

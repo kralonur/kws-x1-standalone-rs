@@ -330,7 +330,7 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
             );
         }
         // Place peak numbers next to their bars and stack nearby labels.
-        let digit_font = if large { &ROW } else { &SMALL };
+        let digit_font = if large { &ROW } else { &PLAIN };
         let mut placed = [(0, 0, 0); spectrum::PEAKS];
         for (index, position) in spectrum.peaks.iter().enumerate() {
             let Some(position) = *position else { break };
@@ -359,7 +359,7 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
                 target,
                 digit_font,
                 digit,
-                Point::new(x, bottom - 2 - row * if large { 12 } else { SMALL_INK + 2 }),
+                Point::new(x, bottom - 2 - row * if large { 12 } else { PLAIN_INK + 2 }),
                 alignment,
                 SPECTRUM_LABEL,
             );

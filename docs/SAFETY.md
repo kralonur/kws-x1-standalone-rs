@@ -107,6 +107,14 @@ and CC2 when one line reads in the Rd range (0.25-2.0 V) and the other
 below 0.15 V or above 2.3 V, so the controller's measure switches never
 toggle while source and sink negotiate; otherwise it measures both CCs
 with the controller as before.
+A VBUS dip can reset the MCU while the controller keeps its registers. When
+every register reads as the sniffer left it (released baseline, SWITCHES0
+measuring one CC, POWER 0x07), passthrough writes nothing: Rd is already off,
+and the sniffer resumes on that CC from its flush.
+When both CCs read in the Rd range (a source with Rp on both pins and a sink
+with Rd on both), the sniffer starts on CC1 and, until a message arrives,
+moves its SWITCHES0 measure bit to the other CC every 12 s, between
+messages, verifying the configuration after each move.
 The hold diagnostic keeps Rd but does not start the policy engine.
 
 A boot into a saved silent mode stops the sink after the CC check: verified

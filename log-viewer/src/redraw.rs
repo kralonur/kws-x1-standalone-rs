@@ -255,6 +255,7 @@ mod values {
                 *[Dcp::Divider1, Dcp::Divider2, Dcp::Divider3, Dcp::Bias1V2].get(usize::from(x))?,
             ),
             15 => Protocol::Bc12,
+            16 => Protocol::PdUnheard { mv: a },
             _ => return None,
         })
     }

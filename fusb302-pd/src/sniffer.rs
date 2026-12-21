@@ -287,6 +287,32 @@ impl ActiveSniffer {
         self.stopped = false;
         Ok(status & status1::FIFOS_AND_FAULTS != status1::IDLE)
     }
+    /// Listen on the other CC instead: SWITCHES0's measure bit, written and
+    /// the configuration verified. For a port whose two CCs read alike, until
+    /// traffic shows which one carries it.
+    pub async fn switch_cc<B: I2c>(&mut self, bus: &mut B) -> Result<(), Error<B::Error>> {
+        if self.stopped {
+            return Err(Error::Stopped);
+        }
+        self.stopped = true;
+        let other = 3 - self.selected;
+        pd_cc::write_checked(
+            bus,
+            Setting::Switches0(if other == 1 {
+                switches0::MEAS_CC1
+            } else {
+                switches0::MEAS_CC2
+            }),
+        )
+        .await
+        .map_err(Error::Config)?;
+        self.selected = other;
+        if let Some((register, value)) = mismatch(bus, listening(self.baseline, other)).await? {
+            return Err(Error::Drift { register, value });
+        }
+        self.stopped = false;
+        Ok(())
+    }
     /// Read-only re-check of the 11 configuration bytes against the listening set.
     pub async fn check<B: I2c>(&mut self, bus: &mut B) -> Result<(), Error<B::Error>> {
         if self.stopped {
