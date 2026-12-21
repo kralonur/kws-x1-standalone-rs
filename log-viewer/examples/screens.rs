@@ -512,6 +512,41 @@ fn graph_volts(canvas: &mut Canvas) -> Result<()> {
     Ok(())
 }
 
+fn graph_current(canvas: &mut Canvas) -> Result<()> {
+    let mut history = History::default();
+    for i in 0..=120 {
+        let ma = if i < 40 {
+            500
+        } else if i < 75 {
+            3000
+        } else {
+            1245
+        };
+        history.sample(
+            i * 1000,
+            Some(Sample {
+                mv: 9000,
+                ma,
+                mw: u32::from(ma) * 9,
+            }),
+        );
+    }
+    let mut strip = Vec::new();
+    ui::draw_graph(
+        canvas,
+        &tabs(Tab::Graph, Level::Tabs, false, &mut strip),
+        &history,
+        GraphView {
+            trace: GraphTrace::Current,
+            window: GraphWindow::Min2,
+            focus: None,
+            reset_hold: 0,
+        },
+        120_000,
+    );
+    Ok(())
+}
+
 fn graph_ten_seconds(canvas: &mut Canvas) -> Result<()> {
     graph_seconds(canvas, GraphWindow::Sec10)
 }
@@ -538,7 +573,14 @@ fn three_hour_history() -> History {
             }),
         );
     }
-    history.sample(10_800_000, None);
+    history.sample(
+        10_800_000,
+        Some(Sample {
+            mv: 15000,
+            ma: 101,
+            mw: 1515,
+        }),
+    );
     history
 }
 
@@ -620,6 +662,7 @@ fn scope_graph(
         },
         now,
         ui::GraphTools {
+            live: history.live(),
             zoom: trace == GraphTrace::Voltage,
             cursors: focus.map(|_| (&frozen, cursors)),
         },
@@ -1467,6 +1510,7 @@ fn main() -> Result<()> {
         ("energy_screen", energy),
         ("graph_screen", graph),
         ("graph_volts", graph_volts),
+        ("graph_current", graph_current),
         ("cursor_a", cursor_a),
         ("cursor_b", cursor_b),
         ("cursor_3h", cursor_long),
@@ -2344,6 +2388,58 @@ mod tests {
         assert!(!fft.0[55 * 240..100 * 240].contains(&trace));
     }
 
+    #[test]
+    fn graph_readout_follows_trace_and_marks_live_cursor_values() {
+        for (page, expected) in [
+            (graph_volts as Draw, "9.000V"),
+            (voltage_zoom, "5.029V"),
+            (graph_current, "1.245A"),
+            (graph_three_hours, "1.515W"),
+            (cursor_long, "NOW 1.515W"),
+            (cursor_b, "NOW 5.029V"),
+            (graph, "--W"),
+        ] {
+            let text = drawn_text(page, 0);
+            assert!(text.contains(expected), "missing {expected} in {text}");
+        }
+    }
+
+    #[test]
+    fn graph_readout_keeps_long_values_between_tabs_and_dots() {
+        let h = History::default();
+        let data = firmware_core::power_history::Frozen::default();
+        for trace in GraphTrace::ALL {
+            for cursor in [false, true] {
+                let mut canvas = Canvas::new();
+                let mut strip = Vec::new();
+                ui::draw_scope(
+                    &mut canvas,
+                    &tabs(Tab::Graph, Level::Page, true, &mut strip),
+                    &h,
+                    GraphView {
+                        trace,
+                        window: GraphWindow::Hour3,
+                        focus: cursor.then_some(firmware_core::buttons::GraphFocus::CursorB),
+                        reset_hold: 0,
+                    },
+                    0,
+                    ui::GraphTools {
+                        live: Some(Sample {
+                            mv: 48000,
+                            ma: 17224,
+                            mw: 826752,
+                        }),
+                        zoom: false,
+                        cursors: cursor.then_some((&data, Default::default())),
+                    },
+                );
+                let ink = |x: usize| (0..20).any(|y| canvas.0[y * 240 + x] != Rgb565::BLACK);
+                assert!(!(112..117).any(ink));
+                assert!((117..200).any(ink));
+                assert!(!(200..206).any(ink));
+            }
+        }
+    }
     #[test]
     fn graph_has_96_rows_and_stats_uses_the_same_window() {
         let mut canvas = Canvas::new();

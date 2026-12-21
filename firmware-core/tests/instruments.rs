@@ -200,3 +200,40 @@ fn fft_uses_common_gain_and_discards_old_peaks_after_reset_or_retime() {
     assert_eq!(reset.peaks[0], Some(200 * 16));
     assert_eq!(reset.bars, reset.envelope);
 }
+
+#[test]
+fn graph_header_uses_fresh_values_and_clears_on_missing_input() {
+    let mut d = GraphReadout::default();
+    let mut h = History::default();
+    let a = Some(Sample {
+        mv: 9000,
+        ma: 3000,
+        mw: 27000,
+    });
+    let b = Some(Sample {
+        mv: 5000,
+        ma: 1000,
+        mw: 5000,
+    });
+    h.sample(10, a);
+    assert!(d.update(10, h.live(), GraphTrace::Voltage));
+    h.sample(120, b);
+    assert_eq!(h.live(), b);
+    assert_eq!(h.recent(GraphWindow::Sec10).last().flatten(), a);
+    assert!(!d.update(120, h.live(), GraphTrace::Voltage));
+    assert_eq!(d.sample, a);
+    assert!(d.update(250, h.live(), GraphTrace::Voltage));
+    assert_eq!(d.sample, b);
+    assert!(d.update(280, None, GraphTrace::Voltage));
+    assert_eq!(d.sample, None);
+    assert!(d.update(300, b, GraphTrace::Voltage));
+    let c = Some(Sample {
+        mv: 5000,
+        ma: 2000,
+        mw: 10000,
+    });
+    assert!(!d.update(500, c, GraphTrace::Voltage));
+    assert_eq!(d.sample, c);
+    assert!(d.update(750, b, GraphTrace::Current));
+    assert!(d.update(1000, a, GraphTrace::Power));
+}

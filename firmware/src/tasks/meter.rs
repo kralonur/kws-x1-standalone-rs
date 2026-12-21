@@ -206,6 +206,8 @@ pub async fn meter_task(
     // reset hold on the graph clears it.
     let mut power_history = History::default();
     #[cfg(not(feature = "charging-logs"))]
+    let mut graph_readout = power_history::GraphReadout::default();
+    #[cfg(not(feature = "charging-logs"))]
     let mut frozen = power_history::Frozen::default();
     #[cfg(not(feature = "charging-logs"))]
     let mut dips = firmware_core::dips::Detector::default();
@@ -331,6 +333,10 @@ pub async fn meter_task(
         if input.graph_reset != graph_reset {
             graph_reset = input.graph_reset;
             power_history = History::default();
+            #[cfg(not(feature = "charging-logs"))]
+            {
+                graph_readout = power_history::GraphReadout::default();
+            }
         }
         #[cfg(not(feature = "charging-logs"))]
         let inspecting = matches!(
@@ -430,6 +436,12 @@ pub async fn meter_task(
                     mw: reading.mw(),
                 }),
             );
+            #[cfg(not(feature = "charging-logs"))]
+            {
+                let new_value =
+                    graph_readout.update(read_ms, power_history.live(), input.graph_trace);
+                dirty |= new_value && matches!(view, View::Graph(_));
+            }
             // Refresh fast graphs and their live readings on each meter poll.
             #[cfg(feature = "charging-logs")]
             let live_graph = true;
@@ -605,6 +617,8 @@ pub async fn meter_task(
                     peaks,
                     power_history: &power_history,
                     #[cfg(not(feature = "charging-logs"))]
+                    graph_live: graph_readout.sample,
+                    #[cfg(not(feature = "charging-logs"))]
                     dips: &dips,
                     #[cfg(not(feature = "charging-logs"))]
                     frozen: inspecting.then_some(&frozen),
@@ -661,6 +675,8 @@ struct FrameState<'a> {
     last_raw_i: Option<u16>,
     peaks: ui::Peaks,
     power_history: &'a History,
+    #[cfg(not(feature = "charging-logs"))]
+    graph_live: Option<power_history::Sample>,
     #[cfg(not(feature = "charging-logs"))]
     dips: &'a firmware_core::dips::Detector,
     #[cfg(not(feature = "charging-logs"))]
@@ -768,6 +784,7 @@ fn draw_view(
                 Instant::now().as_millis(),
                 #[cfg(not(feature = "charging-logs"))]
                 ui::GraphTools {
+                    live: state.graph_live,
                     zoom: input.voltage_zoom,
                     cursors: state.frozen.map(|data| (data, input.cursors)),
                 },

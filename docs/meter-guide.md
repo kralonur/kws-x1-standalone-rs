@@ -523,6 +523,12 @@ live Graph tab to erase history. A restart also clears it.
 
 **Lite controls**
 
+The top strip follows the selected trace in its own colour. It shows live
+voltage (also in ZOOM), current magnitude or power to three decimal places.
+Updates are paced at about four per second, independent of the window's
+peaks and averages. Dashes indicate missing data. With A/B cursors open,
+NOW marks the live reading while the trace and cursor values stay frozen.
+
 Choose ZOOM next to voltage to fit the vertical axis to the visible voltage
 range. The label shows both limits. The minimum span is 200 mV.
 

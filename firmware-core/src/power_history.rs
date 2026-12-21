@@ -312,6 +312,11 @@ impl History {
         self.at((self.head + SECONDS - 1) % SECONDS)
     }
 
+    /// Most recent poll, before peak selection or averaging in any window.
+    pub fn live(&self) -> Option<Sample> {
+        self.live
+    }
+
     pub fn now(&self, window: GraphWindow) -> Option<Sample> {
         if window.fast() {
             self.live
@@ -322,6 +327,29 @@ impl History {
 
     pub fn max(&self, window: GraphWindow) -> Option<Sample> {
         self.recent(window).flatten().reduce(peaks)
+    }
+}
+
+#[cfg(not(feature = "charging-logs"))]
+#[derive(Default)]
+pub struct GraphReadout {
+    tick: u64,
+    pub sample: Option<Sample>,
+}
+
+#[cfg(not(feature = "charging-logs"))]
+impl GraphReadout {
+    /// Latch all three quantities together at about 4 Hz. A lost reading
+    /// clears the header immediately, even with a frozen or very slow plot.
+    pub fn update(&mut self, ms: u64, latest: Option<Sample>, trace: GraphTrace) -> bool {
+        let tick = ms / 250;
+        if tick == self.tick && self.sample.is_some() == latest.is_some() {
+            return false;
+        }
+        self.tick = tick;
+        let old = self.sample;
+        self.sample = latest;
+        old.map(|s| trace.value(s)) != latest.map(|s| trace.value(s))
     }
 }
 

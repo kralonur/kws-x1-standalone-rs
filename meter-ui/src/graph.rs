@@ -186,6 +186,7 @@ pub struct GraphView {
 #[cfg(not(feature = "charging-logs"))]
 #[derive(Default)]
 pub struct GraphTools<'a> {
+    pub live: Option<Sample>,
     pub zoom: bool,
     pub cursors: Option<(
         &'a firmware_core::power_history::Frozen,
@@ -297,7 +298,10 @@ pub fn draw_graph<D: Target>(
         view,
         now_ms,
         #[cfg(not(feature = "charging-logs"))]
-        GraphTools::default(),
+        GraphTools {
+            live: history.live(),
+            ..GraphTools::default()
+        },
     )
 }
 
@@ -354,6 +358,29 @@ pub fn draw_scope<D: Target>(
         GraphTrace::Voltage => (VOLTS, VOLTS_TINT),
         GraphTrace::Current => (AMPS, AMPS_TINT),
     };
+    #[cfg(not(feature = "charging-logs"))]
+    {
+        // The GRAPH strip ends at x=111 and the group dots start at x=206.
+        // NOW distinguishes live values from A/B on the frozen trace.
+        let label = if frozen.is_some() {
+            Label::starting(b"NOW ")
+        } else {
+            Label::new()
+        };
+        let value = match tools.live {
+            Some(sample) => label.fixed(trace.value(sample), 3),
+            None => label.push(b"--"),
+        }
+        .push(trace.unit().as_bytes());
+        text(
+            target,
+            fit_text(value.len, 80),
+            value.as_str(),
+            Point::new(199, TITLE_BASELINE),
+            HorizontalAlignment::Right,
+            if tools.live.is_some() { color } else { MUTED },
+        );
+    }
     #[cfg(feature = "charging-logs")]
     let scale = graph_scale(max.map_or(0, |max| trace.value(max)));
     #[cfg(not(feature = "charging-logs"))]
