@@ -214,7 +214,6 @@ pub fn draw_graph<D: Target>(
         );
     }
 
-    let large = firmware_core::buttons::large_text();
     let bottom = if full { FULL_BOTTOM } else { CONTENT_BOTTOM };
     // The overview's colours for each quantity.
     let (color, tint) = match trace {
@@ -250,7 +249,6 @@ pub fn draw_graph<D: Target>(
     // Scale, trace and window share one line above the top grid line: use
     // the largest face that fits them, counting two characters for the gaps.
     let font = fit_text(
-        large,
         axis.len + named.len + span.len + 2,
         (PLOT_RIGHT - PLOT_LEFT - 2) as usize,
     );

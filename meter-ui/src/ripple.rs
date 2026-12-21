@@ -26,7 +26,6 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
     use firmware_core::spectrum::{self, FULL_HEIGHT};
     // Peak frequencies show tenths of a kHz below 100 kHz, whole kHz above.
     const KILO_HZ_DECIMALS_BELOW: u32 = 100_000;
-    let large = firmware_core::buttons::large_text();
     let full = page.focus.is_none()
         && matches!(
             header,
@@ -92,7 +91,7 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
         // Seven monitor tabs end by x=120, group dots start at x=206.
         text(
             target,
-            if large { &BOLD } else { &PLAIN },
+            &BOLD,
             status,
             Point::new(199, TITLE_BASELINE),
             HorizontalAlignment::Right,
@@ -127,7 +126,7 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
         };
         text(
             target,
-            if large { &BOLD } else { &PLAIN },
+            &BOLD,
             rms.as_str(),
             Point::new(RIGHT, value_y - 1),
             HorizontalAlignment::Right,
@@ -141,7 +140,7 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
                 .push(b"A"),
             None => Label::starting(b"--V --A"),
         };
-        let font = fit_text(large, bus.len + capture.len, 212);
+        let font = fit_text(bus.len + capture.len, 212);
         text(
             target,
             font,
@@ -193,7 +192,6 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
         };
         let timebase = setting(timebase.as_str(), RippleFocus::Time);
         let font = fit_text(
-            large,
             capture.len + scale.len + timebase.len,
             (RIGHT - LEFT - 8) as usize,
         );
@@ -324,7 +322,7 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
             }
             text(
                 target,
-                if large { &BOLD } else { &PLAIN },
+                &BOLD,
                 peaks.as_str(),
                 Point::new(RIGHT - 2, 51),
                 HorizontalAlignment::Right,
@@ -332,7 +330,7 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
             );
         }
         // Place peak numbers next to their bars and stack nearby labels.
-        let digit_font = if large { &ROW } else { &PLAIN };
+        let digit_font = &ROW;
         let mut placed = [(0, 0, 0); spectrum::PEAKS];
         for (index, position) in spectrum.peaks.iter().enumerate() {
             let Some(position) = *position else { break };
@@ -353,10 +351,7 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
                 target,
                 digit_font,
                 digit,
-                Point::new(
-                    left,
-                    bottom - 2 - row * if large { 12 } else { PLAIN_INK + 2 },
-                ),
+                Point::new(left, bottom - 2 - row * 12),
                 HorizontalAlignment::Left,
                 SPECTRUM_LABEL,
             );

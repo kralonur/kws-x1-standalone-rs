@@ -85,8 +85,7 @@ pub fn draw_meter<D: Target>(target: &mut D, header: &Header<'_>, meter: &Meter)
     // The peaks are still kept, and saved with snapshots, but not shown.
     let (badge, color) = protocol_badge(meter.protocol);
     let status = status(meter.protocol, meter.cc);
-    let large = firmware_core::buttons::large_text();
-    let font = fit_text(large, badge.len() + status.len, 164);
+    let font = fit_text(badge.len() + status.len, 164);
     let badge_end = text(
         target,
         font,

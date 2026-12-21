@@ -1886,13 +1886,13 @@ mod tests {
     }
 
     #[test]
-    fn settings_show_the_text_size_row_above_the_hint() {
+    fn settings_end_with_charging_logs_above_the_hint() {
         let text = drawn_text(settings, 1 << 2);
         assert!(
-            text.contains("TEXT SIZE") && text.contains("LARGE"),
+            text.contains("CHARGING LOGS") && !text.contains("TEXT SIZE"),
             "{text}"
         );
-        // The seventh row's ink ends before the hint's starts.
+        // The sixth row ends before the hint starts.
         let mut canvas = Canvas::new();
         settings(&mut canvas).unwrap();
         let blank = |y: usize| {
@@ -1900,7 +1900,7 @@ mod tests {
                 .iter()
                 .all(|&c| c == Rgb565::BLACK)
         };
-        assert!(!blank(115) && (118..=123).any(blank) && !blank(128));
+        assert!(!blank(114) && (116..=120).all(blank) && !blank(128));
     }
 
     // A section's rows share one face, picked by its longest row: a short

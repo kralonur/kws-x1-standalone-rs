@@ -16,19 +16,6 @@ use qc_protocol::detect::Report;
 use qc_protocol::qc2::Voltage;
 use qc_protocol::qc3::{MIN_MV, STEP_MV};
 
-// KWS-X1 Large: the text size the UI draws with. The firmware's button task
-// sets it from the saved settings at start; the TEXT SIZE row switches it.
-static LARGE_TEXT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
-
-pub fn large_text() -> bool {
-    LARGE_TEXT.load(core::sync::atomic::Ordering::Relaxed)
-}
-
-/// Draw with LARGE text (`large`) or NORMAL from now on.
-pub fn set_large_text(large: bool) {
-    LARGE_TEXT.store(large, core::sync::atomic::Ordering::Relaxed);
-}
-
 pub const COUNT: usize = 4;
 /// Pin identifiers, matching the original configuration.
 pub const PINS: [&str; COUNT] = ["PB2", "PB10", "PH0", "PC14"];
@@ -2020,12 +2007,6 @@ impl Navigation {
             Page::Open(open @ (Open::Qc3 | Open::Detail { .. } | Open::Graph(_))) => {
                 (Page::Tabs(open.tab()), None)
             }
-            // A two-way choice: OK switches it, staying on the row.
-            page @ Page::Settings(SettingsFocus::Row(Item::TextSize)) => {
-                input.settings.large_text = !input.settings.large_text;
-                set_large_text(input.settings.large_text);
-                (page, None)
-            }
             Page::Settings(SettingsFocus::Row(item)) => (
                 Page::Settings(match item {
                     Item::Brightness => SettingsFocus::Brightness,
@@ -2036,7 +2017,6 @@ impl Navigation {
                         SettingsFocus::Calibrate(Wizard::new(input.settings.calibration))
                     }
                     Item::ChargingLogs => SettingsFocus::Logs(LogFocus::Recording),
-                    Item::TextSize => SettingsFocus::Row(item),
                 }),
                 None,
             ),
@@ -2070,48 +2050,21 @@ impl Navigation {
 }
 
 #[cfg(test)]
-mod large_text_tests {
+mod settings_navigation_tests {
     use super::*;
 
-    /// A short OK: pressed, then released, with no PD command either way.
-    fn short_ok(nav: &mut Navigation) {
-        for buttons in [OK, 0] {
-            for _ in 0..DEFAULT_THRESHOLD {
-                assert!(nav.update(buttons).1.is_none());
-            }
-        }
-    }
-
-    // The only test that writes the global size, so tests in parallel
-    // cannot change it under the assertions.
     #[test]
-    fn text_size_row_switches_the_size_and_keeps_it_in_settings() {
-        let row = Page::Settings(SettingsFocus::Row(Item::TextSize));
-        let mut nav = Navigation::new(row, Settings::default());
-        set_large_text(true);
-        for large in [false, true] {
-            short_ok(&mut nav);
-            assert_eq!(nav.input.page, row);
-            assert_eq!(nav.input.settings.large_text, large);
-            assert_eq!(large_text(), large);
-            // Only the size changes, so only its record is saved.
-            assert_eq!(
-                nav.input.settings,
-                Settings {
-                    large_text: large,
-                    ..Settings::default()
+    fn last_settings_row_wraps_without_changing_settings() {
+        let row = |item| Page::Settings(SettingsFocus::Row(item));
+        let mut nav = Navigation::new(row(Item::ChargingLogs), Settings::default());
+        for (key, expected) in [(RIGHT, Item::Brightness), (LEFT, Item::ChargingLogs)] {
+            for buttons in [key, 0] {
+                for _ in 0..DEFAULT_THRESHOLD {
+                    assert!(nav.update(buttons).1.is_none());
                 }
-            );
+            }
+            assert_eq!(nav.input.page, row(expected));
+            assert_eq!(nav.input.settings, Settings::default());
         }
-        // Holding OK on BRIGHTNESS no longer switches it.
-        let row = Page::Settings(SettingsFocus::Row(Item::Brightness));
-        let mut nav = Navigation::new(row, Settings::default());
-        for _ in 0..(2 * LONG_OK_SAMPLES) {
-            assert!(nav.update(OK).1.is_none());
-        }
-        for _ in 0..DEFAULT_THRESHOLD {
-            assert!(nav.update(0).1.is_none());
-        }
-        assert!(large_text() && nav.input.settings.large_text);
     }
 }

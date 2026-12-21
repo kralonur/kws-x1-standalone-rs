@@ -109,26 +109,6 @@ impl TimerMode {
     }
 }
 
-/// Text size record: tag in the top byte and NORMAL in bit 16; LARGE, the
-/// default, is zero. Like the timer mode, a record of its own beside the
-/// settings word, which older builds skip.
-const TEXT_RECORD_TAG: u32 = 0x54;
-const TEXT_NORMAL_SHIFT: u32 = 16;
-/// Every bit but the tag and the size, which a record keeps zero.
-const TEXT_UNUSED_MASK: u32 = !(0xff << 24 | 1 << TEXT_NORMAL_SHIFT);
-
-/// The flash record keeping the text size, `large` or normal.
-pub fn text_size_record(large: bool) -> u32 {
-    TEXT_RECORD_TAG << 24 | u32::from(!large) << TEXT_NORMAL_SHIFT
-}
-
-/// Unpack [`text_size_record`]: whether text is large, or `None` unless
-/// `word` is one.
-pub fn read_text_size(word: u32) -> Option<bool> {
-    (word >> 24 == TEXT_RECORD_TAG && word & TEXT_UNUSED_MASK == 0)
-        .then_some(word >> TEXT_NORMAL_SHIFT & 1 == 0)
-}
-
 /// Screen orientation: follow the tilt sensor, or stay fixed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Rotation {
@@ -539,9 +519,6 @@ pub struct Settings {
     pub resume: Option<Screen>,
     /// Record on normal boots until the user presses Stop.
     pub log_enabled: bool,
-    /// LARGE text (the default) or NORMAL; kept in a record of its own
-    /// ([`text_size_record`]), which [`Self::encode`] leaves out.
-    pub large_text: bool,
     /// Kept in records of its own beside the settings word
     /// ([`Calibration::records`]); [`Self::encode`] leaves it out.
     pub calibration: Calibration,
@@ -562,7 +539,6 @@ impl Default for Settings {
             afc_findings: None,
             resume: None,
             log_enabled: false,
-            large_text: true,
             calibration: Calibration::default(),
         }
     }
@@ -723,7 +699,6 @@ impl Settings {
             afc_findings: None,
             resume,
             log_enabled: word >> 24 == LOG_ENABLED_TAG,
-            large_text: true,
             calibration: Calibration::default(),
         })
     }
@@ -739,19 +714,16 @@ pub enum Item {
     TimerMode,
     Calibration,
     ChargingLogs,
-    /// Last, so snapshots keep the other rows' numbers.
-    TextSize,
 }
 
 impl Item {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 6] = [
         Self::Brightness,
         Self::Rotation,
         Self::EnergyMemory,
         Self::TimerMode,
         Self::Calibration,
         Self::ChargingLogs,
-        Self::TextSize,
     ];
 }
 

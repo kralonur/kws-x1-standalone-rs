@@ -41,11 +41,7 @@ pub(super) fn selector_row<D: Target>(
     for (detail, x) in details.into_iter().zip(ROW_DETAILS_X) {
         text(
             target,
-            if firmware_core::buttons::large_text() && detail.len() <= 5 {
-                &BOLD
-            } else {
-                &PLAIN
-            },
+            if detail.len() <= 5 { &BOLD } else { &PLAIN },
             detail,
             Point::new(x, baseline),
             HorizontalAlignment::Left,
@@ -146,7 +142,7 @@ const VIEW_ONLY: &str = "< > tabs  waiting for offer";
 /// filling the rest, and the output card along the bottom, shaped like the
 /// overview's protocol strip.
 const RANGE_LINES: usize = 2;
-const RANGE_PITCH: i32 = PLAIN_INK + 2;
+const RANGE_PITCH: i32 = 13;
 const RANGE_BASELINE: i32 = OUTLINED_TOP + STRIP_VALUE;
 const OUTPUT_CARD: Rectangle = Rectangle::new(
     Point::new(4, CONTENT_BOTTOM + 1 - STRIP_HEIGHT as i32),
@@ -168,20 +164,17 @@ fn draw_range_card<D: Target>(
     shown: &[Option<Label>; RANGE_LINES],
 ) -> (Rectangle, Rectangle) {
     let count = shown.iter().flatten().count().max(1) as i32;
-    let large = firmware_core::buttons::large_text();
-    let extra = if large { 2 } else { 0 };
-    let pitch = if large { 13 } else { RANGE_PITCH };
-    let height = STRIP_VALUE + extra + (count - 1) * pitch + OVERVIEW_PAD + 1;
+    let height = STRIP_VALUE + 2 + (count - 1) * RANGE_PITCH + OVERVIEW_PAD + 1;
     let card = Rectangle::new(Point::new(4, OUTLINED_TOP), Size::new(232, height as u32));
     outlined_card(target, card, label, color, 0);
     for (index, line) in shown.iter().flatten().enumerate() {
         text(
             target,
-            fit_text(large, line.len, 222),
+            fit_text(line.len, 222),
             line.as_str(),
             Point::new(
                 CARD_TEXT_LEFT,
-                RANGE_BASELINE + extra + pitch * index as i32,
+                RANGE_BASELINE + 2 + RANGE_PITCH * index as i32,
             ),
             HorizontalAlignment::Left,
             color,
@@ -220,9 +213,8 @@ pub(super) fn output_card<D: Target>(
     (state, color): (&str, Rgb565),
 ) {
     outlined_card(target, OUTPUT_CARD, label, color, 0);
-    let large = firmware_core::buttons::large_text();
-    let font = fit_text(large, line.len() + state.len(), 216);
-    let y = OUTPUT_BASELINE + i32::from(large);
+    let font = fit_text(line.len() + state.len(), 216);
+    let y = OUTPUT_BASELINE + 1;
     text(
         target,
         font,

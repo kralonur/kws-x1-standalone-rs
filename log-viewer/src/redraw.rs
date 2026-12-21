@@ -590,6 +590,8 @@ mod values {
                     0x81 => SettingsFocus::Rotation,
                     0x82 => SettingsFocus::EnergyMemory,
                     0x83 => SettingsFocus::TimerMode,
+                    // Earlier snapshots may point to the removed seventh row.
+                    6 => SettingsFocus::Row(Item::ChargingLogs),
                     item => SettingsFocus::Row(*Item::ALL.get(usize::from(item))?),
                 };
                 let status = *[Status::Saved, Status::NoSpace, Status::WriteFailed]

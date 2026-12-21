@@ -886,7 +886,7 @@ fn hint<D: Target>(target: &mut D, header: &Header<'_>, content: &str) {
     };
     text(
         target,
-        fit_text(firmware_core::buttons::large_text(), line.len(), 224),
+        fit_text(line.len(), 224),
         line,
         Point::new(LEFT, HINT_BASELINE),
         HorizontalAlignment::Left,
@@ -896,10 +896,10 @@ fn hint<D: Target>(target: &mut D, header: &Header<'_>, content: &str) {
 
 // Single-byte labels only. Choose among the three faces already in flash.
 // Reserve any gaps between adjacent fields before calling this.
-fn fit_text(large: bool, chars: usize, pixels: usize) -> &'static FontRenderer {
-    if large && chars * 8 <= pixels {
+fn fit_text(chars: usize, pixels: usize) -> &'static FontRenderer {
+    if chars * 8 <= pixels {
         &BOLD
-    } else if large && chars * 7 <= pixels {
+    } else if chars * 7 <= pixels {
         &ROW
     } else {
         &PLAIN
@@ -1164,7 +1164,7 @@ fn notice<D: Target>(target: &mut D, title: &str, detail: &str, color: Rgb565) {
 
 /// Settings rows: first baseline and pitch.
 const SETTINGS_BASELINE: i32 = 35;
-// Fit the sixth row above the existing save warning and footer.
+// Compact spacing on the charging logs page.
 const SETTINGS_PITCH: i32 = 14;
 /// Settings row highlight and edit frame height.
 const SETTINGS_ROW_HEIGHT: u32 = SETTINGS_PITCH as u32 + 1;

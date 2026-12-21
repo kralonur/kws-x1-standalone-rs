@@ -4,8 +4,7 @@
 
 use firmware_core::calibration::{FIELDS, Found};
 use firmware_core::settings::{
-    AfcFindings, FcpFindings, NextBoot, ScpFindings, Settings, TimerMode, read_text_size,
-    text_size_record,
+    AfcFindings, FcpFindings, NextBoot, ScpFindings, Settings, TimerMode,
 };
 use single_wire_protocols::scp::Capabilities;
 
@@ -38,9 +37,9 @@ const SCP_FIELDS: usize = 7;
 pub use firmware_core::settings::SaveStatus as Status;
 
 /// Single-word records written for `Settings`, in write order: the settings
-/// word, each calibration field, FCP findings, AFC findings, timer mode and
-/// text size.
-const SINGLES: usize = 5 + FIELDS;
+/// word, each calibration field, FCP findings, AFC findings and timer mode.
+/// Legacy text-size words (tag 0x54) are ignored as unknown records.
+const SINGLES: usize = 4 + FIELDS;
 
 /// Encode every single-word record for `settings` in write order.
 fn single_records(settings: Settings) -> [u32; SINGLES] {
@@ -50,7 +49,6 @@ fn single_records(settings: Settings) -> [u32; SINGLES] {
     records[1 + FIELDS] = FcpFindings::record(settings.fcp_findings);
     records[2 + FIELDS] = AfcFindings::record(settings.afc_findings);
     records[3 + FIELDS] = TimerMode::record(settings.timer_mode);
-    records[4 + FIELDS] = text_size_record(settings.large_text);
     records
 }
 
@@ -74,10 +72,6 @@ struct Records {
     fcp: Option<Option<FcpFindings>>,
     afc: Option<Option<AfcFindings>>,
     timer: Option<TimerMode>,
-    /// Whether text is large. Left out of [`Self::complete`]: sectors written
-    /// before this record existed lack it, and an older one could at most
-    /// bring back a text size.
-    text: Option<bool>,
 }
 
 impl Records {
@@ -95,15 +89,13 @@ impl Records {
             || self.calibration.any()
             || self.fcp.is_some()
             || self.afc.is_some()
-            || self.timer.is_some()
-            || self.text.is_some())
+            || self.timer.is_some())
         .then(|| Settings {
             calibration: self.calibration.calibration(),
             scp_ratings: self.scp_ratings,
             fcp_findings: self.fcp.flatten(),
             afc_findings: self.afc.flatten(),
             timer_mode: self.timer.unwrap_or_default(),
-            large_text: self.text.unwrap_or(true),
             ..self.settings.unwrap_or_default()
         })
     }
@@ -157,8 +149,6 @@ fn scan(base: usize, found: &mut Records) -> usize {
                     found.afc = Some(afc);
                 } else if let Some(timer) = TimerMode::read(word) {
                     found.timer = Some(timer);
-                } else if let Some(large) = read_text_size(word) {
-                    found.text = Some(large);
                 } else if let Some(settings) = Settings::decode(word) {
                     if settings.scp_findings != Some(ScpFindings::Confirmed) {
                         found.scp_ratings = None;

@@ -5,14 +5,18 @@ use firmware_core::buttons::SettingsFocus;
 use firmware_core::calibration::{Calibration, Quantity, Step, Wizard};
 use firmware_core::settings::{BRIGHTNESS_PERCENT, Item, Rotation, Settings};
 
+// Give the six rows all the available height without moving the logging page.
+const MENU_PITCH: i32 = 16;
+const MENU_HEIGHT: u32 = MENU_PITCH as u32;
+
+const _: () =
+    assert!(SETTINGS_BASELINE + (Item::ALL.len() as i32 - 1) * MENU_PITCH + 4 < HINT_BASELINE - 10);
+
 /// The frame round a settings value while Left/Right change it.
 fn value_frame<D: Target>(target: &mut D, left: i32, baseline: i32) {
     rounded_outline(
         target,
-        Rectangle::new(
-            Point::new(left, baseline - 13),
-            Size::new(78, SETTINGS_ROW_HEIGHT),
-        ),
+        Rectangle::new(Point::new(left, baseline - 13), Size::new(78, MENU_HEIGHT)),
         CORNER,
         YELLOW,
     );
@@ -35,19 +39,15 @@ pub fn draw_settings<D: Target>(
         values::record_settings(snapshot, settings, focus, save_status, reset_hold);
     }
     draw_header(target, header);
-    let large = firmware_core::buttons::large_text();
     // Rows, their cursor and their values share one face.
-    let row_font = if large { &BOLD } else { &ROW };
+    let row_font = &BOLD;
     for (index, item) in Item::ALL.into_iter().enumerate() {
-        let baseline = SETTINGS_BASELINE + index as i32 * SETTINGS_PITCH;
+        let baseline = SETTINGS_BASELINE + index as i32 * MENU_PITCH;
         let selected = item == focus.row();
         if selected && item == Item::Calibration {
             sweep(
                 target,
-                Rectangle::new(
-                    Point::new(4, baseline - 13),
-                    Size::new(232, SETTINGS_ROW_HEIGHT),
-                ),
+                Rectangle::new(Point::new(4, baseline - 13), Size::new(232, MENU_HEIGHT)),
                 reset_hold,
             );
         }
@@ -56,10 +56,7 @@ pub fn draw_settings<D: Target>(
             // highlight.
             rounded_outline(
                 target,
-                Rectangle::new(
-                    Point::new(4, baseline - 13),
-                    Size::new(232, SETTINGS_ROW_HEIGHT),
-                ),
+                Rectangle::new(Point::new(4, baseline - 13), Size::new(232, MENU_HEIGHT)),
                 CORNER,
                 if focus == SettingsFocus::Row(item) {
                     YELLOW
@@ -83,7 +80,6 @@ pub fn draw_settings<D: Target>(
             Item::TimerMode => "TIMER",
             Item::Calibration => "CALIBRATION",
             Item::ChargingLogs => "CHARGING LOGS",
-            Item::TextSize => "TEXT SIZE",
         };
         text(
             target,
@@ -160,20 +156,9 @@ pub fn draw_settings<D: Target>(
                 );
             }
             Item::ChargingLogs => {}
-            Item::TextSize => {
-                text(
-                    target,
-                    row_font,
-                    if large { "LARGE" } else { "NORMAL" },
-                    Point::new(193, baseline),
-                    HorizontalAlignment::Center,
-                    if selected { YELLOW } else { MUTED },
-                );
-            }
         }
     }
-    // A failed save stays visible instead of silently promising persistence:
-    // in place of the hint, as the seventh row takes the line above it.
+    // A failed save takes priority over the button hint.
     let warning = match save_status {
         firmware_core::settings::SaveStatus::Saved => None,
         firmware_core::settings::SaveStatus::NoSpace => Some("SETTINGS AREA FULL"),
@@ -182,7 +167,7 @@ pub fn draw_settings<D: Target>(
     if let Some(warning) = warning {
         text(
             target,
-            fit_text(large, warning.len(), (RIGHT - LEFT) as usize),
+            fit_text(warning.len(), (RIGHT - LEFT) as usize),
             warning,
             Point::new(LEFT, HINT_BASELINE),
             HorizontalAlignment::Left,
@@ -194,14 +179,6 @@ pub fn draw_settings<D: Target>(
         target,
         header,
         match focus {
-            // What OK switches to.
-            SettingsFocus::Row(Item::TextSize) => {
-                if large {
-                    "OK normal text"
-                } else {
-                    "OK large text"
-                }
-            }
             SettingsFocus::Brightness => "< > dimmer/brighter  OK done",
             SettingsFocus::Rotation => "< > rotation  OK done",
             SettingsFocus::EnergyMemory => "OK done  shorter = more wear",

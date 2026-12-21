@@ -381,6 +381,8 @@ The meter starts on **Overview** (tab `OVERVIEW` in Monitor). All five fonts
 use intermediate colours along diagonal edges, including units, menus and
 plot labels. Small text uses lighter smoothing to keep thin strokes clear.
 The grid, plotted samples and the spectrum bars are drawn separately.
+The large layout is always on. Long labels still use a smaller font when
+needed to fit. Earlier text-size preferences are ignored.
 
 - **`VOLTAGE`**: bus voltage, in volts. `--.--` until the first reading, or
   while the sensor bus is closed.
@@ -1319,8 +1321,6 @@ energy persistence, timer mode, calibration and
   below; holding OK sweeps the row and, once full, restores the factory
   values. Saved.
 - **`CHARGING LOGS`**: OK opens recording controls and log clearing.
-- **`TEXT SIZE`**: `LARGE` (default) or `NORMAL`; OK switches it, and the
-  hint names the size it switches to. Saved.
 - A failed settings save shows a storage-full or write-failure warning in
   place of the hint row.
 - **Hint row**: `< > row  OK edit  BACK exit`, then

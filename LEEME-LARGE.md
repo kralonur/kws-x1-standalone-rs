@@ -4,7 +4,7 @@ Versión experimental para el KOWSI KWS-X1, basada en el proyecto de [kralonur](
 
 ## Pantalla
 
-Arranca en **LARGE**. Desde Overview pulsa **Back** para abrir Settings. En la última fila, **TEXT SIZE**, cada **OK** alterna entre **LARGE** y **NORMAL**, y la ayuda inferior indica a qué tamaño pasará. La elección se guarda en la memoria flash, en un registro propio junto a los ajustes, y se mantiene al reiniciar. Las versiones anteriores ignoran ese registro y arrancan en LARGE.
+La interfaz usa siempre la letra grande y suaviza las cinco fuentes. Los textos largos conservan el ajuste automático para que quepan. La última fila de Settings es CHARGING LOGS. El firmware ignora la preferencia de tamaño de versiones anteriores y conserva los demás ajustes.
 
 Los textos pequeños usan la letra t0 de 12 px en negrita, de la misma familia que las de 14 y 16 px, con la «a» de dos pisos. Ocupa lo mismo que ProFont 12, la que usaba antes, por lo que todo cabe en el mismo sitio.
 
