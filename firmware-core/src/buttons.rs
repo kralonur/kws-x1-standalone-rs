@@ -150,6 +150,10 @@ impl Page {
     /// Moving between groups or tabs and the capture toggle stay one step
     /// per press, so a hold never flies past a screen or flickers a toggle.
     fn repeats(self) -> bool {
+        #[cfg(not(feature = "charging-logs"))]
+        if matches!(self, Self::Open(Open::Ripple(RippleFocus::Peak))) {
+            return false;
+        }
         !matches!(
             self,
             Self::Groups(_) | Self::Tabs(_) | Self::Open(Open::Ripple(RippleFocus::Capture))
@@ -414,6 +418,8 @@ pub enum Open {
     Detail { page: Detail, top: u16 },
     /// Left/Right change what the graph plots, or its window.
     Graph(GraphFocus),
+    #[cfg(not(feature = "charging-logs"))]
+    Dips,
     /// Left/Right change the focused ripple setting; OK focuses the next.
     Ripple(RippleFocus),
 }
@@ -432,7 +438,11 @@ impl Open {
             Self::Fcp | Self::FcpSet(_) => Tab::Fcp,
             Self::Afc | Self::AfcSet(_) => Tab::Afc,
             Self::Detail { page, top } => Tab::Detail { page, top },
+            #[cfg(not(feature = "charging-logs"))]
+            Self::Dips => Tab::Stats,
             Self::Graph(_) => Tab::Graph,
+            #[cfg(not(feature = "charging-logs"))]
+            Self::Ripple(RippleFocus::Average | RippleFocus::Peak) => Tab::Spectrum,
             Self::Ripple(_) => Tab::Ripple,
         }
     }
@@ -520,6 +530,10 @@ impl View {
 pub enum GraphFocus {
     Trace,
     Window,
+    #[cfg(not(feature = "charging-logs"))]
+    CursorA,
+    #[cfg(not(feature = "charging-logs"))]
+    CursorB,
 }
 
 /// What Left/Right change on the open ripple tab, in OK's order.
@@ -528,6 +542,10 @@ pub enum RippleFocus {
     Time,
     Scale,
     Capture,
+    #[cfg(not(feature = "charging-logs"))]
+    Average,
+    #[cfg(not(feature = "charging-logs"))]
+    Peak,
 }
 
 impl RippleFocus {
@@ -536,6 +554,10 @@ impl RippleFocus {
             Self::Time => Self::Scale,
             Self::Scale => Self::Capture,
             Self::Capture => Self::Time,
+            #[cfg(not(feature = "charging-logs"))]
+            Self::Average => Self::Peak,
+            #[cfg(not(feature = "charging-logs"))]
+            Self::Peak => Self::Average,
         }
     }
 }
@@ -908,6 +930,8 @@ impl Page {
                     top,
                     scrolling: true,
                 },
+                #[cfg(not(feature = "charging-logs"))]
+                Open::Dips => View::Stats,
                 Open::Graph(focus) => View::Graph(Some(focus)),
                 Open::Ripple(_) => View::Ripple,
             },
@@ -987,6 +1011,8 @@ pub struct Input {
     /// the graph's history or the energy totals when one changes.
     pub peaks_reset: u8,
     pub graph_reset: u8,
+    #[cfg(not(feature = "charging-logs"))]
+    pub dips_reset: u8,
     pub energy_reset: u8,
     /// How far the reset hold has swept, out of [`RESET_STEPS`]; 0 when none
     /// shows.
@@ -1015,8 +1041,14 @@ pub struct Input {
     /// What the graph plots and how far back it reaches; this boot only.
     pub graph_trace: GraphTrace,
     pub graph_window: GraphWindow,
+    #[cfg(not(feature = "charging-logs"))]
+    pub cursors: crate::power_history::Cursors,
+    #[cfg(not(feature = "charging-logs"))]
+    pub voltage_zoom: bool,
     /// Freeze only the ripple waveform/statistics; bus V/A stay live.
     pub ripple_hold: bool,
+    #[cfg(not(feature = "charging-logs"))]
+    pub fft: crate::spectrum::Options,
     /// Ripple time per division and vertical scale; this boot only.
     pub ripple_timebase: RippleTimebase,
     pub ripple_scale: RippleScale,
@@ -1054,6 +1086,8 @@ impl Input {
     fn reset_counter(&mut self) -> Option<&mut u8> {
         match self.page.tab()? {
             Tab::Overview => Some(&mut self.peaks_reset),
+            #[cfg(not(feature = "charging-logs"))]
+            Tab::Graph if matches!(self.page, Page::Open(_)) => None,
             Tab::Graph => Some(&mut self.graph_reset),
             Tab::Energy => Some(&mut self.energy_reset),
             _ => None,
@@ -1618,6 +1652,31 @@ impl<const LOGS: bool> Navigation<LOGS> {
     /// What a long OK does here: `None` when the page has no long OK, else
     /// the PD command it sends, if any.
     fn long_ok(&mut self) -> Option<Option<PdCommand>> {
+        #[cfg(not(feature = "charging-logs"))]
+        if self.input.page == Page::Tabs(Tab::Stats) {
+            return Some(None);
+        }
+        #[cfg(not(feature = "charging-logs"))]
+        if self.input.page == Page::Open(Open::Dips) {
+            self.input.dips_reset = self.input.dips_reset.wrapping_add(1);
+            return Some(None);
+        }
+        #[cfg(not(feature = "charging-logs"))]
+        if let Page::Open(Open::Graph(focus)) = self.input.page {
+            if matches!(focus, GraphFocus::Trace | GraphFocus::Window) {
+                self.input.cursors.start();
+                self.input.page = Page::Open(Open::Graph(GraphFocus::CursorA));
+            }
+            return Some(None);
+        }
+        #[cfg(not(feature = "charging-logs"))]
+        if matches!(
+            self.input.page,
+            Page::Open(Open::Ripple(RippleFocus::Average | RippleFocus::Peak))
+        ) {
+            self.input.fft.generation = self.input.fft.generation.wrapping_add(1);
+            return Some(None);
+        }
         // Open ripple: back to the default timebase, auto scale and live.
         if let Page::Open(Open::Ripple(_)) = self.input.page {
             let input = &mut self.input;
@@ -1829,6 +1888,14 @@ impl<const LOGS: bool> Navigation<LOGS> {
             // Probes run until a result or Back.
             Page::Open(Open::Probe(_) | Open::Scp | Open::Fcp | Open::Afc) => {}
             // A held capture cannot be re-timed: a new timebase runs live.
+            #[cfg(not(feature = "charging-logs"))]
+            Page::Open(Open::Ripple(RippleFocus::Average)) => {
+                input.fft.average = input.fft.average.step(forward)
+            }
+            #[cfg(not(feature = "charging-logs"))]
+            Page::Open(Open::Ripple(RippleFocus::Peak)) => input.fft.hold = !input.fft.hold,
+            #[cfg(not(feature = "charging-logs"))]
+            Page::Open(Open::Dips) => {}
             Page::Open(Open::Ripple(RippleFocus::Time)) => {
                 let all = RippleTimebase::ALL;
                 let index = all
@@ -1849,6 +1916,30 @@ impl<const LOGS: bool> Navigation<LOGS> {
             Page::Open(Open::Ripple(RippleFocus::Capture)) => {
                 input.ripple_hold = !input.ripple_hold;
             }
+            #[cfg(not(feature = "charging-logs"))]
+            Page::Open(Open::Graph(focus @ (GraphFocus::CursorA | GraphFocus::CursorB))) => {
+                input.cursors.move_by(
+                    input.graph_window,
+                    *focus == GraphFocus::CursorB,
+                    forward,
+                    repeat,
+                );
+            }
+            #[cfg(not(feature = "charging-logs"))]
+            Page::Open(Open::Graph(GraphFocus::Trace)) => {
+                let choices = [
+                    (GraphTrace::Power, false),
+                    (GraphTrace::Voltage, false),
+                    (GraphTrace::Voltage, true),
+                    (GraphTrace::Current, false),
+                ];
+                let index = choices
+                    .iter()
+                    .position(|choice| *choice == (input.graph_trace, input.voltage_zoom))
+                    .unwrap_or_default();
+                (input.graph_trace, input.voltage_zoom) = cycle(&choices, index, forward);
+            }
+            #[cfg(feature = "charging-logs")]
             Page::Open(Open::Graph(GraphFocus::Trace)) => {
                 let all = GraphTrace::ALL;
                 let index = all
@@ -1885,11 +1976,27 @@ impl<const LOGS: bool> Navigation<LOGS> {
         let input = &mut self.input;
         let (page, command) = match input.page {
             Page::Groups(tab) => (Page::Tabs(tab), None),
-            page @ Page::Tabs(
-                Tab::Overview | Tab::Lines | Tab::Energy | Tab::Stats | Tab::Spectrum,
-            ) => (page, None),
+            #[cfg(not(feature = "charging-logs"))]
+            Page::Tabs(Tab::Stats) => (Page::Open(Open::Dips), None),
+            #[cfg(not(feature = "charging-logs"))]
+            Page::Open(Open::Dips) => (Page::Tabs(Tab::Stats), None),
+            #[cfg(feature = "charging-logs")]
+            page @ Page::Tabs(Tab::Stats) => (page, None),
+            page @ Page::Tabs(Tab::Overview | Tab::Lines | Tab::Energy) => (page, None),
+            #[cfg(not(feature = "charging-logs"))]
+            Page::Tabs(Tab::Spectrum) if !input.ripple_hold => {
+                (Page::Open(Open::Ripple(RippleFocus::Average)), None)
+            }
+            page @ Page::Tabs(Tab::Spectrum) => (page, None),
+            #[cfg(not(feature = "charging-logs"))]
+            Page::Open(Open::Ripple(RippleFocus::Peak)) => (Page::Tabs(Tab::Spectrum), None),
             Page::Tabs(Tab::Ripple) => (Page::Open(Open::Ripple(RippleFocus::Time)), None),
             Page::Open(Open::Ripple(focus)) => (Page::Open(Open::Ripple(focus.next())), None),
+            #[cfg(not(feature = "charging-logs"))]
+            Page::Open(Open::Graph(GraphFocus::CursorA)) => {
+                input.cursors.b = input.cursors.a;
+                (Page::Open(Open::Graph(GraphFocus::CursorB)), None)
+            }
             Page::Tabs(Tab::Graph) => (Page::Open(Open::Graph(GraphFocus::Trace)), None),
             Page::Open(Open::Graph(GraphFocus::Trace)) => {
                 (Page::Open(Open::Graph(GraphFocus::Window)), None)

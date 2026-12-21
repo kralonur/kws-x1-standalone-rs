@@ -7,6 +7,7 @@ use firmware_core::ripple::{
     LIVE_PERIOD_MS, MIN_SAMPLE_CYCLES, PeakHistory, Reading, SAMPLE_COUNT, Sampling, Timebase,
     analyze, widen_eight_bit,
 };
+#[cfg(feature = "charging-logs")]
 use firmware_core::spectrum::Spectrum;
 use hc32f460_hal::adc::{Adc1, AmplifiedPin, CaptureError, SampleTime};
 use hc32f460_hal::dma::{self, Unit};
@@ -65,6 +66,8 @@ pub async fn run(mut adc: Option<Adc1>, clock_hz: u32) {
     let mut sample_cycles = (MIN_SAMPLE_CYCLES, false);
     let mut timebase = Timebase::default();
     let mut history = PeakHistory::default();
+    #[cfg(not(feature = "charging-logs"))]
+    let mut fft = firmware_core::spectrum::Filter::default();
     loop {
         let live = crate::BUTTON_STATE
             .try_get()
@@ -89,7 +92,15 @@ pub async fn run(mut adc: Option<Adc1>, clock_hz: u32) {
                             .await
                             .map(|mut reading| {
                                 history.add(&mut reading);
-                                reading.spectrum = Spectrum::new(&samples, &mut scratch);
+                                #[cfg(feature = "charging-logs")]
+                                {
+                                    reading.spectrum = Spectrum::new(&samples, &mut scratch);
+                                }
+                                #[cfg(not(feature = "charging-logs"))]
+                                {
+                                    reading.spectrum =
+                                        fft.capture(&samples, &mut scratch, timebase, input.fft);
+                                }
                                 reading
                             })
                     }

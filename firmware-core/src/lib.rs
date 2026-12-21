@@ -10,6 +10,8 @@ pub mod calibration;
 pub mod charger_scan;
 pub mod charging_log;
 pub mod dcp;
+#[cfg(not(feature = "charging-logs"))]
+pub mod dips;
 pub mod energy;
 pub mod energy_store;
 /// Application base address in flash (`0x10000`), where the bootloader enters it.

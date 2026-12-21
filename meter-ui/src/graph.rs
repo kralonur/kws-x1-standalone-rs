@@ -159,7 +159,10 @@ pub fn draw_stats<D: Target>(
             );
         }
     }
+    #[cfg(feature = "charging-logs")]
     hint(target, header, "< GRAPH     RIPPLE >");
+    #[cfg(not(feature = "charging-logs"))]
+    hint(target, header, "< GRAPH   OK dips   RIPPLE >");
 }
 
 /// Screen columns crossed by the clock. Redraw only on a new pixel or new data.
@@ -180,6 +183,103 @@ pub struct GraphView {
     pub reset_hold: u8,
 }
 
+#[cfg(not(feature = "charging-logs"))]
+#[derive(Default)]
+pub struct GraphTools<'a> {
+    pub zoom: bool,
+    pub cursors: Option<(
+        &'a firmware_core::power_history::Frozen,
+        firmware_core::power_history::Cursors,
+    )>,
+}
+
+#[cfg(not(feature = "charging-logs"))]
+fn age(slot: u16, window: GraphWindow) -> Label {
+    let ms = u32::from(slot) * (window.seconds() as u32 * 1000 / window.points() as u32);
+    if window.fast() {
+        return Label::number(ms / 100, 1).push(b"s");
+    }
+    let seconds = ms / 1000;
+    if seconds < 60 {
+        return Label::number(seconds, 0).push(b"s");
+    }
+    let label = if seconds >= 3600 {
+        Label::number(seconds / 3600, 0).push(b"h")
+    } else {
+        Label::new()
+    };
+    label
+        .fixed(seconds / 60 % 60, 0)
+        .push(b"m")
+        .fixed(seconds % 60, 0)
+        .push(b"s")
+}
+
+#[cfg(not(feature = "charging-logs"))]
+fn values<D: Target>(target: &mut D, view: GraphView, tools: &GraphTools<'_>) {
+    let Some((data, pos)) = tools.cursors else {
+        return;
+    };
+    let unit = view.trace.unit().as_bytes();
+    let second = view.focus == Some(GraphFocus::CursorB);
+    for (name, slot, x, align, color) in [
+        (b"A", pos.a, LEFT, HorizontalAlignment::Left, WHITE),
+        (b"B", pos.b, RIGHT, HorizontalAlignment::Right, MAGENTA),
+    ] {
+        if !second && name == b"B" {
+            text(
+                target,
+                &BOLD,
+                "OK set B",
+                Point::new(RIGHT, 35),
+                align,
+                MUTED,
+            );
+            break;
+        }
+        let label = Label::starting(name).push(b" ");
+        let label = match data.value(slot.into()) {
+            Some(v) => label.fixed(v, 3).push(unit),
+            None => label.push(b"--"),
+        };
+        text(
+            target,
+            &BOLD,
+            label.as_str(),
+            Point::new(x, 35),
+            align,
+            color,
+        );
+    }
+    let footer = if second {
+        let dt = age(pos.a.abs_diff(pos.b), view.window);
+        let info = Label::starting(b"dt ")
+            .push(dt.as_str().as_bytes())
+            .push(b"  B-A ");
+        if let (Some(a), Some(b)) = (data.value(pos.a.into()), data.value(pos.b.into())) {
+            info.push(if b < a { b"-" } else { b"+" })
+                .fixed(a.abs_diff(b), 3)
+                .push(unit)
+        } else {
+            info.push(b"--")
+        }
+    } else {
+        Label::starting(b"A  -")
+            .push(age(pos.a, view.window).as_str().as_bytes())
+            .push(b"   ")
+            .push(view.window.label().as_bytes())
+            .push(b"  HOLD")
+    };
+    text(
+        target,
+        fit_text(footer.len, 224),
+        footer.as_str(),
+        Point::new(WIDTH as i32 / 2, HINT_BASELINE),
+        HorizontalAlignment::Center,
+        if second { MAGENTA } else { WHITE },
+    );
+}
+
 /// The graph: the view's trace over its window at `now_ms`, newest on the
 /// right, from zero to a round full scale above the window's highest point.
 #[inline(never)]
@@ -190,6 +290,26 @@ pub fn draw_graph<D: Target>(
     view: GraphView,
     now_ms: u64,
 ) {
+    draw_scope(
+        target,
+        header,
+        history,
+        view,
+        now_ms,
+        #[cfg(not(feature = "charging-logs"))]
+        GraphTools::default(),
+    )
+}
+
+#[inline(never)]
+pub fn draw_scope<D: Target>(
+    target: &mut D,
+    header: &Header<'_>,
+    history: &History,
+    view: GraphView,
+    now_ms: u64,
+    #[cfg(not(feature = "charging-logs"))] tools: GraphTools<'_>,
+) {
     let GraphView {
         trace,
         window,
@@ -197,7 +317,20 @@ pub fn draw_graph<D: Target>(
         reset_hold,
     } = view;
     draw_header(target, header);
+    #[cfg(feature = "charging-logs")]
     let max = history.max(window);
+    #[cfg(not(feature = "charging-logs"))]
+    let frozen = tools.cursors.map(|(data, _)| data);
+    #[cfg(not(feature = "charging-logs"))]
+    let samples = || {
+        history
+            .recent(window)
+            .enumerate()
+            .map(|(index, sample)| match frozen {
+                Some(data) => data.value(window.points() - 1 - index),
+                None => sample.map(|s| trace.value(s)),
+            })
+    };
     let full = focus.is_none()
         && matches!(
             header,
@@ -221,66 +354,105 @@ pub fn draw_graph<D: Target>(
         GraphTrace::Voltage => (VOLTS, VOLTS_TINT),
         GraphTrace::Current => (AMPS, AMPS_TINT),
     };
+    #[cfg(feature = "charging-logs")]
     let scale = graph_scale(max.map_or(0, |max| trace.value(max)));
-    let label_baseline = 35;
-    let axis = axis_label(scale, trace, full);
-    // Arrows surround the setting selected by Left/Right.
-    let framed = |content: &str, focused: bool| {
-        if focused {
-            Label::starting(b"< ").push(content.as_bytes()).push(b" >")
+    #[cfg(not(feature = "charging-logs"))]
+    let (base, scale, zoom) = {
+        let (min, max) = samples()
+            .flatten()
+            .fold((u32::MAX, 0), |(low, high), v| (low.min(v), high.max(v)));
+        if tools.zoom && trace == GraphTrace::Voltage && min <= max {
+            let (low, high) = firmware_core::power_history::voltage_range(min, max);
+            (low, high - low, true)
         } else {
-            Label::starting(content.as_bytes())
+            (0, graph_scale(max), false)
         }
     };
-    let mut span = framed(window.label(), focus == Some(GraphFocus::Window));
-    if full && let Some(column) = column_label(window) {
-        span = span.push(b" ").push(column.as_bytes());
+    #[cfg(not(feature = "charging-logs"))]
+    let zoom_selected = tools.zoom && trace == GraphTrace::Voltage;
+    #[cfg(feature = "charging-logs")]
+    let zoom_selected = false;
+    #[cfg(feature = "charging-logs")]
+    let zoom = false;
+    #[cfg(not(feature = "charging-logs"))]
+    let cursor = frozen.is_some();
+    #[cfg(feature = "charging-logs")]
+    let cursor = false;
+    if !cursor {
+        let label_baseline = 35;
+        let axis = axis_label(scale, trace, full);
+        #[cfg(not(feature = "charging-logs"))]
+        let axis = if zoom {
+            Label::number(base / 10, 2)
+                .push(b"-")
+                .push(scale_label(base + scale).as_str().as_bytes())
+                .push(b"V")
+        } else {
+            axis
+        };
+        // Arrows surround the setting selected by Left/Right.
+        let framed = |content: &str, focused: bool| {
+            if focused {
+                Label::starting(b"< ").push(content.as_bytes()).push(b" >")
+            } else {
+                Label::starting(content.as_bytes())
+            }
+        };
+        let mut span = framed(window.label(), focus == Some(GraphFocus::Window));
+        if full
+            && !zoom
+            && let Some(column) = column_label(window)
+        {
+            span = span.push(b" ").push(column.as_bytes());
+        }
+        // The trace's letter in its colour; its name only while Left/Right choose it.
+        let choosing = focus == Some(GraphFocus::Trace);
+        let named = framed(
+            if zoom_selected {
+                "ZOOM"
+            } else if choosing {
+                trace.label()
+            } else {
+                trace.letter()
+            },
+            choosing,
+        );
+        // Scale, trace and window share one line above the top grid line: use
+        // the largest face that fits them, counting two characters for the gaps.
+        let font = fit_text(
+            axis.len + named.len + span.len + 2,
+            (PLOT_RIGHT - PLOT_LEFT - 2) as usize,
+        );
+        text(
+            target,
+            font,
+            axis.as_str(),
+            Point::new(PLOT_LEFT + 2, label_baseline),
+            HorizontalAlignment::Left,
+            MUTED,
+        );
+        let span_width = width(font, span.as_str());
+        text(
+            target,
+            font,
+            span.as_str(),
+            Point::new(PLOT_RIGHT, label_baseline),
+            HorizontalAlignment::Right,
+            if focus == Some(GraphFocus::Window) {
+                CYAN
+            } else {
+                MUTED
+            },
+        );
+        text(
+            target,
+            font,
+            named.as_str(),
+            Point::new(PLOT_RIGHT - span_width - GRAPH_LABEL_GAP, label_baseline),
+            HorizontalAlignment::Right,
+            color,
+        );
     }
-    // The trace's letter in its colour; its name only while Left/Right choose it.
-    let choosing = focus == Some(GraphFocus::Trace);
-    let named = framed(
-        if choosing {
-            trace.label()
-        } else {
-            trace.letter()
-        },
-        choosing,
-    );
-    // Scale, trace and window share one line above the top grid line: use
-    // the largest face that fits them, counting two characters for the gaps.
-    let font = fit_text(
-        axis.len + named.len + span.len + 2,
-        (PLOT_RIGHT - PLOT_LEFT - 2) as usize,
-    );
-    text(
-        target,
-        font,
-        axis.as_str(),
-        Point::new(PLOT_LEFT + 2, label_baseline),
-        HorizontalAlignment::Left,
-        MUTED,
-    );
-    let span_width = width(font, span.as_str());
-    text(
-        target,
-        font,
-        span.as_str(),
-        Point::new(PLOT_RIGHT, label_baseline),
-        HorizontalAlignment::Right,
-        if focus == Some(GraphFocus::Window) {
-            CYAN
-        } else {
-            MUTED
-        },
-    );
-    text(
-        target,
-        font,
-        named.as_str(),
-        Point::new(PLOT_RIGHT - span_width - GRAPH_LABEL_GAP, label_baseline),
-        HorizontalAlignment::Right,
-        color,
-    );
     // Quantise sample positions and the clock independently. A sample is
     // anchored to a fixed world pixel, so its slope cannot change as the
     // ring advances. Subtract the same whole-pixel offset from both
@@ -290,7 +462,13 @@ pub fn draw_graph<D: Target>(
     );
     let duration = window.seconds() as u32 * 1000;
     let step = duration / window.points() as u32;
+    #[cfg(feature = "charging-logs")]
     let newest = history.newest_ms(window);
+    #[cfg(not(feature = "charging-logs"))]
+    let (newest, now_ms) = frozen.map_or_else(
+        || (history.newest_ms(window), now_ms),
+        |data| (data.newest, data.now),
+    );
     let phase = (newest % u64::from(duration)) as u32 * PLOT_WIDTH % duration;
     let elapsed = now_ms.saturating_sub(newest).min(u64::from(duration)) as u32;
     let scroll = (phase + elapsed * PLOT_WIDTH) / duration;
@@ -301,15 +479,22 @@ pub fn draw_graph<D: Target>(
         }
         let mut previous: Option<Point> = None;
         let mut position = phase + step * PLOT_WIDTH;
-        for sample in history.recent(window) {
+        #[cfg(not(feature = "charging-logs"))]
+        let points = samples();
+        #[cfg(feature = "charging-logs")]
+        let points = history.recent(window);
+        for sample in points {
             let x = PLOT_LEFT + (position / duration).saturating_sub(scroll + 1) as i32;
             position += step * PLOT_WIDTH;
             let Some(sample) = sample else {
                 previous = None;
                 continue;
             };
-            let rise = (u64::from(trace.value(sample)) * (bottom - PLOT_TOP) as u64
-                / u64::from(scale)) as i32;
+            #[cfg(not(feature = "charging-logs"))]
+            let value = sample.saturating_sub(base);
+            #[cfg(feature = "charging-logs")]
+            let value = trace.value(sample);
+            let rise = (u64::from(value) * (bottom - PLOT_TOP) as u64 / u64::from(scale)) as i32;
             let point = Point::new(x, bottom - rise);
             if shade {
                 let next = PLOT_LEFT + (position / duration).saturating_sub(scroll + 1) as i32;
@@ -337,6 +522,43 @@ pub fn draw_graph<D: Target>(
         }
     }
 
+    #[cfg(not(feature = "charging-logs"))]
+    if let Some((data, pos)) = tools.cursors {
+        let second = focus == Some(GraphFocus::CursorB);
+        for (slot, ink, active) in [(pos.a, WHITE, !second), (pos.b, MAGENTA, second)] {
+            if !second && ink == MAGENTA {
+                break;
+            }
+            let position = phase + (window.points() as u32 - u32::from(slot)) * step * PLOT_WIDTH;
+            let x = PLOT_LEFT + (position / duration).saturating_sub(scroll + 1) as i32;
+            for y in (PLOT_TOP..bottom).step_by(5) {
+                line(
+                    target,
+                    Point::new(x, y),
+                    Point::new(x, (y + 2).min(bottom)),
+                    ink,
+                );
+            }
+            if active {
+                fill(
+                    target,
+                    Rectangle::new(Point::new(x - 2, PLOT_TOP), Size::new(5, 3)),
+                    ink,
+                );
+            }
+            if let Some(v) = data.value(slot.into()) {
+                let rise = (u64::from(v.saturating_sub(base)) * (bottom - PLOT_TOP) as u64
+                    / u64::from(scale)) as i32;
+                fill(
+                    target,
+                    Rectangle::new(Point::new(x - 2, bottom - rise - 2), Size::new(5, 5)),
+                    ink,
+                );
+            }
+        }
+        values(target, view, &tools);
+        return;
+    }
     if full {
         return;
     }
@@ -345,8 +567,81 @@ pub fn draw_graph<D: Target>(
         header,
         match focus {
             None => "OK choose  hold OK reset",
+            #[cfg(not(feature = "charging-logs"))]
+            Some(GraphFocus::Trace) => "<> trace OK time hold OK A/B",
+            #[cfg(not(feature = "charging-logs"))]
+            Some(GraphFocus::Window) => "<> time OK done hold OK A/B",
+            #[cfg(not(feature = "charging-logs"))]
+            Some(GraphFocus::CursorA | GraphFocus::CursorB) => "",
+            #[cfg(feature = "charging-logs")]
             Some(GraphFocus::Trace) => "< > trace  OK time",
+            #[cfg(feature = "charging-logs")]
             Some(GraphFocus::Window) => "< > time  OK done",
         },
     );
+}
+
+#[cfg(not(feature = "charging-logs"))]
+pub fn draw_dips<D: Target>(
+    target: &mut D,
+    header: &Header<'_>,
+    dips: &firmware_core::dips::Detector,
+) {
+    draw_header(target, header);
+    let status = if dips.active() {
+        "LOW"
+    } else if dips.reference().is_some() {
+        "ARMED"
+    } else {
+        "WAIT"
+    };
+    let voltage = |v: Option<u32>| {
+        v.map_or_else(
+            || Label::starting(b"--"),
+            |v| Label::number(v, 3).push(b"V"),
+        )
+    };
+    let count = Label::number(dips.count, 0)
+        .push(b"  ")
+        .push(status.as_bytes());
+    let duration = match dips.last {
+        None => Label::starting(b"--"),
+        Some(event) if event.span_ms == 0 => Label::starting(b"1 sample"),
+        Some(event) => Label::starting(if event.truncated || dips.active() {
+            b">="
+        } else {
+            b""
+        })
+        .fixed_u64(event.span_ms, 3)
+        .push(b"s"),
+    };
+    for (i, (name, value, color)) in [
+        ("DIPS -10%", count, YELLOW),
+        ("Reference", voltage(dips.reference()), WHITE),
+        ("Last from", voltage(dips.last.map(|e| e.reference)), CYAN),
+        ("Minimum", voltage(dips.last.map(|e| e.minimum)), ORANGE),
+        ("Observed", duration, WHITE),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let y = 35 + 20 * i as i32;
+        text(
+            target,
+            &BOLD,
+            name,
+            Point::new(LEFT, y),
+            HorizontalAlignment::Left,
+            MUTED,
+        );
+        text(
+            target,
+            fit_text(value.len, 138),
+            value.as_str(),
+            Point::new(RIGHT, y),
+            HorizontalAlignment::Right,
+            color,
+        );
+    }
+    hint(target, header, "OK stats   hold OK clear");
 }

@@ -40,6 +40,8 @@ pub struct Spectrum {
     /// Per column, the strongest bin it covers, relative to the strongest
     /// bin overall (or [`MIN_PEAK`] when nothing reaches it).
     pub bars: [u8; COLUMNS],
+    #[cfg(not(feature = "charging-logs"))]
+    pub envelope: [u8; COLUMNS],
     /// Peak positions in [`BIN_FRACTION`]s of a bin, strongest first.
     pub peaks: [Option<u16>; PEAKS],
 }
@@ -47,12 +49,27 @@ pub struct Spectrum {
 impl Spectrum {
     pub const EMPTY: Self = Self {
         bars: [0; COLUMNS],
+        #[cfg(not(feature = "charging-logs"))]
+        envelope: [0; COLUMNS],
         peaks: [None; PEAKS],
     };
 
     /// Remove the capture's mean, apply a Hann window and transform it.
     /// `scratch` holds the windowed capture, then the transform.
     pub fn new(samples: &[u16; SAMPLE_COUNT], scratch: &mut [f32; SAMPLE_COUNT]) -> Self {
+        Self::transform(
+            samples,
+            scratch,
+            #[cfg(not(feature = "charging-logs"))]
+            None,
+        )
+    }
+
+    fn transform(
+        samples: &[u16; SAMPLE_COUNT],
+        scratch: &mut [f32; SAMPLE_COUNT],
+        #[cfg(not(feature = "charging-logs"))] mut filter: Option<&mut Filter>,
+    ) -> Self {
         let sum: u32 = samples.iter().map(|&sample| u32::from(sample)).sum();
         let mean = sum as f32 / SAMPLE_COUNT as f32;
         // `(cos, sin)` of sample n's window phase.
@@ -70,9 +87,39 @@ impl Spectrum {
         for bin in bins.iter_mut() {
             bin.re = libm::sqrtf(bin.norm_sqr());
         }
+        #[cfg(not(feature = "charging-logs"))]
+        if let Some(state) = filter.as_deref_mut() {
+            let n = state.config.average.frames();
+            if n > 1 {
+                state.count = (state.count + 1).min(n);
+                let alpha = 1.0 / f32::from(state.count);
+                for (prev, bin) in state.mean.iter_mut().zip(bins.iter_mut()) {
+                    *prev += alpha * (bin.re - *prev);
+                    bin.re = *prev;
+                }
+            }
+        }
         let magnitude = |bin: usize| if bin < FIRST_BIN { 0.0 } else { bins[bin].re };
         let strongest = (FIRST_BIN..BINS).map(magnitude).fold(0.0, f32::max);
         let scale = strongest.max(MIN_PEAK);
+        #[cfg(not(feature = "charging-logs"))]
+        let mut envelope = [0; COLUMNS];
+        #[cfg(not(feature = "charging-logs"))]
+        let scale = if let Some(state) = filter.filter(|s| s.config.hold) {
+            // Retain absolute magnitudes so an old quiet peak is not as tall as a loud one.
+            for (column, peak) in state.high.iter_mut().enumerate() {
+                *peak = (column * BINS / COLUMNS..(column + 1) * BINS / COLUMNS)
+                    .map(magnitude)
+                    .fold(*peak, f32::max);
+            }
+            let top = state.high.iter().copied().fold(scale, f32::max);
+            for (height, peak) in envelope.iter_mut().zip(&state.high) {
+                *height = (*peak / top * f32::from(FULL_HEIGHT)) as u8;
+            }
+            top
+        } else {
+            scale
+        };
         let bars = core::array::from_fn(|column| {
             let highest = (column * BINS / COLUMNS..(column + 1) * BINS / COLUMNS)
                 .map(magnitude)
@@ -101,7 +148,84 @@ impl Spectrum {
                 ((bin as f32 + offset) * BIN_FRACTION as f32 + 0.5) as u16
             })
         });
-        Self { bars, peaks }
+        Self {
+            bars,
+            peaks,
+            #[cfg(not(feature = "charging-logs"))]
+            envelope,
+        }
+    }
+}
+
+#[cfg(not(feature = "charging-logs"))]
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Average {
+    #[default]
+    Off,
+    Four,
+    Eight,
+    Sixteen,
+}
+#[cfg(not(feature = "charging-logs"))]
+impl Average {
+    pub fn frames(self) -> u8 {
+        match self {
+            Self::Off => 1,
+            Self::Four => 4,
+            Self::Eight => 8,
+            Self::Sixteen => 16,
+        }
+    }
+    pub fn step(self, forward: bool) -> Self {
+        let options = [Self::Off, Self::Four, Self::Eight, Self::Sixteen];
+        options[(self as usize + if forward { 1 } else { 3 }) % 4]
+    }
+}
+#[cfg(not(feature = "charging-logs"))]
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Options {
+    pub average: Average,
+    pub hold: bool,
+    pub generation: u8,
+}
+/// Linear magnitude EMA, initialized with the arithmetic mean of the first N frames.
+#[cfg(not(feature = "charging-logs"))]
+pub struct Filter {
+    config: Options,
+    timebase: Option<crate::ripple::Timebase>,
+    count: u8,
+    mean: [f32; BINS],
+    high: [f32; COLUMNS],
+}
+#[cfg(not(feature = "charging-logs"))]
+impl Default for Filter {
+    fn default() -> Self {
+        Self {
+            config: Options::default(),
+            timebase: None,
+            count: 0,
+            mean: [0.; BINS],
+            high: [0.; COLUMNS],
+        }
+    }
+}
+#[cfg(not(feature = "charging-logs"))]
+impl Filter {
+    pub fn capture(
+        &mut self,
+        samples: &[u16; SAMPLE_COUNT],
+        scratch: &mut [f32; SAMPLE_COUNT],
+        timebase: crate::ripple::Timebase,
+        config: Options,
+    ) -> Spectrum {
+        if self.config != config || self.timebase != Some(timebase) {
+            self.count = 0;
+            self.mean.fill(0.);
+            self.high.fill(0.);
+            self.config = config;
+            self.timebase = Some(timebase);
+        }
+        Spectrum::transform(samples, scratch, Some(self))
     }
 }
 

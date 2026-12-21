@@ -336,6 +336,106 @@ fn peaks(a: Sample, b: Sample) -> Sample {
 // Keep the meter task's history within its original allocation.
 const _: () = assert!(core::mem::size_of::<History>() <= 7272);
 
+#[cfg(not(feature = "charging-logs"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cursors {
+    /// Point offsets from the right, independent of display pixels.
+    pub a: u16,
+    pub b: u16,
+    generation: u8,
+}
+#[cfg(not(feature = "charging-logs"))]
+impl Cursors {
+    pub fn start(&mut self) {
+        self.a = 0;
+        self.b = 0;
+        self.generation = self.generation.wrapping_add(1);
+    }
+    pub fn move_by(&mut self, window: GraphWindow, second: bool, right: bool, repeat: bool) {
+        let offset = if second { &mut self.b } else { &mut self.a };
+        let step = if repeat {
+            (window.points() / 60).clamp(2, 10) as u16
+        } else {
+            1
+        };
+        *offset = if right {
+            offset.saturating_sub(step)
+        } else {
+            offset.saturating_add(step).min(window.points() as u16 - 1)
+        };
+    }
+}
+/// Freeze one trace, not the live history. The largest window has 600 points.
+/// u32::MAX is outside the packed meter range. Gaps retain their time slots.
+#[cfg(not(feature = "charging-logs"))]
+pub struct Frozen {
+    values: [u32; SECONDS],
+    key: Option<(u8, GraphWindow, GraphTrace)>,
+    pub newest: u64,
+    pub now: u64,
+}
+#[cfg(not(feature = "charging-logs"))]
+impl Default for Frozen {
+    fn default() -> Self {
+        Self {
+            values: [u32::MAX; SECONDS],
+            key: None,
+            newest: 0,
+            now: 0,
+        }
+    }
+}
+#[cfg(not(feature = "charging-logs"))]
+impl Frozen {
+    pub fn update(
+        &mut self,
+        history: &History,
+        window: GraphWindow,
+        trace: GraphTrace,
+        active: Option<Cursors>,
+        now: u64,
+    ) {
+        let key = active.map(|position| (position.generation, window, trace));
+        if self.key == key {
+            return;
+        }
+        self.key = key;
+        if key.is_some() {
+            self.newest = history.newest_ms(window);
+            self.now = now;
+            for (slot, sample) in self.values[..window.points()]
+                .iter_mut()
+                .rev()
+                .zip(history.recent(window))
+            {
+                *slot = sample.map_or(u32::MAX, |s| trace.value(s));
+            }
+        }
+    }
+    pub fn value(&self, offset: usize) -> Option<u32> {
+        let (_, window, _) = self.key?;
+        let v = *self.values[..window.points()].get(offset)?;
+        (v != u32::MAX).then_some(v)
+    }
+}
+
+/// Rounded, padded bounds. Never show a span narrower than 200 mV.
+#[cfg(not(feature = "charging-logs"))]
+pub fn voltage_range(min: u32, max: u32) -> (u32, u32) {
+    let pad = ((max - min) / 10).max(10);
+    let extent = (max - min + 2 * pad).max(200);
+    let step = if extent <= 500 {
+        10
+    } else if extent <= 2500 {
+        50
+    } else {
+        100
+    };
+    let low = min.saturating_sub(pad + (extent - (max - min + 2 * pad)) / 2) / step * step;
+    let high = low + (max + pad - low).max(extent).div_ceil(step * 5) * (step * 5);
+    (low, high)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

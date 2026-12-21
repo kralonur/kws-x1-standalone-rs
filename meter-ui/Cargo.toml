@@ -10,6 +10,9 @@ publish = false
 test = false
 bench = false
 
+[features]
+charging-logs = ["firmware-core/charging-logs"]
+
 [dependencies]
 embedded-graphics.workspace = true
 firmware-core.workspace = true

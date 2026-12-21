@@ -559,6 +559,113 @@ fn graph_three_hours(canvas: &mut Canvas) -> Result<()> {
     Ok(())
 }
 
+fn scope_graph(
+    canvas: &mut Canvas,
+    window: GraphWindow,
+    focus: Option<firmware_core::buttons::GraphFocus>,
+) -> Result<()> {
+    use firmware_core::power_history::{Cursors, Frozen};
+    let (history, trace, now) = if window == GraphWindow::Hour3 {
+        (three_hour_history(), GraphTrace::Power, 10_800_000)
+    } else {
+        let mut h = History::default();
+        for i in 0..150u64 {
+            let loss = match i {
+                0..=45 => 0,
+                46..=53 => 130,
+                54..=100 => 65,
+                101..=105 => 100,
+                _ => 35,
+            };
+            let mv = 5050 - loss + (i * 73 % 17) as u16;
+            h.sample(
+                i * 200,
+                Some(Sample {
+                    mv,
+                    ma: 1000,
+                    mw: mv.into(),
+                }),
+            );
+        }
+        (h, GraphTrace::Voltage, 29_800)
+    };
+    let mut frozen = Frozen::default();
+    let mut cursors = Cursors::default();
+    cursors.start();
+    (cursors.a, cursors.b) = if trace == GraphTrace::Power {
+        (355, 42)
+    } else {
+        (120, 98)
+    };
+    frozen.update(&history, window, trace, Some(cursors), now);
+    let mut strip = Vec::new();
+    ui::draw_scope(
+        canvas,
+        &tabs(
+            Tab::Graph,
+            if focus.is_some() {
+                Level::Page
+            } else {
+                Level::Tabs
+            },
+            false,
+            &mut strip,
+        ),
+        &history,
+        GraphView {
+            trace,
+            window,
+            focus,
+            reset_hold: 0,
+        },
+        now,
+        ui::GraphTools {
+            zoom: trace == GraphTrace::Voltage,
+            cursors: focus.map(|_| (&frozen, cursors)),
+        },
+    );
+    Ok(())
+}
+fn cursor_a(canvas: &mut Canvas) -> Result<()> {
+    scope_graph(
+        canvas,
+        GraphWindow::Sec30,
+        Some(firmware_core::buttons::GraphFocus::CursorA),
+    )
+}
+fn cursor_b(canvas: &mut Canvas) -> Result<()> {
+    scope_graph(
+        canvas,
+        GraphWindow::Sec30,
+        Some(firmware_core::buttons::GraphFocus::CursorB),
+    )
+}
+fn cursor_long(canvas: &mut Canvas) -> Result<()> {
+    scope_graph(
+        canvas,
+        GraphWindow::Hour3,
+        Some(firmware_core::buttons::GraphFocus::CursorB),
+    )
+}
+fn voltage_zoom(canvas: &mut Canvas) -> Result<()> {
+    scope_graph(canvas, GraphWindow::Sec30, None)
+}
+fn voltage_dips(canvas: &mut Canvas) -> Result<()> {
+    let mut d = firmware_core::dips::Detector::default();
+    for i in 0..30 {
+        d.sample(
+            i * 100,
+            Some(if (20..=23).contains(&i) { 4210 } else { 5020 }),
+        );
+    }
+    let mut strip = Vec::new();
+    ui::draw_dips(
+        canvas,
+        &tabs(Tab::Stats, Level::Page, false, &mut strip),
+        &d,
+    );
+    Ok(())
+}
 fn graph_two_hours(canvas: &mut Canvas) -> Result<()> {
     let history = two_hour_history();
     let mut strip = Vec::new();
@@ -605,7 +712,19 @@ fn ripple_example(canvas: &mut Canvas, tab: Tab, focus: Option<RippleFocus>) -> 
     });
     let mut reading = ripple::analyze(&samples, timebase, sampling.window);
     PeakHistory::default().add(&mut reading);
-    reading.spectrum = Spectrum::new(&samples, &mut [0.0; SAMPLE_COUNT]);
+    let mut fft = firmware_core::spectrum::Options::default();
+    if tab == Tab::Spectrum && focus.is_some() {
+        fft.hold = true;
+        fft.average = firmware_core::spectrum::Average::Eight;
+        let mut filter = firmware_core::spectrum::Filter::default();
+        let other = std::array::from_fn(|i| samples[i * 2 % SAMPLE_COUNT]);
+        filter.capture(&other, &mut [0.; SAMPLE_COUNT], timebase, fft);
+        for _ in 0..12 {
+            reading.spectrum = filter.capture(&samples, &mut [0.; SAMPLE_COUNT], timebase, fft);
+        }
+    } else {
+        reading.spectrum = Spectrum::new(&samples, &mut [0.0; SAMPLE_COUNT]);
+    }
     let mut strip = Vec::new();
     ui::draw_ripple(
         canvas,
@@ -620,6 +739,8 @@ fn ripple_example(canvas: &mut Canvas, tab: Tab, focus: Option<RippleFocus>) -> 
             &mut strip,
         ),
         &ui::Ripple {
+            digits: None,
+            fft,
             spectrum: tab == Tab::Spectrum,
             reading: Some(&reading),
             reference: Some(RIPPLE_REFERENCE),
@@ -627,7 +748,7 @@ fn ripple_example(canvas: &mut Canvas, tab: Tab, focus: Option<RippleFocus>) -> 
                 mv: 4_880,
                 ma: 2_792,
             }),
-            hold: true,
+            hold: !fft.hold,
             timebase,
             scale: Scale::Auto,
             focus,
@@ -645,6 +766,9 @@ fn ripple_edit(canvas: &mut Canvas) -> Result<()> {
     ripple_example(canvas, Tab::Ripple, Some(RippleFocus::Capture))
 }
 
+fn fft_peak(canvas: &mut Canvas) -> Result<()> {
+    ripple_example(canvas, Tab::Spectrum, Some(RippleFocus::Peak))
+}
 fn ripple_fft(canvas: &mut Canvas) -> Result<()> {
     ripple_example(canvas, Tab::Spectrum, None)
 }
@@ -1343,6 +1467,12 @@ fn main() -> Result<()> {
         ("energy_screen", energy),
         ("graph_screen", graph),
         ("graph_volts", graph_volts),
+        ("cursor_a", cursor_a),
+        ("cursor_b", cursor_b),
+        ("cursor_3h", cursor_long),
+        ("voltage_zoom", voltage_zoom),
+        ("voltage_dips", voltage_dips),
+        ("fft_peak", fft_peak),
         ("graph_10s", graph_ten_seconds),
         ("graph_30s", graph_thirty_seconds),
         ("graph_2h", graph_two_hours),
@@ -1386,6 +1516,19 @@ fn main() -> Result<()> {
         ("pd_sniff_screen", pd_sniff),
     ];
     for &(name, draw) in pages {
+        if logs
+            && matches!(
+                name,
+                "cursor_a"
+                    | "cursor_b"
+                    | "cursor_3h"
+                    | "voltage_zoom"
+                    | "voltage_dips"
+                    | "fft_peak"
+            )
+        {
+            continue;
+        }
         if !logs && matches!(name, "charging_logs_screen" | "recording_overview_screen") {
             continue;
         }
@@ -1875,6 +2018,68 @@ mod tests {
             .copied()
             .collect();
         redraw(&Saved::parse(&raw).unwrap()).unwrap().2
+    }
+
+    #[test]
+    fn digits_latch_until_250_ms_but_hold_immediately_matches_the_trace() {
+        fn paint<const MS: u64, const HOLD: bool>(canvas: &mut Canvas) -> Result<()> {
+            let timebase = Timebase::Us20;
+            let make = |amplitude: u16| {
+                let mut r = ripple::analyze(
+                    &std::array::from_fn(|i| {
+                        if i % 2 == 0 {
+                            2048 + amplitude
+                        } else {
+                            2048 - amplitude
+                        }
+                    }),
+                    timebase,
+                    128,
+                );
+                PeakHistory::default().add(&mut r);
+                r
+            };
+            let first = make(256);
+            let second = make(0);
+            let mut digits = ui::Digits::default();
+            digits.update(0, Some(&first), Some(RIPPLE_REFERENCE), None, false);
+            digits.update(MS, Some(&second), Some(RIPPLE_REFERENCE), None, HOLD);
+            let mut strip = Vec::new();
+            ui::draw_ripple(
+                canvas,
+                &tabs(Tab::Spectrum, Level::Tabs, false, &mut strip),
+                &ui::Ripple {
+                    digits: Some(&digits),
+                    fft: Default::default(),
+                    spectrum: true,
+                    reading: Some(&second),
+                    reference: Some(RIPPLE_REFERENCE),
+                    bus: None,
+                    hold: HOLD,
+                    timebase,
+                    scale: Scale::Auto,
+                    focus: None,
+                    clock_hz: Some(RIPPLE_CLOCK_HZ),
+                },
+            );
+            Ok(())
+        }
+        let early = drawn_text(paint::<249, false>, 0);
+        let late = drawn_text(paint::<250, false>, 0);
+        assert!(late.contains("0mV p-p"), "{late}");
+        assert_ne!(early, late);
+        assert!(drawn_text(paint::<90, true>, 0).contains("0mV p-p"));
+    }
+
+    #[test]
+    fn scope_pages_distinguish_the_frozen_values_and_observed_duration() {
+        let text = drawn_text(cursor_b, 0);
+        for value in ["A 5.059V", "B 4.920V"] {
+            assert!(text.contains(value), "{text}");
+        }
+        assert!(drawn_text(cursor_long, 0).contains("45.000W"));
+        assert!(drawn_text(voltage_dips, 0).contains("0.300s"));
+        assert!(drawn_text(voltage_zoom, 0).contains("4.89-5.09V"));
     }
 
     #[test]

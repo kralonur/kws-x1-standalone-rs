@@ -188,6 +188,8 @@ pub async fn meter_task(
     let mut ripple_reading: Option<firmware_core::ripple::Reading> = None;
     let mut reference_updates = ADC_REFERENCE.anon_receiver();
     let mut ripple_reference = None;
+    #[cfg(not(feature = "charging-logs"))]
+    let mut digits = ui::Digits::default();
     let mut qc_updates = QC_STATUS.anon_receiver();
     let mut qc_status = qc_drive::Status::Off;
     let mut scp_updates = SCP_RESULT.anon_receiver();
@@ -203,6 +205,12 @@ pub async fn meter_task(
     // The overview's power graph samples every read, whatever the page; a
     // reset hold on the graph clears it.
     let mut power_history = History::default();
+    #[cfg(not(feature = "charging-logs"))]
+    let mut frozen = power_history::Frozen::default();
+    #[cfg(not(feature = "charging-logs"))]
+    let mut dips = firmware_core::dips::Detector::default();
+    #[cfg(not(feature = "charging-logs"))]
+    let mut dips_reset = input.dips_reset;
     let mut graph_reset = input.graph_reset;
     let mut average = Average::default();
     let mut brightness = input.settings.brightness;
@@ -315,10 +323,30 @@ pub async fn meter_task(
             peaks_reset = input.peaks_reset;
             peaks = ui::Peaks::default();
         }
+        #[cfg(not(feature = "charging-logs"))]
+        if input.dips_reset != dips_reset {
+            dips_reset = input.dips_reset;
+            dips = firmware_core::dips::Detector::default();
+        }
         if input.graph_reset != graph_reset {
             graph_reset = input.graph_reset;
             power_history = History::default();
         }
+        #[cfg(not(feature = "charging-logs"))]
+        let inspecting = matches!(
+            view,
+            View::Graph(Some(
+                button_logic::GraphFocus::CursorA | button_logic::GraphFocus::CursorB
+            ))
+        );
+        #[cfg(not(feature = "charging-logs"))]
+        frozen.update(
+            &power_history,
+            input.graph_window,
+            input.graph_trace,
+            inspecting.then_some(input.cursors),
+            now.as_millis(),
+        );
         if input.settings.brightness != brightness {
             brightness = input.settings.brightness;
             // The compare is inside the period by construction; on an error
@@ -378,6 +406,11 @@ pub async fn meter_task(
             }
             METER_MEAN.sender().send(average.mean());
             let read_ms = Instant::now().as_millis();
+            #[cfg(not(feature = "charging-logs"))]
+            {
+                dips.sample(read_ms, sample.map(|r| r.mv));
+                dirty |= page == Page::Open(button_logic::Open::Dips);
+            }
             #[cfg(feature = "charging-logs")]
             {
                 let old = journal.message();
@@ -398,7 +431,13 @@ pub async fn meter_task(
                 }),
             );
             // Refresh fast graphs and their live readings on each meter poll.
-            dirty |= input.graph_window.fast() && matches!(view, View::Graph(_) | View::Stats);
+            #[cfg(feature = "charging-logs")]
+            let live_graph = true;
+            #[cfg(not(feature = "charging-logs"))]
+            let live_graph = !inspecting;
+            dirty |= live_graph
+                && input.graph_window.fast()
+                && matches!(view, View::Graph(_) | View::Stats);
             // The graph's readings count toward the overview's peaks.
             if (reads_current || matches!(view, View::Graph(_) | View::Stats))
                 && let Some(reading) = sample
@@ -523,10 +562,24 @@ pub async fn meter_task(
             dirty |= view == View::Overview;
         }
 
-        if matches!(view, View::Graph(_)) {
+        #[cfg(feature = "charging-logs")]
+        let inspecting = false;
+        if !inspecting && matches!(view, View::Graph(_)) {
             let pixel = ui::graph_pixel(input.graph_window, Instant::now().as_millis());
             dirty |= pixel != graph_pixel;
             graph_pixel = pixel;
+        }
+        #[cfg(not(feature = "charging-logs"))]
+        if view == View::Ripple {
+            digits.update(
+                Instant::now().as_millis(),
+                ripple_reading.as_ref(),
+                ripple_reference,
+                reading(last_raw_v, last_raw_i, input.settings.calibration),
+                input.ripple_hold,
+            );
+        } else {
+            digits.reset();
         }
         if dirty || changed {
             dirty = false;
@@ -551,12 +604,18 @@ pub async fn meter_task(
                     last_raw_i,
                     peaks,
                     power_history: &power_history,
+                    #[cfg(not(feature = "charging-logs"))]
+                    dips: &dips,
+                    #[cfg(not(feature = "charging-logs"))]
+                    frozen: inspecting.then_some(&frozen),
                     energy_totals: energy.totals,
                     energy_memory,
                     energy_save_status,
                     lines,
                     driven,
                     temperature,
+                    #[cfg(not(feature = "charging-logs"))]
+                    digits: &digits,
                     ripple_reading: ripple_reading.as_ref(),
                     ripple_reference,
                     ripple_clock_hz,
@@ -602,12 +661,18 @@ struct FrameState<'a> {
     last_raw_i: Option<u16>,
     peaks: ui::Peaks,
     power_history: &'a History,
+    #[cfg(not(feature = "charging-logs"))]
+    dips: &'a firmware_core::dips::Detector,
+    #[cfg(not(feature = "charging-logs"))]
+    frozen: Option<&'a power_history::Frozen>,
     energy_totals: Totals,
     energy_memory: EnergyMemory,
     energy_save_status: energy_store::Status,
     lines: Option<crate::line_adc::LineVoltages>,
     driven: Option<Driven>,
     temperature: Option<i16>,
+    #[cfg(not(feature = "charging-logs"))]
+    digits: &'a ui::Digits,
     ripple_reading: Option<&'a firmware_core::ripple::Reading>,
     ripple_reference: Option<u16>,
     ripple_clock_hz: Option<u32>,
@@ -677,11 +742,20 @@ fn draw_view(
             None
         }
         View::Stats => {
+            #[cfg(not(feature = "charging-logs"))]
+            if state.page == Page::Open(button_logic::Open::Dips) {
+                ui::draw_dips(canvas, header, state.dips);
+                return None;
+            }
             ui::draw_stats(canvas, header, state.power_history, input.graph_window);
             None
         }
         View::Graph(focus) => {
-            ui::draw_graph(
+            #[cfg(feature = "charging-logs")]
+            let plot = ui::draw_graph;
+            #[cfg(not(feature = "charging-logs"))]
+            let plot = ui::draw_scope;
+            plot(
                 canvas,
                 header,
                 state.power_history,
@@ -692,6 +766,11 @@ fn draw_view(
                     reset_hold: input.reset_hold,
                 },
                 Instant::now().as_millis(),
+                #[cfg(not(feature = "charging-logs"))]
+                ui::GraphTools {
+                    zoom: input.voltage_zoom,
+                    cursors: state.frozen.map(|data| (data, input.cursors)),
+                },
             );
             None
         }
@@ -715,6 +794,10 @@ fn draw_view(
                 canvas,
                 header,
                 &ui::Ripple {
+                    #[cfg(not(feature = "charging-logs"))]
+                    digits: Some(state.digits),
+                    #[cfg(not(feature = "charging-logs"))]
+                    fft: input.fft,
                     spectrum: state.page.tab() == Some(Tab::Spectrum),
                     reading: state.ripple_reading,
                     reference: state.ripple_reference,

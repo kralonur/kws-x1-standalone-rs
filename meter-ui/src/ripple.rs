@@ -3,6 +3,10 @@ use firmware_core::buttons::RippleFocus;
 
 /// Waveform/statistics can be held independently of the live bus reading.
 pub struct Ripple<'a> {
+    #[cfg(not(feature = "charging-logs"))]
+    pub digits: Option<&'a Digits>,
+    #[cfg(not(feature = "charging-logs"))]
+    pub fft: firmware_core::spectrum::Options,
     /// Companion FFT tab, sharing the waveform's capture and hold state.
     pub spectrum: bool,
     pub reading: Option<&'a firmware_core::ripple::Reading>,
@@ -106,6 +110,8 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
     if page.spectrum {
         let value_y = 35;
         let rms = normalized.and_then(|(r, reference)| r.rms_tenths_mv(reference, REFERENCE_MV));
+        #[cfg(not(feature = "charging-logs"))]
+        let (mv, rms) = page.digits.map_or((mv, rms), |d| (d.pp, d.rms));
         let value = match mv {
             Some(mv) => Label::number(u32::from(mv), 0),
             None => Label::starting(b"--"),
@@ -132,7 +138,10 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
             HorizontalAlignment::Right,
             WHITE,
         );
-        let bus = match page.bus {
+        let bus = page.bus;
+        #[cfg(not(feature = "charging-logs"))]
+        let bus = page.digits.map_or(bus, |d| d.bus);
+        let bus = match bus {
             Some(bus) => Label::number(bus.mv, 3)
                 .push(b"V ")
                 .push(if bus.ma < 0 { b"-" } else { b"" })
@@ -160,12 +169,45 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
         let per_tick = match span {
             Some(span) => {
                 let step = tick_step(span);
-                let label = Label::starting(b"< RIPPLE   ");
+                let label = Label::new();
                 label.fixed(step / 1000, 0).push(b"kHz/div")
             }
-            None => Label::starting(b"< RIPPLE   FREQ (kHz)"),
+            None => Label::starting(b"FREQ (kHz)"),
         };
-        hint(target, header, per_tick.as_str());
+        #[cfg(feature = "charging-logs")]
+        hint(
+            target,
+            header,
+            Label::starting(b"< RIPPLE   ")
+                .push(per_tick.as_str().as_bytes())
+                .as_str(),
+        );
+        #[cfg(not(feature = "charging-logs"))]
+        {
+            let avg = match page.fft.average.frames() {
+                4 => "4",
+                8 => "8",
+                16 => "16",
+                _ => "OFF",
+            };
+            let pk = if page.fft.hold { "ON" } else { "OFF" };
+            let avg = setting(avg, RippleFocus::Average);
+            let pk = setting(pk, RippleFocus::Peak);
+            let info = Label::starting(b"AVG ")
+                .push(avg.as_str().as_bytes())
+                .push(b" PK ")
+                .push(pk.as_str().as_bytes());
+            let footer = if page.focus.is_some() {
+                info.push(b" hold OK clr")
+            } else if page.hold {
+                Label::starting(b"< RIPPLE   ").push(per_tick.as_str().as_bytes())
+            } else if page.fft.hold || page.fft.average.frames() > 1 {
+                info.push(b" ").push(per_tick.as_str().as_bytes())
+            } else {
+                Label::starting(b"OK AVG/PK   ").push(per_tick.as_str().as_bytes())
+            };
+            hint(target, header, footer.as_str());
+        }
     } else {
         let scale = match (plot.and_then(|plot| plot.mv_per_div), page.scale) {
             (Some(mv), scale) => Label::starting(if scale == Scale::Auto {
@@ -227,6 +269,8 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
                 header,
                 match page.focus {
                     None => "< > tabs  OK open",
+                    #[cfg(not(feature = "charging-logs"))]
+                    Some(RippleFocus::Average | RippleFocus::Peak) => "",
                     Some(RippleFocus::Time) => "< > time  OK scale  hold OK reset",
                     Some(RippleFocus::Scale) => "< > scale  OK run/hold  hold OK reset",
                     Some(RippleFocus::Capture) => "< > run/hold  OK time  hold OK reset",
@@ -253,6 +297,9 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
         // rows at each quarter of the strongest bin, and columns at round
         // frequencies, each marked under the axis.
         let spectrum = &reading.spectrum;
+        let positions = &spectrum.peaks;
+        #[cfg(not(feature = "charging-logs"))]
+        let positions = page.digits.map_or(positions, |d| &d.peaks);
         let bar = |height: u8| i32::from(height) * (bottom - top) / i32::from(FULL_HEIGHT);
         let column_line = |target: &mut D, x: i32| {
             let height = (bottom - top + 1) as u32;
@@ -303,9 +350,24 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
                 );
             }
         }
+        #[cfg(not(feature = "charging-logs"))]
+        if page.fft.hold {
+            for (i, &height) in spectrum.envelope.iter().enumerate() {
+                if bar(height) > 0 {
+                    fill(
+                        target,
+                        Rectangle::new(
+                            Point::new(LEFT + i as i32, bottom - bar(height)),
+                            Size::new(1, 2),
+                        ),
+                        YELLOW,
+                    );
+                }
+            }
+        }
         if let Some(rate) = sampling {
             let mut peaks = Label::new();
-            for (index, position) in spectrum.peaks.iter().enumerate() {
+            for (index, position) in positions.iter().enumerate() {
                 let Some(position) = *position else { break };
                 let hz = spectrum::frequency_hz(position, rate);
                 if index > 0 {
@@ -332,7 +394,7 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
         // Place peak numbers next to their bars and stack nearby labels.
         let digit_font = &ROW;
         let mut placed = [(0, 0, 0); spectrum::PEAKS];
-        for (index, position) in spectrum.peaks.iter().enumerate() {
+        for (index, position) in positions.iter().enumerate() {
             let Some(position) = *position else { break };
             let digit = ["1", "2", "3"][index];
             let x = LEFT + spectrum::column(position) as i32;
@@ -410,5 +472,51 @@ fn tick_step(span: u32) -> u32 {
         160_000..=399_999 => 50_000,
         400_000..=799_999 => 100_000,
         _ => 200_000,
+    }
+}
+
+/// Latch only the numbers. Never overwrite the capture used for HOLD or clipping.
+#[cfg(not(feature = "charging-logs"))]
+#[derive(Default)]
+pub struct Digits {
+    next_ms: u64,
+    key: Option<(firmware_core::ripple::Timebase, bool, bool)>,
+    pp: Option<u16>,
+    rms: Option<u16>,
+    peaks: [Option<u16>; 3],
+    bus: Option<Reading>,
+}
+#[cfg(not(feature = "charging-logs"))]
+impl Digits {
+    pub fn reset(&mut self) {
+        self.key = None;
+        self.next_ms = 0;
+    }
+    pub fn update(
+        &mut self,
+        ms: u64,
+        capture: Option<&firmware_core::ripple::Reading>,
+        reference: Option<u16>,
+        bus: Option<Reading>,
+        hold: bool,
+    ) {
+        use firmware_core::lines::REFERENCE_MV;
+        let key = capture.map(|r| {
+            (
+                r.timebase,
+                hold,
+                reference.is_some_and(|v| v > 0 && v < firmware_core::ripple::FULL_SCALE),
+            )
+        });
+        if self.key == key && ms < self.next_ms && self.bus.is_some() == bus.is_some() {
+            return;
+        }
+        self.key = key;
+        self.next_ms = ms + 250;
+        self.bus = bus;
+        let normalized = capture.zip(reference);
+        self.pp = normalized.and_then(|(r, v)| r.peak_to_peak_mv(v, REFERENCE_MV));
+        self.rms = normalized.and_then(|(r, v)| r.rms_tenths_mv(v, REFERENCE_MV));
+        self.peaks = capture.map_or([None; 3], |r| r.spectrum.peaks);
     }
 }

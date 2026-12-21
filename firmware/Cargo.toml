@@ -21,7 +21,7 @@ bench = false
 
 [features]
 # Optional persistent charging sessions, page snapshots and USB disk export.
-charging-logs = ["dep:git-version", "dep:usb-device"]
+charging-logs = ["meter-ui/charging-logs", "dep:git-version", "dep:usb-device"]
 i2c-rx-poll-diagnostic = ["hc32f460-hal/i2c-rx-poll-diagnostic"]
 # Hold Rd without starting a sink session; no GoodCRC or transmit.
 pd-hold-diagnostic = []

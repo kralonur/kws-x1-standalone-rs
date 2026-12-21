@@ -32,9 +32,15 @@ pub use charger::{
 pub use detail::{
     LIST_PITCH, LIST_ROWS, LIST_TOP, Lines, ListView, SCROLLBAR_X, WIDE_COLUMNS, draw_detail,
 };
+#[cfg(not(feature = "charging-logs"))]
+pub use graph::draw_dips;
+#[cfg(not(feature = "charging-logs"))]
+pub use graph::{GraphTools, draw_scope};
 pub use graph::{GraphView, draw_graph, draw_stats, graph_pixel};
 pub use overview::{Meter, draw_energy, draw_lines, draw_meter};
 pub use pd_triggers::{draw_avs, draw_fixed, draw_pps};
+#[cfg(not(feature = "charging-logs"))]
+pub use ripple::Digits;
 pub use ripple::{Ripple, draw_ripple};
 pub use settings::{draw_calibration, draw_settings, draw_settings_for};
 pub use wire_triggers::{

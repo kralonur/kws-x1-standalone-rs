@@ -28,7 +28,7 @@ updates work in both versions.
 | Left + Right | – | 0.5 s: start or stop Charging Logs recording; held while plugging into a PC in **OFF/PASS**: mount the read-only **CHARGE LOG** USB drive |
 | OK + Right | – | 0.5 s: save a [page snapshot](#page-snapshots) |
 
-The pages sit in three groups: **Monitor** (Overview, Lines, Energy, Graph, Ripple), **Trigger**
+The pages sit in three groups: **Monitor** (Overview, Lines, Energy, Graph, Stats, Ripple, FFT), **Trigger**
 (PD Profiles, PPS, AVS, QC 2.0, QC 3.0, SCP, FCP, AFC) and **Info** (PD Session, Charger, Cable,
 System). The header shows the group's tabs as a strip, each in a colour no
 other tab in its group has; a protocol family (PD, PPS and AVS; QC 2.0 and
@@ -65,7 +65,7 @@ meter in again.
   the meter's and the device's are on, a strict charger may take them for no
   device and cut the power, which restarts the meter. The meter measures and logs their PD
   messages; it never sends, never acknowledges and never resets. Available
-  tabs are Overview, Lines, Energy, Graph and Ripple in Monitor, and PD Sniff
+  tabs are Overview, Lines, Energy, Graph, Stats, Ripple and FFT in Monitor, and PD Sniff
   and System in Info. Settings remain available; the Trigger group is hidden.
 
 ### Ways to connect
@@ -94,7 +94,9 @@ point the way it flows (they follow the screen rotation).
 | **Overview** | voltage, current, power; the highest of each since boot while a live page shows (`MAX`); protocol (`USB`, `TYPE-C`, `PD 2.0`, `PD 3.x`, `PPS`, `AVS`, `QC 2.0`, `QC 3.0`, `FCP`, `FCP/SCP`, `SCP`, `AFC`, `DIVIDER`, `1.2V DCP`, `BC1.2`) with the CC pin and contract; flow chevrons; heartbeat dot; `REC`/`REC V/I`/`LOG FULL` badge when logging | hold OK: reset `MAX`; Back: settings; hold Left + Right: toggle recording |
 | **Lines** | D+, D-, CC1 and CC2 voltages | |
 | **Energy** | charge (Ah), energy (Wh) and the time since the last reset; how the totals are kept | hold OK: reset the totals |
-| **Graph** | power, voltage or current over the last 1, 2, 5 or 10 minutes; the latest second's and the window's highest voltage, current and power | OK, Left/Right choose power, voltage or current, OK, Left/Right change the window, OK done; Back closes; hold OK: clear the graph |
+| **Graph** | Power, voltage or current over 10 seconds to three hours | Tap OK for trace, then window. In Lite, hold OK **inside** either selector for cursors. Holding OK on the live tab clears history. |
+| **Stats** | Current and maximum values for the selected window | In Lite, tap OK for voltage dips. |
+| **FFT** | Spectrum, p-p, RMS and peak frequencies | In Lite, while running, tap OK for averaging and again for peak hold. |
 | **Ripple** | bus ripple waveform, smoothed peak-to-peak voltage, mean-removed RMS and nominal time per division | OK focuses the time per division; OK moves to the vertical scale, then run/hold; Left/Right change the one in `< >`; hold OK: restore the defaults; Back exits |
 | **PD Profiles** | the charger's fixed profiles, `ACTIVE` on the one in force; with PD off for QC/SCP only `LEGACY MODE` | OK, Left/Right to choose, OK requests it, Back cancels; in `LEGACY MODE` OK switches back to PD |
 | **PPS** | the charger's PPS ranges, the set voltage and current limit, the live output; `ACTIVE` or `NOT APPLIED`; with PD off for QC/SCP only `LEGACY MODE` | OK, Left/Right voltage (20 mV, 100 mV held), OK, current limit (50 mA, 250 mA held), OK requests; in `LEGACY MODE` OK switches back to PD |
@@ -506,40 +508,59 @@ from left to right and reset once full.
 
 <img src="../pictures/graph_screen.webp" width="480" alt="Graph screen">
 
-The **Graph** screen (tab `GRAPH` in Monitor, after Energy) plots power
-(at first, green), voltage (yellow) or current (cyan) over the last
-`1 MIN`, `2 MIN` (at first), `5 MIN` or `10 MIN`, newest on the right. Each second is the average of its readings; where a window has
-more seconds than the plot has pixels, a column shows the highest second it
-covers, so a short peak stays visible.
+The **Graph** tab plots the newest point on the right. Tap OK to select
+the trace with the arrows. Tap OK again to choose a time window and once
+more to finish. Back closes either selector.
 
-- **`NOW/MAX`** (a card above the plot): for voltage, current and power,
-  the last full second's value, then the highest within the window, each on
-  its own, e.g. `9.01/9.10V  2.98/3.02A  26.85/27.40W`.
-- **Scale**: from zero to a round number at least 10% above the plotted
-  quantity's `MAX` (1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6 or 8 times a power of
-  ten: 22 W shows on a `25W` scale, 9 V on `10V`), named in grey at the top
-  left of the plot.
-- **Trace and window** (top right of the plot): `POWER  2 MIN`, the trace in its
-  colour. OK opens the trace (`< POWER >`): Left/Right choose power,
-  voltage or current. OK moves to the window (`< 2 MIN >` in cyan):
-  Left/Right change it. OK again, or Back at either step, closes. Both last
-  until a restart.
-- A second without a reading leaves a gap.
-- **Reset**: hold OK and the `NOW/MAX` card fills from left to right; once full,
-  the history clears and the plot starts over. Let go earlier to keep it.
-- **Hint row**: `OK choose  hold OK reset`, then `< > trace  OK time` and
-  `< > time  OK done`.
+- The 10 s and 30 s windows show independent 200 ms peaks per trace.
+- The 1, 2, 5 and 10 minute windows show one-second averages.
+- The 30 minute, 1, 2 and 3 hour windows show peaks of those averages in
+  30 second blocks. The rightmost block can still be in progress.
 
-The history is kept in RAM only (ten minutes, about 7 KB): it costs no
-flash writes, and a restart clears it and comes back on the overview.
+The meter keeps all resolutions in RAM while powered. Gaps stay blank.
+Stats shows NOW and MAX for the selected window. Hold OK directly on the
+live Graph tab to erase history. A restart also clears it.
+
+**Lite controls**
+
+Choose ZOOM next to voltage to fit the vertical axis to the visible voltage
+range. The label shows both limits. The minimum span is 200 mV.
+
+To inspect a trace, **tap OK first**, then hold OK for half a second with
+either selector open. This freezes a copy of the displayed trace. The meter
+keeps recording into the live history. Move A with the arrows. A tap moves one
+data point, and holding an arrow moves faster. A's time is relative to the
+newest block. Tap OK to place B at A, then move B. The footer gives the
+absolute time separation and signed B minus A. These times refer to blocks,
+so they cannot locate a peak within a block. Missing readings show dashes.
+Tap OK again or use Back to resume the live view.
+
+Tap OK on Stats for DIPS. A stable level of at least 3 V within 3% for one
+second arms the detector. A reading at least 10% below that level starts an
+event. Recovery to 95% ends it. A stable lower plateau can rearm it after
+two seconds. Observed time runs from the first to the last low reading.
+One sample has unknown duration. A gap disarms detection. The counter and
+last event stay in RAM. Hold OK on DIPS to clear them. OK or Back exits.
+PD voltage changes can count as events. The 100 ms meter poll can miss
+brief dips, and power loss clears this information.
 
 #### 5. Ripple
 
 <img src="../pictures/ripple_screen.webp" width="480" alt="Ripple screen">
 
-The **Ripple** screen (tab `RIPPLE` in Monitor, after Graph) captures fast
+The **Ripple** screen (tab `RIPPLE` in Monitor, after Stats) captures fast
 bus-voltage variations. Statistics cover 1024 samples; the plot shows at
 most 640, so peaks can lie outside the visible trace.
+
+In Lite the FFT numbers refresh about four times per second while the plot
+continues live. Tap OK on a running FFT to select AVG. Use the arrows to
+choose OFF, 4, 8 or 16. The first N captures use their arithmetic mean,
+then an exponential average of linear bin magnitudes with weight 1/N.
+Tap OK again for PK and toggle it with the arrows. Yellow dots retain the
+maximum per column on the same relative scale as the live bars. Hold OK
+within either setting to clear both accumulators. Changing a setting or
+the timebase also clears them. OK from PK or Back returns to the FFT tab.
+The charging-logs build retains its original Graph, Stats and FFT controls.
 
 RIPPLE and FFT aim to start a new capture every 33 ms while running.
 The display takes the latest available capture and can skip frames under
@@ -572,7 +593,7 @@ rate inside a capture, independent of how often the screen refreshes.
   us/div or longer for 12 bits. At 500 us/div the rate is about 160 kS/s.
   Signals above half the sample rate can alias. Analog bandwidth has not
   been characterized.
-- **Spectrum** (purple, behind the trace): the whole capture's frequency
+- **Spectrum** (purple, on FFT): the whole capture's frequency
   content, from 0 at the left to half the sample rate at the right, heights
   relative to the strongest frequency (not a voltage scale). `1 2 3`, at the
   foot of their bars, mark the three strongest peaks; the top of the plot
@@ -1368,7 +1389,7 @@ ripple measurement, which uses a different input.
 
 ### Passthrough mode
 
-Passthrough shows seven screens: Overview, Lines, Energy, Graph and Ripple in
+Passthrough shows seven screens: Overview, Lines, Energy, Graph, Stats, Ripple and FFT in
 Monitor, PD Sniff and System in Info; the Trigger group is left out. The
 Overview, Lines, Energy, Graph, Ripple and System screens read as in sink mode.
 

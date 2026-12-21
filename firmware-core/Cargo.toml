@@ -10,6 +10,9 @@ publish = false
 test = false
 bench = false
 
+[features]
+charging-logs = []
+
 [dependencies]
 fusb302-pd.workspace = true
 heatshrink.workspace = true
