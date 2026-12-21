@@ -44,10 +44,10 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
     } else {
         (40, 120)
     };
-    const COLUMN_PITCH: i32 = 2;
+    const _: () = assert!(firmware_core::ripple::TRACE_COLUMNS == (RIGHT - LEFT) as usize);
     let setting = |content: &str, field| {
         if page.focus == Some(field) {
-            let (left, right): (&[u8], &[u8]) = if large { (b"<", b">") } else { (b"< ", b" >") };
+            let (left, right) = (b"<", b">");
             Label::new().push(left).push(content.as_bytes()).push(right)
         } else {
             Label::new().push(content.as_bytes())
@@ -68,13 +68,26 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
         .map(|r| r.plot_scale(page.scale, page.reference, REFERENCE_MV));
     let clipped = page.reading.is_some_and(|r| r.clipped());
     let limited = plot.is_some_and(|plot| plot.limited);
+    // In the title strip warnings take priority over nominal kS/s.
+    let timebase = page.reading.map_or(page.timebase, |r| r.timebase);
+    let sampling = page
+        .clock_hz
+        .and_then(|hz| Some(timebase.sampling(hz)?.rate_hz(hz)));
+    let span = sampling.map(|hz| hz / 2);
+    let rate;
     let status = match page.reading {
         None => "NO CAPTURE",
         Some(_) if clipped => "CLIPPED",
         Some(_) if mv.is_none() => "NO REF",
         Some(_) if limited => "OFF SCALE",
-        Some(r) if r.triggered => "T",
-        Some(_) => "",
+        Some(_) if sampling.is_none() => "--kS",
+        Some(r) => {
+            let hz = sampling.unwrap_or(0);
+            rate = Label::new()
+                .fixed((hz + 500) / 1000, 0)
+                .push(if r.triggered { b"kS T" } else { b"kS" });
+            rate.as_str()
+        }
     };
     if page.reading.is_some() {
         // Seven monitor tabs end by x=120, group dots start at x=206.
@@ -148,15 +161,11 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
             HorizontalAlignment::Right,
             if page.hold { YELLOW } else { MUTED },
         );
-        let per_tick = match spectrum_span(page) {
+        let per_tick = match span {
             Some(span) => {
                 let step = tick_step(span);
                 let label = Label::new().push(b"< RIPPLE   ");
-                if step >= 1000 {
-                    label.fixed(step / 1000, 0).push(b"kHz/div")
-                } else {
-                    label.fixed(step, 0).push(b"Hz/div")
-                }
+                label.fixed(step / 1000, 0).push(b"kHz/div")
             }
             None => Label::new().push(b"< RIPPLE   FREQ (kHz)"),
         };
@@ -181,8 +190,7 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
         };
         let scale = setting(scale.as_str(), RippleFocus::Scale);
         // ASCII `us` is microseconds; `~` marks a nominal, unmeasured timebase.
-        let timebase = page.reading.map_or(page.timebase, |r| r.timebase);
-        let timebase = match page.clock_hz.and_then(|hz| timebase.sampling(hz)) {
+        let timebase = match sampling {
             Some(_) => Label::new()
                 .push(b"~")
                 .fixed(timebase.us_per_div(), 0)
@@ -275,10 +283,13 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
             );
         }
         let columns = spectrum::COLUMNS as u32;
-        if let Some(span) = spectrum_span(page) {
+        if let Some(span) = span {
             let step = tick_step(span);
-            for tick in (step..span).step_by(step as usize) {
-                let x = LEFT + (u64::from(tick) * u64::from(columns) / u64::from(span)) as i32;
+            let mut tick = step;
+            while tick < span {
+                // At most 1.5 MHz x 224 columns, well inside u32.
+                let x = LEFT + (tick * columns / span) as i32;
+                tick += step;
                 column_line(target, x);
                 fill(
                     target,
@@ -300,10 +311,7 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
                 );
             }
         }
-        let rate = page
-            .clock_hz
-            .and_then(|hz| Some(reading.timebase.sampling(hz)?.rate_hz(hz)));
-        if let Some(rate) = rate {
+        if let Some(rate) = sampling {
             let mut peaks = Label::new();
             for (index, position) in spectrum.peaks.iter().enumerate() {
                 let Some(position) = *position else { break };
@@ -334,19 +342,11 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
         let mut placed = [(0, 0, 0); spectrum::PEAKS];
         for (index, position) in spectrum.peaks.iter().enumerate() {
             let Some(position) = *position else { break };
-            let digit = [b'1' + index as u8];
-            let digit = core::str::from_utf8(&digit).unwrap_or("");
+            let digit = ["1", "2", "3"][index];
             let x = LEFT + spectrum::column(position) as i32;
-            let (x, alignment) = if x + 2 + width(digit_font, digit) < RIGHT {
-                (x + 2, HorizontalAlignment::Left)
-            } else {
-                (x - 1, HorizontalAlignment::Right)
-            };
-            let left = match alignment {
-                HorizontalAlignment::Left => x,
-                _ => x - width(digit_font, digit),
-            };
-            let right = left + width(digit_font, digit);
+            let w = width(digit_font, digit);
+            let left = if x + 2 + w < RIGHT { x + 2 } else { x - 1 - w };
+            let right = left + w;
             let mut row = 0;
             while placed[..index]
                 .iter()
@@ -359,8 +359,11 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
                 target,
                 digit_font,
                 digit,
-                Point::new(x, bottom - 2 - row * if large { 12 } else { PLAIN_INK + 2 }),
-                alignment,
+                Point::new(
+                    left,
+                    bottom - 2 - row * if large { 12 } else { PLAIN_INK + 2 },
+                ),
+                HorizontalAlignment::Left,
                 SPECTRUM_LABEL,
             );
         }
@@ -387,11 +390,11 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
         }
         let mut previous = None;
         for (column, bin) in reading.trace.iter().enumerate() {
-            let x = LEFT + column as i32 * COLUMN_PITCH;
+            let x = LEFT + column as i32;
             let low = y(bin.min);
             let high = y(bin.max);
-            let top = low.min(high);
-            let height = low.abs_diff(high) + 1;
+            let top = high;
+            let height = (low - high + 1) as u32;
             fill(
                 target,
                 Rectangle::new(Point::new(x, top), Size::new(1, height)),
@@ -409,24 +412,14 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
 /// Rows of the spectrum's grid: each a quarter of the strongest bin.
 const SPECTRUM_ROWS: i32 = 4;
 
-/// The spectrum's frequency span in Hz, DC to half the capture's sample
-/// rate, when the ADC clock is known.
-fn spectrum_span(page: &Ripple<'_>) -> Option<u32> {
-    let reading = page.reading?;
-    let hz = page.clock_hz?;
-    Some(reading.timebase.sampling(hz)?.rate_hz(hz) / 2)
-}
-
-/// The axis tick spacing: 1, 2 or 5 times a power of ten, giving at most
-/// seven divisions over `span`.
+/// The two supported clocks yield spans of 79–938 kHz. Pick a round
+/// 1/2/5 tick with at most seven full divisions, in Hz.
 fn tick_step(span: u32) -> u32 {
-    let mut decade = 1u32;
-    loop {
-        for factor in [1, 2, 5] {
-            if span / (decade * factor) <= 7 {
-                return decade * factor;
-            }
-        }
-        decade *= 10;
+    match span {
+        0..=79_999 => 10_000,
+        80_000..=159_999 => 20_000,
+        160_000..=399_999 => 50_000,
+        400_000..=799_999 => 100_000,
+        _ => 200_000,
     }
 }

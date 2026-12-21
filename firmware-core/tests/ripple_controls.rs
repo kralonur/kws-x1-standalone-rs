@@ -57,11 +57,15 @@ fn ok_moves_focus_and_arrows_change_only_the_focused_setting() {
     let focused = tap(&mut nav, OK);
     assert_eq!(focused.page, TIME);
     assert_eq!(focused.ripple_timebase, Timebase::Us50);
-    assert_eq!(tap(&mut nav, RIGHT).ripple_timebase, Timebase::Us100);
+    assert_eq!(tap(&mut nav, RIGHT).ripple_timebase, Timebase::Us60);
     assert_eq!(tap(&mut nav, LEFT).ripple_timebase, Timebase::Us50);
+    assert_eq!(tap(&mut nav, LEFT).ripple_timebase, Timebase::Us30);
     assert_eq!(tap(&mut nav, LEFT).ripple_timebase, Timebase::Us20);
+    assert_eq!(tap(&mut nav, LEFT).ripple_timebase, Timebase::Us15);
     assert_eq!(tap(&mut nav, LEFT).ripple_timebase, Timebase::Us10);
+    assert_eq!(tap(&mut nav, LEFT).ripple_timebase, Timebase::Us6);
     assert_eq!(tap(&mut nav, LEFT).ripple_timebase, Timebase::Us5);
+    assert_eq!(tap(&mut nav, LEFT).ripple_timebase, Timebase::Us3);
     let wrapped = tap(&mut nav, LEFT);
     assert_eq!(wrapped.ripple_timebase, Timebase::Us500);
     assert_eq!(wrapped.ripple_scale, Scale::Auto);
@@ -83,7 +87,7 @@ fn ok_moves_focus_and_arrows_change_only_the_focused_setting() {
     assert_eq!(tap(&mut nav, OK).page, TIME);
     // A held trace would carry the old timebase: a new one runs live.
     let retimed = tap(&mut nav, RIGHT);
-    assert_eq!(retimed.ripple_timebase, Timebase::Us5);
+    assert_eq!(retimed.ripple_timebase, Timebase::Us3);
     assert!(!retimed.ripple_hold);
     assert_eq!(tap(&mut nav, BACK).page, Page::Tabs(Tab::Ripple));
     assert_eq!(tap(&mut nav, RIGHT).page, Page::Tabs(Tab::Spectrum));
@@ -105,7 +109,7 @@ fn long_ok_restores_defaults_and_keeps_focus() {
             changed.ripple_scale,
             changed.ripple_hold
         ),
-        (Timebase::Us100, Scale::Mv2, true)
+        (Timebase::Us60, Scale::Mv2, true)
     );
     sample(&mut nav, OK, 600 / POLL_MS);
     // Releasing a long press must not also move the focus.
@@ -184,7 +188,7 @@ fn ripple_and_spectrum_share_a_hold_only_until_leaving_both_tabs() {
         let back = tap(&mut nav, LEFT);
         assert_eq!(back.page, wave.page);
         assert!(back.ripple_hold);
-        assert_eq!(back.ripple_timebase, Timebase::Us20);
+        assert_eq!(back.ripple_timebase, Timebase::Us30);
         assert_eq!(back.ripple_scale, Scale::Mv2);
         let stats = tap(&mut nav, LEFT);
         assert_eq!(stats.page, Page::Tabs(Tab::Stats));

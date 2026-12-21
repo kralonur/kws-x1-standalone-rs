@@ -539,22 +539,22 @@ most 640, so peaks can lie outside the visible trace.
 - **`V` / `A`**: live bus voltage and signed current, including during hold.
 - **`AUTO` / `LOCK …mV/div`**: automatic (default) or fixed vertical scale,
   2–500 mV/div.
-- **`~50us/div`**: nominal microseconds per division in scope steps of 5,
-  10, 20, 50, 100, 200 and 500, clock-derived rather than measured or
-  calibrated (the sampling lands within 1% of each step). 5, 10 and
-  20 us/div convert at 8 bits with the datasheet's shortest sampling time,
-  for about 1.5 MS/s at a 30 MHz ADC clock and 1.9 MS/s at 37.5 MHz: finer
-  in time but coarser in level (16 of the 12-bit counts per step, about
-  6 mV of ripple), and with less settling time than the slower steps.
-  50 us/div keeps 12 bits at the 12-bit top rate (about 0.9 MS/s at 30 MHz,
-  1.1 MS/s at 37.5 MHz); the slower steps sample more slowly, down to about
-  160 kS/s at 500 us/div. 5 and 10 us/div have fewer samples than trace
-  columns, so the trace draws straight lines between samples. Ripple above
-  half the sample rate aliases: the fast steps can represent up to about
-  750–940 kHz, which covers typical charger switching frequencies (often
-  around 65–130 kHz) but not the fastest chargers. The stock firmware's
-  fastest steps sample faster still. The analog input's bandwidth is not
-  characterized.
+- **`~50us/div`** selects the nominal time per division. Use Left/Right
+  to step through 3, 5, 6, 10, 15, 20, 30, 50, 60, 100, 120, 200, 240
+  and 500 microseconds. The eight divisions use all 224 horizontal pixels.
+  Bins preserve low and high samples. Short windows interpolate between
+  samples without adding measured data.
+- **`1500kS`** means 1,500,000 samples per second during a capture.
+  The title gives the nominal rate rounded to the nearest thousand,
+  calculated from the same clock and conversion timing as the FFT.
+  Warnings take priority. There are pauses between captures.
+- From 3 to 20 us/div the ADC uses 8 bits at 1.5 or 1.875 MS/s according
+  to the clock profile. At 3 us/div the screen spans 36 or 45 samples.
+  Each step is roughly 6 mV at the amplifier input with a 3.3 V reference.
+  Shorter settling can also reduce accuracy. For small ripple choose 30
+  us/div or longer for 12 bits. At 500 us/div the rate is about 160 kS/s.
+  Signals above half the sample rate can alias. Analog bandwidth has not
+  been characterized.
 - **Spectrum** (purple, behind the trace): the whole capture's frequency
   content, from 0 at the left to half the sample rate at the right, heights
   relative to the strongest frequency (not a voltage scale). `1 2 3`, at the
