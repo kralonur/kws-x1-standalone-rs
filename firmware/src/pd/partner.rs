@@ -244,7 +244,15 @@ fn capability_rows(observation: &Observation) -> [[u8; 24]; 16] {
         put(&mut rows[1], b"NO OFFER YET");
         if matches!(observation.phase, Phase::Failed | Phase::Guarded) {
             put(&mut rows[1], b"PD STOPPED, ERROR ----");
-            super::hex(&mut rows[1], 18, observation.rx_error.into());
+            // Without a code the start failed: the register and its value.
+            let error = match observation.rx_error {
+                0 => u16::from_be_bytes([
+                    observation.failed_register,
+                    observation.failed_value.unwrap_or(0),
+                ]),
+                code => code.into(),
+            };
+            super::hex(&mut rows[1], 18, error);
         }
         if observation.cable_test {
             put(&mut rows[2], b"BACK ENDS 5A CABLE TEST");
