@@ -326,10 +326,15 @@ impl Run {
     ) -> Status {
         let at_default = vbus_mv.is_some_and(|mv| DEFAULT_VBUS_MV.contains(&mv));
         let (dp, dp_mv) = data_dp(self.protocol);
+        let answered =
+            matches!(&self.state, State::Detecting { detection, .. } if detection.answered());
         let line_fault = match lines {
             None => Some(LineFault::Unreadable),
             Some(lines) if lines.dm_mv > IDLE_MAX_MV => Some(LineFault::DmHigh),
-            Some(lines) if lines.dp_mv < *dp_mv.start() => Some(LineFault::DpLow),
+            // A charger that answered may load D+: 2.56 V was measured in a
+            // working SCP session. If the link is really lost, the next read
+            // times out.
+            Some(lines) if lines.dp_mv < *dp_mv.start() && !answered => Some(LineFault::DpLow),
             Some(lines) if lines.dp_mv > *dp_mv.end() => Some(LineFault::DpHigh),
             Some(_) => None,
         };
@@ -377,11 +382,10 @@ impl Run {
                 State::Failed(Failure::Vbus)
             }
             State::Promoting(_) | State::Detecting { .. } if let Some(fault) = line_fault => {
-                State::Failed(match &state {
-                    State::Detecting { detection, .. } if detection.answered() => {
-                        Failure::LineAfterReply(fault)
-                    }
-                    _ => Failure::Line(fault),
+                State::Failed(if answered {
+                    Failure::LineAfterReply(fault)
+                } else {
+                    Failure::Line(fault)
                 })
             }
             State::Promoting(_) => State::Detecting {
