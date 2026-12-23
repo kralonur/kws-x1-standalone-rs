@@ -153,6 +153,11 @@ an interrupted migration on a later boot. Settings, logs outside that pair,
 firmware and the bootloader are not cleared. This one-time migration may also
 run with Energy memory Off; it is not a recurring boot erase. Blank or already
 initialized pairs need no cleanup. Unknown data is never treated as unused.
+
+The stock firmware may have left its own Ah/Wh counter in that pair. Turning
+Energy memory on erases that old counter to make room. It stays while Energy
+memory is off, and this firmware never shows it.
+
 On the Energy screen, `flash taken` means the reserved sectors contain unrecognized data or
 settings this journal cannot claim, and `save failed` means a write or erase failed.
 In either case totals are RAM-only and remain usable until power-off. Writes

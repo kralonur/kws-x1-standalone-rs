@@ -399,6 +399,10 @@ pub async fn meter_task(
             // happens before starting the next panel DMA, whose last flush
             // completed in the preceding loop.
             let _bus = I2C3.lock().await;
+            // Turned on since boot, which left the stock firmware's counter alone.
+            if save_energy && energy_save_status == energy_store::Status::Occupied {
+                (energy_store, energy_save_status) = energy_store::open(true);
+            }
             energy_save_status = match energy_store.as_mut() {
                 None => energy_save_status,
                 Some(store) => {
