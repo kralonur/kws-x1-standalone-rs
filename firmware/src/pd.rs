@@ -293,6 +293,8 @@ pub fn scan_restart_lines(observation: &Observation, next_boot: NextBoot) -> Opt
     let resume: &[u8] = match next_boot {
         NextBoot::ScanQuickCharge { .. } => b"SCAN RESUMES ON POWER-UP",
         NextBoot::ScanPd | NextBoot::CableTest => b"PD SCAN ON POWER-UP",
+        // Back could not end the cable test.
+        _ if observation.cable_test => b"",
         _ => return None,
     };
     let mut rows = [[b' '; 24]; 8];
