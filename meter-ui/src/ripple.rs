@@ -219,7 +219,7 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
         for (index, position) in spectrum.peaks.iter().enumerate() {
             let Some(position) = *position else { break };
             let digit = [b'1' + index as u8];
-            let digit = core::str::from_utf8(&digit).unwrap_or("");
+            let digit = crate::ascii(&digit);
             let x = LEFT + spectrum::column(position) as i32;
             let (x, alignment) = if x + 2 + width(&SMALL, digit) < RIGHT {
                 (x + 2, HorizontalAlignment::Left)

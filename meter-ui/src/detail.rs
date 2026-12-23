@@ -80,9 +80,7 @@ impl DetailState {
                 *cell = byte;
             }
         }
-        let content = core::str::from_utf8(&printable[..width])
-            .unwrap_or("")
-            .trim_ascii_end();
+        let content = crate::ascii(&printable[..width]).trim_ascii_end();
         if content.is_empty() {
             return;
         }

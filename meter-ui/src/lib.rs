@@ -470,7 +470,18 @@ impl Label {
     }
 
     fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
+        ascii(&self.bytes[..self.len])
+    }
+}
+
+/// `bytes` as text, or nothing if they are not all ASCII. Far smaller than
+/// `str::from_utf8`, which the firmware needs nowhere else.
+fn ascii(bytes: &[u8]) -> &str {
+    if bytes.iter().all(|byte| *byte < 0x80) {
+        // SAFETY: ASCII bytes are valid UTF-8.
+        unsafe { core::str::from_utf8_unchecked(bytes) }
+    } else {
+        ""
     }
 }
 
