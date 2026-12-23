@@ -145,6 +145,8 @@ the lines from Quick Charge until VBUS is back at 5 V, for at most 4 s.
 A ping alone is not identification. For SCP and FCP the meter verifies
 5 V before entry and after releasing the lines. It checks default VBUS,
 D+ at 2.6–3.0 V and D− idle low on each detection step that transmits.
+Once the charger has answered a register read, D+ may be below 2.6 V:
+2.56 V was measured in a working SCP session. The other checks stay.
 Only a timeout without a single D− high sample on the first step permits
 another group of three discovery pings. The meter yields between groups,
 so cancellation and the electrical checks still apply. The opposite D+

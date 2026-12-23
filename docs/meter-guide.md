@@ -1042,7 +1042,9 @@ stays on **Charger** across the scan restart and appears in its snapshot:
 - `D+ LOW`, `D+ HIGH` or `D- HIGH` means a line was outside its allowed
   range. `ADC FAILED` means the meter could not read the lines.
   `BEFORE REPLY` and `AFTER REPLY` tell you whether the charger had
-  already answered a register read. Older scans show `LINE LEVEL CHECK FAILED`.
+  already answered a register read. A low D+ no longer stops the test after a
+  reply, so only older results show `D+ LOW AFTER REPLY`. Older scans show
+  `LINE LEVEL CHECK FAILED`.
 - Other reasons identify a VBUS, timing or reply check that failed.
 
 The result and any reported voltage, current, step and power ratings survive

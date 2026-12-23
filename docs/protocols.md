@@ -24,7 +24,8 @@ stops the probe.
 For SCP and FCP, the meter checks D+ from 40 ms after raising it, allowing
 up to 80 ms for it to rise (Table B.4, `Tvdp_src_on`). On settled lines
 the next step rechecks VBUS, D+ and D− and sends the first ping at about
-60 ms. Each subsequent detection step that transmits repeats these checks.
+60 ms. Each subsequent detection step that transmits repeats these checks,
+but D+ may be below 2.6 V once the charger has answered a register read.
 
 Initial discovery can send up to six unanswered pings
 ([draft Appendix B](https://qxb-img-osscache.qixin.com/standards/cffee4628ca228767edbc6482c25ca32.pdf),
