@@ -180,6 +180,16 @@ fn session(
     source: Option<(Config, Offer)>,
     script: impl AsyncFnOnce(&Meter<'_>),
 ) -> End {
+    session_as(chip, source, None, script)
+}
+
+/// The same with the meter's plug in the charger if there is a `plug` identity.
+fn session_as(
+    chip: &RefCell<Chip>,
+    source: Option<(Config, Offer)>,
+    plug: Option<[u32; 4]>,
+    script: impl AsyncFnOnce(&Meter<'_>),
+) -> End {
     let commands = RefCell::default();
     let events = RefCell::default();
     let charger = async {
@@ -202,11 +212,14 @@ fn session(
     };
     let meter = async {
         let report = Report {
-            status: [2, 0],
-            listen: None,
+            status: [2, if plug.is_some() { 2 } else { 0 }],
+            listen: plug.map(|_| Listen {
+                traffic: Some(1),
+                ..Listen::default()
+            }),
             after: snapshot(&mut Bus(chip)).await.expect("snapshot"),
         };
-        let setup = port::start(Bus(chip), &BOARD, &report, 5_000, None)
+        let setup = port::start(Bus(chip), &BOARD, &report, 5_000, plug)
             .await
             .expect("start");
         let shared = Shared::new(&BOARD);
@@ -841,4 +854,26 @@ fn answers_as_the_cable() {
         };
         select(radio, source).await;
     });
+}
+
+/// A charger that only believes a plug offers 5 A to the meter as the cable, also after
+/// a collision before the first offer.
+#[test]
+fn gets_the_five_amp_offer_as_the_cable() {
+    let chip = RefCell::new(Chip::new());
+    let (mut config, offer) = charger(100);
+    config.cable = CableConnection::Marked;
+    let end = session_as(&chip, Some((config, offer)), Some(EMARKER), async |meter| {
+        meter.chip.borrow_mut().events[2] |= 0x02;
+        meter.contract(5_000, |s| *s == Kind::Fixed).await;
+        let offer = meter.observation.borrow().capabilities.expect("no offer");
+        let highest = offer.objects[..usize::from(offer.count)]
+            .iter()
+            .filter(|object| object.raw >> 30 == 0)
+            .map(|object| (object.raw & 0x3ff) * 10)
+            .max();
+        assert_eq!(highest, Some(5_000));
+        no_resets(meter);
+    });
+    assert!(matches!(end, End::Script), "{end:?}");
 }
