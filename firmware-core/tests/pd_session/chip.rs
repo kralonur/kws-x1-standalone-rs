@@ -108,6 +108,8 @@ pub struct Chip {
     marker_id: u16,
     marker_reply: Option<(Instant, Vec<u8>)>,
     talking: bool,
+    /// Another message of the charger covers this many reads of the CC level.
+    pub covered: usize,
     to_source: VecDeque<Option<(To, Vec<u8>, Instant)>>,
     /// The charger asks something before it answers Get_Source_Cap_Extended.
     pub interrupts: bool,
@@ -147,6 +149,7 @@ impl Chip {
             marker_id: 0,
             marker_reply: None,
             talking: false,
+            covered: 0,
             to_source: VecDeque::new(),
             interrupts: false,
             deaf: 0,
@@ -220,10 +223,12 @@ impl Chip {
                     660..1_230 => 2,
                     _ => 3,
                 };
+                let covered = self.covered > 0;
+                self.covered -= usize::from(covered);
                 let threshold = 42 * (u32::from(self.registers[MEASURE] & 0x3f) + 1);
                 level
                     | u8::from(millivolts > threshold) << 5
-                    | u8::from(self.talking) << 6
+                    | u8::from(self.talking || covered) << 6
                     | u8::from(self.vbus > 4_000) << 7
             }
             0x41 => 0x08 | u8::from(self.rx.is_empty()) << 5,

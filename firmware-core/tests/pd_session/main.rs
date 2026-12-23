@@ -18,7 +18,7 @@ use std::{
 use board::{BOARD, EMARKER};
 use chip::{Bus, Chip, Source, Supply, To, simulate};
 use embassy_futures::select::{Either4, select, select4};
-use embassy_time::{Duration, Instant, Timer};
+use embassy_time::{Delay, Duration, Instant, Timer};
 use firmware_core::{
     buttons::PdCommand,
     pd_partner::Answer,
@@ -876,4 +876,25 @@ fn gets_the_five_amp_offer_as_the_cable() {
         no_resets(meter);
     });
     assert!(matches!(end, End::Script), "{end:?}");
+}
+
+/// A short power loss restarts the meter, but the controller keeps its registers, and
+/// the charger is already sending its offer.
+#[test]
+fn starts_from_leftover_registers_in_the_middle_of_a_message() {
+    let chip = RefCell::new(Chip::new());
+    simulate(async {
+        let bus = || Bus(&chip);
+        port::overhear(bus(), Some(1)).await.expect("leftover");
+        chip.borrow_mut().covered = 5;
+        let before = port::restore(bus(), &BOARD).await.expect("reset");
+        let measured = pd_cc::diagnostic()
+            .run(&mut bus(), &mut Delay, before)
+            .await;
+        let report = measured.expect("measurement");
+        // VBUS is there on both, a level only on CC1.
+        assert_eq!(report.status, [0x82, 0x80]);
+        let setup = port::start(bus(), &BOARD, &report, 5_000, None).await;
+        assert!(setup.is_ok(), "{setup:?}");
+    });
 }

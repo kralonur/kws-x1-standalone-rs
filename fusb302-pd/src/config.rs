@@ -72,13 +72,18 @@ pub(crate) async fn apply<B: I2c>(
     Ok(())
 }
 
+/// How often to look for a gap between the source's messages, 1 ms apart. A message
+/// and its retries take less than 10 ms, and gaps in between are about 1 ms long.
+const GAP_TRIES: usize = 20;
+
 /// Measure CC1 then CC2, preserving the caller's passive or sink terminations.
+/// A message in progress hides the level, so each is read in a gap if there is one.
 pub(crate) async fn sample_cc<B: I2c, D: DelayNs>(
     bus: &mut B,
     delay: &mut D,
     terminations: u8,
 ) -> Result<[u8; 2], Error<B::Error>> {
-    use crate::register::switches0;
+    use crate::register::{status0, switches0};
     write_checked(bus, Setting::Power(Power::Measure)).await?;
     let mut cc = [0; 2];
     for (sample, pin) in cc
@@ -87,7 +92,13 @@ pub(crate) async fn sample_cc<B: I2c, D: DelayNs>(
     {
         write_checked(bus, Setting::Switches0(terminations | pin)).await?;
         delay.delay_ms(10).await; // nominal settling; comparator levels only
-        *sample = read(bus, Readable::Status0).await?;
+        for _ in 0..GAP_TRIES {
+            *sample = read(bus, Readable::Status0).await?;
+            if *sample & status0::ACTIVITY == 0 {
+                break;
+            }
+            delay.delay_ms(1).await;
+        }
     }
     Ok(cc)
 }
