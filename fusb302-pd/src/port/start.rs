@@ -215,6 +215,24 @@ pub async fn restore<B: I2c>(bus: B, board: &Board) -> Result<Snapshot, config::
     Ok(after)
 }
 
+/// After [`restore`], receive on the CC `pin` (1 or 2) without acknowledging anything.
+pub async fn overhear<B: I2c>(bus: B, pin: Option<u8>) -> Result<(), config::Error<B::Error>> {
+    let pin = if pin == Some(2) { Cc::Cc2 } else { Cc::Cc1 };
+    let route = [
+        Setting::Switches0(listening(pin)),
+        Setting::Power(Power::All),
+    ];
+    apply(&mut Tap::plain(bus), &route).await
+}
+
+/// Whether the source has sent a valid message since [`overhear`]. It then has no
+/// contract, or not for long: without one it keeps offering its capabilities, and in
+/// one a message without GoodCRC leads to a Soft Reset and its own Hard Reset.
+pub async fn overheard<B: I2c>(bus: B) -> bool {
+    let flags = take_interrupt(&mut Tap::plain(bus), Interrupt::Main).await;
+    matches!(flags, Ok(flags) if flags & interrupt::I_CRC_CHK != 0)
+}
+
 /// Hard Reset Signaling (USB PD section 7.1.3). Never waits for the source's
 /// permission.
 pub async fn send_hard_reset<B: I2c>(bus: B) -> Result<(), config::Error<B::Error>> {

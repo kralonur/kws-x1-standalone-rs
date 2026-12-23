@@ -961,9 +961,13 @@ parts are the charger's claims; legacy results come from active probes. It
 scrolls (OK) through the parts; a long offer takes two screens.
 
 **`PD RESET FAILED`** means the meter did not see VBUS drop below 0.8 V
-or did not see 5 V return. Before Quick Charge, the full scan is saved but
-has not started. If the reset fails **after** the legacy tests, their
-results are still listed below the warning and only the PD part is pending.
+or did not see 5 V return. Some chargers never drop VBUS. The scan goes on by
+itself if such a charger offers PD again, but with the meter's plug in the
+charger the last part, the 5 A cable test, still needs a reconnect.
+
+Before Quick Charge, the full scan is saved but has not started. If the reset
+fails **after** the legacy tests, their results are still listed below the
+warning and only the PD part is pending.
 
 Disconnect any load. Save the Charger and PD Session snapshots before
 unplugging the meter. Wait for it to power off and reconnect it to the

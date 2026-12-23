@@ -22,7 +22,7 @@ use pd_phy::{Phy, Received, RxError, SinkPhy, Sop, TxError, TxMode};
 pub use cable::Cable;
 pub use drive::drive;
 pub use fusb302_driver::{Status, tx::GatedBus};
-pub use start::{Error, Setup, restore, send_hard_reset, start};
+pub use start::{Error, Setup, overhear, overheard, restore, send_hard_reset, start};
 
 /// Message header and seven objects, the most without unchunked messages.
 pub const MAX_MESSAGE: usize = 30;

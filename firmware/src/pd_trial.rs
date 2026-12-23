@@ -11,6 +11,7 @@ use embassy_futures::select::{Either3, select3};
 use embassy_time::{Duration, Instant, Timer};
 use embedded_hal_async::i2c::{ErrorType, I2c, Operation};
 use firmware_core::pd_spr::{self, EprOffer, Selection};
+use firmware_core::settings::NextBoot;
 use fusb302_pd::{
     config,
     observation::{Recorder, ResetTimeout, SprObservation},
@@ -32,7 +33,9 @@ const STOP_HOLD: Duration = Duration::from_secs(1);
 /// tSafe0V (35 + 650 ms), or tPSSourceOff from EPR (1400 ms), and returns within
 /// tSrcRecover and tSrcTurnOn (1000 + 275 ms) (USB PD Tables 4.7, 4.9 and 7.10). Allow
 /// a margin for the sensor. The 5 V window widens the vSafe5V minimum of 4.75 V.
-const VBUS_OFF: Duration = Duration::from_millis(1_500);
+/// A source that never drops VBUS gets time for its first two offers instead: another
+/// tFirstSourceCap and tTypeCSendSourceCap (250 + 200 ms, Table 7.10).
+const VBUS_OFF: Duration = Duration::from_millis(2_000);
 const VBUS_ON: Duration = Duration::from_millis(1_500);
 const VBUS_SAFE0_MV: u32 = 800;
 const VBUS_SAFE5_MV: core::ops::RangeInclusive<u32> = 4_500..=5_500;
@@ -459,7 +462,11 @@ async fn restart(observation: &mut pd::Observation) {
 
 /// PE_SNK_Transition_to_default (USB PD section 9.2.4.9), without changing Rd: see
 /// VBUS fall to vSafe0V and return, then restart like a power-up. On VBUS power the
-/// meter loses power during the wait instead. Returns only after a failure.
+/// meter loses power during the wait instead. A source that keeps VBUS up has still
+/// started over if it talks while nothing is acknowledged ([`port::overheard`]). That
+/// is enough for a saved silent boot or PD scan, not for the cable test, which needs
+/// the power cycle, nor for a normal boot, where a source's own Hard Resets could
+/// repeat this forever. Returns only after a failure.
 async fn transition_to_default(observation: &mut pd::Observation, code: u8) {
     observation.phase = pd::Phase::Failed;
     observation.rx_error = code;
@@ -467,30 +474,44 @@ async fn transition_to_default(observation: &mut pd::Observation, code: u8) {
     if !settle(observation).await {
         return;
     }
+    // A failure leaves nothing overheard, and the last step checks the registers.
+    let _ = port::overhear(SharedBus, observation.selected_cc).await;
     let began = Instant::now();
     let mut lowest_mv = u16::MAX;
     let mut off_at = None;
-    while let Some(mv) = vbus_mv().await {
-        lowest_mv = lowest_mv.min(millivolts(mv));
-        let timeout = match off_at {
-            None if mv < VBUS_SAFE0_MV => {
-                off_at = Some(Instant::now());
-                None
-            }
-            None => (began.elapsed() >= VBUS_OFF).then_some(ResetTimeout::NoDrop { lowest_mv }),
-            Some(_) if VBUS_SAFE5_MV.contains(&mv) => cortex_m::peripheral::SCB::sys_reset(),
-            Some(at) => (at.elapsed() >= VBUS_ON).then_some(ResetTimeout::NoReturn {
-                last_mv: millivolts(mv),
-            }),
+    let timeout = loop {
+        let Some(mv) = vbus_mv().await else {
+            return bus_fault(observation, ina226::ADDRESS, ina226::BUS_VOLTAGE);
         };
-        if timeout.is_some() {
-            spr(observation).reset_timeout = timeout;
-            observation.rx_error = code::VBUS;
-            return;
+        lowest_mv = lowest_mv.min(millivolts(mv));
+        match off_at {
+            None if mv < VBUS_SAFE0_MV => off_at = Some(Instant::now()),
+            None if began.elapsed() >= VBUS_OFF => {
+                break Some(ResetTimeout::NoDrop { lowest_mv });
+            }
+            Some(_) if VBUS_SAFE5_MV.contains(&mv) => break None,
+            Some(at) if at.elapsed() >= VBUS_ON => {
+                break Some(ResetTimeout::NoReturn {
+                    last_mv: millivolts(mv),
+                });
+            }
+            _ => {}
         }
         Timer::after(CONTROL_PERIOD).await;
+    };
+    let started_over = timeout.is_none()
+        || !matches!(
+            input().settings.next_boot,
+            NextBoot::Normal | NextBoot::CableTest
+        ) && port::overheard(SharedBus).await;
+    if !settle(observation).await {
+        return;
     }
-    bus_fault(observation, ina226::ADDRESS, ina226::BUS_VOLTAGE);
+    if started_over {
+        cortex_m::peripheral::SCB::sys_reset();
+    }
+    spr(observation).reset_timeout = timeout;
+    observation.rx_error = code::VBUS;
 }
 
 /// Put the controller back to its checked power-on baseline: Rd on, nothing

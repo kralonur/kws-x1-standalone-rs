@@ -115,6 +115,15 @@ received. The checked transition-to-default follows. If the voltage drop
 or return cannot be verified, the meter reports the failed stage and
 requires a replug; it does not retry the reset.
 
+One case needs no drop. After the restart into a silent boot or the scan's PD
+part, the receiver stays on for 2 s with nothing acknowledged. A charger that
+keeps VBUS up but still sends a valid message in that time has no contract: it
+offers its capabilities again, or the unanswered message ends in its own Hard
+Reset. The meter then restores the checked baseline and resets itself instead
+of asking for a replug. A steady VBUS without messages still stops. So do the
+5 A cable test, which needs the power cycle, and a normal boot, where a
+charger's own Hard Resets could repeat this without end.
+
 Only the saved full scan retries an early Quick Charge entry failure. If
 the initial short was seen but D− did not stay low, the meter releases both
 lines. It waits for the line driver to report idle and for 10 s of silent
