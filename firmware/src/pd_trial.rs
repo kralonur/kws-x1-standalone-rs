@@ -414,7 +414,10 @@ async fn session(observation: &mut pd::Observation, setup: Setup) -> Outcome {
                 Some(_) => {}
             }
             // From here on the button does not matter: leaving EPR takes a while.
-            if ending.is_some() && selection.is_idle() && shared.is_quiet() {
+            // Without a contract there is nothing to leave before a restart.
+            let unbound = matches!(ending, Some(End::Restart))
+                && !phy.spr.is_some_and(|spr| spr.contract_seen);
+            if unbound || ending.is_some() && selection.is_idle() && shared.is_quiet() {
                 end.set(ending);
                 shared.stop();
             } else if ending.is_some() {
@@ -464,9 +467,9 @@ async fn restart(observation: &mut pd::Observation) {
 /// VBUS fall to vSafe0V and return, then restart like a power-up. On VBUS power the
 /// meter loses power during the wait instead. A source that keeps VBUS up has still
 /// started over if it talks while nothing is acknowledged ([`port::overheard`]). That
-/// is enough for a saved silent boot or PD scan, not for the cable test, which needs
-/// the power cycle, nor for a normal boot, where a source's own Hard Resets could
-/// repeat this forever. Returns only after a failure.
+/// is enough to leave the cable test, and for a saved silent boot or PD scan. It is not
+/// for entering the cable test, which needs the power cycle, nor for a normal boot,
+/// where a source's own Hard Resets could repeat this forever. Returns only after a failure.
 async fn transition_to_default(observation: &mut pd::Observation, code: u8) {
     observation.phase = pd::Phase::Failed;
     observation.rx_error = code;
@@ -500,10 +503,12 @@ async fn transition_to_default(observation: &mut pd::Observation, code: u8) {
         Timer::after(CONTROL_PERIOD).await;
     };
     let started_over = timeout.is_none()
-        || !matches!(
-            input().settings.next_boot,
-            NextBoot::Normal | NextBoot::CableTest
-        ) && port::overheard(SharedBus).await;
+        || (observation.cable_test
+            || !matches!(
+                input().settings.next_boot,
+                NextBoot::Normal | NextBoot::CableTest
+            ))
+            && port::overheard(SharedBus).await;
     if !settle(observation).await {
         return;
     }

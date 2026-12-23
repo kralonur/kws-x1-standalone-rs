@@ -23,12 +23,12 @@ use crate::{
 /// (`docs/SAFETY.md`): never GoodCRC, TX or reset signaling.
 /// A silent `boot` (`NextBoot::silent`) stops the sink after the CC check, on
 /// its verified baseline: Rd on, automatic GoodCRC off, nothing sent, until
-/// the input task asks to restart the charger (`docs/SAFETY.md`). PHY
-/// interrupts remain globally masked. Errors halt without reset, retry or
-/// cleanup.
+/// the input task asks to restart the charger (`docs/SAFETY.md`). A session
+/// that is over waits for the same request. PHY interrupts remain globally
+/// masked. Errors halt without reset, retry or cleanup.
 #[embassy_executor::task]
 pub async fn run(
-    mut input: hc32f460_hal::exti::ExtiInput,
+    input: hc32f460_hal::exti::ExtiInput,
     pc13: InputPin,
     boot: NextBoot,
     cable_test_skipped: bool,
@@ -54,6 +54,7 @@ pub async fn run(
         observation.spr = Some(spr);
     }
     store_observation(&observation);
+    let mut startup = None;
     if sink_mode {
         // `pd-boot-diagnostic`: step 1 = boot, before the CC check.
         let steps = cfg!(feature = "pd-boot-diagnostic");
@@ -61,7 +62,8 @@ pub async fn run(
             observation.boot_step = 1;
             store_observation(&observation);
         }
-        if let Some(report) = sink_session(&mut observation).await {
+        startup = sink_session(&mut observation).await;
+        if let Some(report) = startup {
             if steps {
                 observation.boot_step = 2;
                 store_observation(&observation);
@@ -70,9 +72,6 @@ pub async fn run(
                 // CC check restored the power-on baseline: Rd on, AUTO_CRC off.
                 observation.spr = None;
                 observation.phase = pd::Phase::Hold;
-                if observation.quick_charge {
-                    silent_hold(&mut input, &mut observation, report).await;
-                }
             } else {
                 pd_trial::run(&mut observation, report).await;
             }
@@ -83,14 +82,16 @@ pub async fn run(
     loop {
         observation.irq_high = input.is_high();
         observation.irq_count = PD_IRQ_COUNT.load(Ordering::Relaxed);
+        observation.silent_settled = Instant::now().as_millis() >= SILENT_SETTLED.as_millis();
         store_observation(&observation);
-        // Already-low input is still published without depending on an edge.
-        // Timer updates level even if the PHY holds INT_N low indefinitely.
-        let _ = embassy_time::with_timeout(
-            embassy_time::Duration::from_millis(1000),
-            input.wait_for_edge(),
-        )
-        .await;
+        // The timeout also publishes the input's level, without an edge.
+        let asked = crate::PD_COMMANDS.wait_restart();
+        let asked = embassy_time::with_timeout(crate::METER_READ_PERIOD, asked).await;
+        if asked.is_ok()
+            && let Some(report) = startup
+        {
+            restart_charger(&mut observation, report).await;
+        }
     }
 }
 
@@ -104,25 +105,9 @@ pub(crate) const SILENT_SETTLED: Duration = Duration::from_secs(10);
 /// writes. Same application budget as the single-wire shutdown.
 const DEFAULT_WAIT: Duration = Duration::from_millis(crate::single_wire_drive::STOP_TIMEOUT_MS);
 
-/// Leave a silent boot only after the input task has saved the request
-/// and the line task has acknowledged that D+ and D− are released.
-async fn silent_hold(
-    input: &mut hc32f460_hal::exti::ExtiInput,
-    observation: &mut pd::Observation,
-    report: pd_cc::Report,
-) {
-    loop {
-        observation.irq_high = input.is_high();
-        observation.irq_count = PD_IRQ_COUNT.load(Ordering::Relaxed);
-        observation.silent_settled = Instant::now().as_millis() >= SILENT_SETTLED.as_millis();
-        store_observation(observation);
-        if embassy_time::with_timeout(crate::METER_READ_PERIOD, crate::PD_COMMANDS.wait_restart())
-            .await
-            .is_ok()
-        {
-            break;
-        }
-    }
+/// Leave a silent boot or a session that is over. The input task has saved the
+/// request, and the line task has acknowledged that D+ and D− are released.
+async fn restart_charger(observation: &mut pd::Observation, report: pd_cc::Report) {
     observation.phase = pd::Phase::Negotiating;
     publish_observation(observation);
     let deadline = Instant::now() + DEFAULT_WAIT;
@@ -136,7 +121,6 @@ async fn silent_hold(
         observation.phase = pd::Phase::Negotiating;
         Timer::after(crate::METER_READ_PERIOD).await;
     }
-    store_observation(observation);
 }
 
 /// Passthrough: release the FUSB302 Rd once; no GoodCRC or TX. Returns the

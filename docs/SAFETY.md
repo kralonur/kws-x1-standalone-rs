@@ -116,13 +116,13 @@ or return cannot be verified, the meter reports the failed stage and
 requires a replug; it does not retry the reset.
 
 One case needs no drop. After the restart into a silent boot or the scan's PD
-part, the receiver stays on for 2 s with nothing acknowledged. A charger that
+part, or the one that ends the 5 A cable test, the receiver stays on for 2 s with nothing acknowledged. A charger that
 keeps VBUS up but still sends a valid message in that time has no contract: it
 offers its capabilities again, or the unanswered message ends in its own Hard
 Reset. The meter then restores the checked baseline and resets itself instead
 of asking for a replug. A steady VBUS without messages still stops. So do the
-5 A cable test, which needs the power cycle, and a normal boot, where a
-charger's own Hard Resets could repeat this without end.
+restart into the 5 A cable test, which needs the power cycle, and a normal boot,
+where a charger's own Hard Resets could repeat this without end.
 
 Only the saved full scan retries an early Quick Charge entry failure. If
 the initial short was seen but D− did not stay low, the meter releases both
@@ -309,8 +309,10 @@ after a power-up (no reset cause flag other than power-on, reset pin or
 multiple), once its mode was cleared and read back before any task starts;
 any other boot runs normally and clears the mode later, so neither a reset
 during the clear nor a later one can repeat the test. The test boot stays on
-the charger page at its 5 V contract: navigation keeps that page and passes only the EPR offer request
-and the restart, and the PD session drops any other command. While the test runs:
+the charger page at its 5 V contract: navigation keeps that page and passes only
+the EPR offer request and the restart, and the PD session drops any other
+command. Back restarts the charger and the meter even without a contract, or
+after the session has stopped. While the test runs:
 that plug is then the cable between charger and meter (board rating 4-30 V,
 0-12 A). A SOP' Discover Identity from the charger is acknowledged by the
 FUSB302 automatic GoodCRC and answered with a 5 A, 20 V passive cable identity; other SOP' Messages get no
