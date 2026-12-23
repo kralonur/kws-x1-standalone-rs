@@ -304,10 +304,13 @@ the charger page at its 5 V contract: navigation keeps that page and passes only
 and the restart, and the PD session drops any other command. While the test runs:
 that plug is then the cable between charger and meter (board rating 4-30 V,
 0-12 A). A SOP' Discover Identity from the charger is acknowledged by the
-FUSB302 automatic GoodCRC (its Cable Plug bit is the sink role bit, clear) and
-answered with a 5 A, 20 V passive cable identity; other SOP' Messages get no
-reply. A cable that follows the meter's receptacle is not covered by this
-identity: the load behind the meter must be rated for what is requested. SOP'
+FUSB302 automatic GoodCRC and answered with a 5 A, 20 V passive cable identity; other SOP' Messages get no
+reply. One register bit fills bit 8 of every automatic GoodCRC. The test sets it,
+because on SOP' it is Cable Plug, and a charger may ignore an answer that does
+not come from a plug. On SOP the same bit then reads as the source role, which
+a receiver must not verify (USB PD Table 6.2). A cable that follows the meter's
+receptacle is not covered by this identity: the load behind the meter must be
+rated for what is requested. SOP'
 reception is switched off again before the baseline is verified.
 
 ## Startup, memory and persistent storage

@@ -142,12 +142,18 @@ async fn listen<B: I2c>(bus: &mut B, board: &Board, setup: &Setup) -> Result<(),
     {
         return Err(Error::Flags);
     }
+    // One bit fills bit 8 of every GoodCRC: Cable Plug on SOP′, which a source may
+    // insist on, and Port Power Role on SOP, which it never verifies (USB PD Table 6.2).
+    let power = match setup.plug {
+        Some(_) => PowerRole::Source,
+        None => PowerRole::Sink,
+    };
     let route = [
         Setting::Measure(board.sink_tx_ok),
         Setting::Switches0(listening(setup.pin)),
         Setting::Transmitter(Transmitter::AutoGoodCrc {
             pin: setup.pin,
-            power: PowerRole::Sink,
+            power,
             data: DataRole::Ufp,
         }),
         Setting::Power(Power::All),
