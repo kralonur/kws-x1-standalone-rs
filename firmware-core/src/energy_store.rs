@@ -2,6 +2,7 @@
 //! logs after committing erase intent in their unused header words. Otherwise
 //! the pair is claimed only after both sectors were checked blank. An intact
 //! energy header authorizes recovery of an interrupted erase of its partner.
+//! The stock firmware's energy counter is reclaimed too, but only on request.
 //! Never erase the sector containing the newest complete checkpoint, except
 //! a previous-format sector once that checkpoint is carried into the pair.
 
@@ -28,6 +29,13 @@ const HEADER_BYTES: usize = 8;
 /// is skipped, never reprogrammed; another blank header word is used instead.
 const LEGACY_HEADER_BYTES: usize = 16;
 const MIGRATION: u32 = 0x454e_4d47;
+/// The stock firmware rotates its charge, energy and time counter through four
+/// sectors, including this pair: 16-byte records from the start of a sector.
+/// Their first word is `STOCK_RECORD` with an unused upper half, or
+/// `STOCK_REPLACED` once a later record follows.
+const STOCK_RECORD_BYTES: usize = 16;
+const STOCK_RECORD: u16 = 0xa2a1;
+const STOCK_REPLACED: u32 = 0xa1;
 /// Sequence plus three u64 counters (charge, energy, elapsed time), their
 /// word-wise complements and a final nonblank commit word. Complements alone
 /// can equal erased words, so they cannot identify the last programmed word
@@ -72,9 +80,35 @@ fn header(flash: &impl Storage, sector: usize, claim: u32) -> bool {
 }
 
 fn blank(flash: &impl Storage, sector: usize) -> bool {
-    (0..SECTOR_BYTES)
+    blank_from(flash, sector, 0)
+}
+
+fn blank_from(flash: &impl Storage, sector: usize, start: usize) -> bool {
+    (start..SECTOR_BYTES)
         .step_by(4)
         .all(|offset| flash.read(sector, offset) == u32::MAX)
+}
+
+/// A claim cut short by a power loss: programming only clears bits, and
+/// records follow a complete claim.
+fn torn_claim(flash: &impl Storage, sector: usize) -> bool {
+    let words = [flash.read(sector, 0), flash.read(sector, 4)];
+    words != [u32::MAX; 2]
+        && words[0] & CLAIM == CLAIM
+        && words[1] & !CLAIM == !CLAIM
+        && blank_from(flash, sector, HEADER_BYTES)
+}
+
+/// The sector holds records of the stock firmware's counter and nothing else.
+fn stock_counter(flash: &impl Storage, sector: usize) -> bool {
+    let records = (0..SECTOR_BYTES)
+        .step_by(STOCK_RECORD_BYTES)
+        .take_while(|&offset| {
+            let word = flash.read(sector, offset);
+            word == STOCK_REPLACED || word as u16 == STOCK_RECORD
+        })
+        .count();
+    records > 0 && blank_from(flash, sector, records * STOCK_RECORD_BYTES)
 }
 
 /// The record at `offset`, laid out with `data_words` (this format's or
@@ -164,8 +198,9 @@ fn v1_pair(flash: &impl Storage) -> Option<(usize, Option<(u32, Totals)>)> {
 /// then the partner's energy header remains through erasing the survivor.
 /// A previous-format pair migrates the same way, its own header serving as
 /// the intent; its newest checkpoint is written to the partner before the
-/// partner's header, so it is never lost.
-pub fn prepare(flash: &mut impl Storage) -> Preparation {
+/// partner's header, so it is never lost. The stock firmware's counter goes
+/// only with `reclaim_stock`, once its blank partner carries the header.
+pub fn prepare(flash: &mut impl Storage, reclaim_stock: bool) -> Preparation {
     let headers = [header(flash, 0, CLAIM), header(flash, 1, CLAIM)];
     if headers.iter().any(|found| *found) {
         for (sector, claimed) in headers.into_iter().enumerate() {
@@ -175,9 +210,14 @@ pub fn prepare(flash: &mut impl Storage) -> Preparation {
         }
         return Preparation::Ready;
     }
+    for sector in 0..2 {
+        if torn_claim(flash, sector) && !flash.erase(sector) {
+            return Preparation::WriteFailed;
+        }
+    }
     let (survivor, carried) = match v1_pair(flash) {
         Some(found) => found,
-        None => match legacy_survivor(flash) {
+        None => match legacy_survivor(flash, reclaim_stock) {
             Ok(sector) => (sector, None),
             Err(preparation) => return preparation,
         },
@@ -198,8 +238,9 @@ pub fn prepare(flash: &mut impl Storage) -> Preparation {
 }
 
 /// The legacy log sector to erase last, once migration intent is committed,
-/// or the outcome when there is nothing to migrate.
-fn legacy_survivor(flash: &mut impl Storage) -> Result<usize, Preparation> {
+/// or the outcome when there is nothing to migrate. A stock counter next to a
+/// blank sector needs no intent: claiming that sector comes first.
+fn legacy_survivor(flash: &mut impl Storage, reclaim_stock: bool) -> Result<usize, Preparation> {
     let survivor = (0..2).find(|&sector| {
         flash.is_legacy_log(sector)
             && (4..LEGACY_HEADER_BYTES)
@@ -210,6 +251,12 @@ fn legacy_survivor(flash: &mut impl Storage) -> Result<usize, Preparation> {
         Some(sector) => Ok(sector),
         None => {
             let blanks = [blank(flash, 0), blank(flash, 1)];
+            if reclaim_stock
+                && let Some(sector) =
+                    (0..2).find(|&sector| blanks[1 - sector] && stock_counter(flash, sector))
+            {
+                return Ok(sector);
+            }
             if (0..2).any(|sector| !blanks[sector] && !flash.is_legacy_log(sector)) {
                 return Err(Preparation::Occupied);
             }
@@ -482,7 +529,7 @@ mod tests {
     fn boot_migration_is_idempotent_and_preserves_unknown_data() {
         let mut blank = Flash::new();
         let unchanged = blank.words.clone();
-        assert_eq!(prepare(&mut blank), Preparation::Ready);
+        assert_eq!(prepare(&mut blank, true), Preparation::Ready);
         assert_eq!(blank.words, unchanged);
         assert_eq!(blank.erases, 0);
 
@@ -491,7 +538,7 @@ mod tests {
             legacy(&mut flash, 0);
             flash.words[SECTOR_BYTES / 4] = unknown;
             let unchanged = flash.words.clone();
-            assert_eq!(prepare(&mut flash), Preparation::Occupied);
+            assert_eq!(prepare(&mut flash, true), Preparation::Occupied);
             assert_eq!(flash.words, unchanged);
             assert_eq!(flash.erases, 0);
         }
@@ -501,7 +548,7 @@ mod tests {
         }
         let unchanged = saved.flash.words.clone();
         let erases = saved.flash.erases;
-        assert_eq!(prepare(&mut saved.flash), Preparation::Ready);
+        assert_eq!(prepare(&mut saved.flash, true), Preparation::Ready);
         assert_eq!(saved.flash.words, unchanged);
         assert_eq!(saved.flash.erases, erases);
         assert_eq!(Store::open(saved.flash).unwrap().totals(), totals(200));
@@ -522,12 +569,12 @@ mod tests {
             for stop in 0..steps {
                 let mut interrupted = original.clone();
                 interrupted.remaining = Some(stop);
-                assert_eq!(prepare(&mut interrupted), Preparation::WriteFailed);
+                assert_eq!(prepare(&mut interrupted, false), Preparation::WriteFailed);
                 interrupted.remaining = None;
-                assert_eq!(prepare(&mut interrupted), Preparation::Ready);
+                assert_eq!(prepare(&mut interrupted, false), Preparation::Ready);
                 let unchanged = interrupted.words.clone();
                 let erases = interrupted.erases;
-                assert_eq!(prepare(&mut interrupted), Preparation::Ready);
+                assert_eq!(prepare(&mut interrupted, false), Preparation::Ready);
                 assert_eq!(interrupted.words, unchanged);
                 assert_eq!(interrupted.erases, erases);
                 let mut store = Store::open(interrupted).unwrap();
@@ -542,9 +589,9 @@ mod tests {
         for stop in 0..SECTOR_BYTES / 4 {
             let mut interrupted = saved.flash.clone();
             interrupted.remaining = Some(stop);
-            assert_eq!(prepare(&mut interrupted), Preparation::WriteFailed);
+            assert_eq!(prepare(&mut interrupted, false), Preparation::WriteFailed);
             interrupted.remaining = None;
-            assert_eq!(prepare(&mut interrupted), Preparation::Ready);
+            assert_eq!(prepare(&mut interrupted, false), Preparation::Ready);
             assert_eq!(Store::open(interrupted).unwrap().totals(), totals(42));
         }
     }
@@ -584,16 +631,16 @@ mod tests {
         for stop in 0..steps {
             let mut interrupted = original.clone();
             interrupted.remaining = Some(stop);
-            assert_eq!(prepare(&mut interrupted), Preparation::WriteFailed);
+            assert_eq!(prepare(&mut interrupted, false), Preparation::WriteFailed);
             interrupted.remaining = None;
-            assert_eq!(prepare(&mut interrupted), Preparation::Ready);
+            assert_eq!(prepare(&mut interrupted, false), Preparation::Ready);
             let mut store = Store::open(interrupted).unwrap();
             assert_eq!(store.totals(), carried);
             assert!(store.save(totals(6)));
             assert_eq!(Store::open(store.flash).unwrap().totals(), totals(6));
         }
         let mut finished = original.clone();
-        assert_eq!(prepare(&mut finished), Preparation::Ready);
+        assert_eq!(prepare(&mut finished, false), Preparation::Ready);
         assert_eq!(Store::open(finished).unwrap().totals(), carried);
     }
 
@@ -604,9 +651,72 @@ mod tests {
         // A partially programmed marker is not proof of erase intent. The
         // original log claim survives and both sectors are still recognizable.
         flash.words[1] = MIGRATION | 0xff00_0000;
-        assert_eq!(prepare(&mut flash), Preparation::Ready);
+        assert_eq!(prepare(&mut flash, true), Preparation::Ready);
         let mut store = Store::open(flash).unwrap();
         assert!(store.save(totals(1)));
         assert_eq!(Store::open(store.flash).unwrap().totals(), totals(1));
+    }
+
+    /// 25 saves by the stock firmware, one of them cut before it could mark the
+    /// record it replaced.
+    fn stock(flash: &mut Flash, sector: usize) {
+        for slot in 0..25 {
+            let start = (sector * SECTOR_BYTES + slot * STOCK_RECORD_BYTES) / 4;
+            let first = if slot == 7 || slot == 24 {
+                0xa2a1
+            } else {
+                0xa1
+            };
+            flash.words[start..start + 4].copy_from_slice(&[first, 0x3f80_0000, 0x40a0_0000, 9]);
+        }
+    }
+
+    #[test]
+    fn stock_counter_goes_only_on_request_and_survives_no_power_cut_half_done() {
+        for sector in 0..2 {
+            let mut original = Flash::new();
+            stock(&mut original, sector);
+            let mut kept = original.clone();
+            assert_eq!(prepare(&mut kept, false), Preparation::Occupied);
+            assert_eq!(kept.words, original.words);
+            for stop in 0..SECTOR_BYTES / 4 + 2 {
+                let mut interrupted = original.clone();
+                interrupted.remaining = Some(stop);
+                assert_eq!(prepare(&mut interrupted, true), Preparation::WriteFailed);
+                interrupted.remaining = None;
+                assert_eq!(prepare(&mut interrupted, true), Preparation::Ready);
+                let mut store = Store::open(interrupted).unwrap();
+                assert_eq!(store.totals(), Totals::default());
+                assert!(store.save(totals(7)));
+                assert_eq!(Store::open(store.flash).unwrap().totals(), totals(7));
+            }
+            // Anything else in the sector or its partner is not the counter.
+            for word in [3, 100, 101, SECTOR_BYTES / 4 - 1] {
+                let mut flash = original.clone();
+                let base = sector * SECTOR_BYTES / 4;
+                flash.words[if word == 3 {
+                    SECTOR_BYTES / 4 - base
+                } else {
+                    base
+                } + word] = 0x1234;
+                let unchanged = flash.words.clone();
+                assert_eq!(prepare(&mut flash, true), Preparation::Occupied);
+                assert_eq!(flash.words, unchanged);
+            }
+        }
+    }
+
+    #[test]
+    fn a_first_claim_cut_by_a_power_loss_is_repeated() {
+        for words in [
+            [CLAIM | 0xff, u32::MAX],
+            [CLAIM, u32::MAX],
+            [CLAIM, !CLAIM | 0xff],
+        ] {
+            let mut flash = Flash::new();
+            flash.words[..2].copy_from_slice(&words);
+            assert_eq!(prepare(&mut flash, false), Preparation::Ready);
+            assert!(Store::open(flash).unwrap().save(totals(1)));
+        }
     }
 }

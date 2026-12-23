@@ -11,11 +11,14 @@ pub use firmware_core::energy_store::Status;
 pub struct Flash;
 pub type Store = firmware_core::energy_store::Store<Flash>;
 
-/// Called once at boot, before I2C, display DMA or protocol tasks are active.
-pub fn open() -> (Option<Store>, Status) {
+/// Called at boot, before I2C, display DMA or protocol tasks are active, and
+/// from the meter task where it may erase. `keep_totals` is whether energy
+/// memory is on: only then the stock firmware's counter makes way.
+#[inline(never)]
+pub fn open(keep_totals: bool) -> (Option<Store>, Status) {
     use firmware_core::energy_store::{Preparation, prepare};
     let mut flash = Flash;
-    match prepare(&mut flash) {
+    match prepare(&mut flash, keep_totals) {
         Preparation::Ready => {
             let store = Store::open(flash);
             let status = if store.is_some() {

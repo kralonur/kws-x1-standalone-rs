@@ -399,6 +399,14 @@ retains proof of the pair's ownership, and the next boot resumes preparation.
 This one-time migration also runs with Energy memory Off. Blank or initialized
 pairs incur no recurring cleanup write or erase; unknown data is never cleared.
 
+The stock firmware rotates its own charge, energy and time counter through four
+sectors, two of which are this pair. That counter is erased only while Energy
+memory is on, at boot or when the setting is turned on. The sector must hold
+nothing but its 16-byte records (first word `000000A1`, or `A2A1` in the lower
+half) followed by blank words, and the partner must be blank. The partner gets
+the energy header first, so after a power cut the next boot finishes the erase.
+A header cut short, with nothing after it, is erased and written again.
+
 Absent migration, the energy journal claims its pair only after verifying both
 sectors blank. The complemented version/ownership header in either sector
 establishes ownership of both, permitting recovery after a torn erase of its
