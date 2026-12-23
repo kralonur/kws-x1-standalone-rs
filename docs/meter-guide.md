@@ -1,8 +1,8 @@
 # Meter guide
 
-**Lite is the default in this fork.** The log menu, recording, snapshots
-and USB disk export below apply only to the optional `charging-logs` build.
-Lite leaves the journal reserved and ignores the saved recording preference.
+**Lite is the default in this fork.** See [CSV Lite](#csv-lite) for its single-session recorder.
+The Charging Logs menu, multi-session journal, snapshots and CHARGE LOG drive
+apply only to the optional `charging-logs` build. Lite ignores the saved recording preference.
 Stop recording and export any files you need before switching. Reinstalling
 the full build restores access and can resume recording if it was left on.
 Live PD Sniff, the graph history in RAM, Energy Memory and USB firmware
@@ -26,7 +26,8 @@ updates work in both versions.
 | OK | go into the group's tabs; on a tab, select, confirm, scroll or start (see each page) | 0.5 s: page action (cable query, full charger scan); on Overview, Energy and Graph, a fill sweeps left to right and resets the page once full (about 1 s); let go earlier to cancel |
 | Back | up one level: cancel the edit or scroll, leave the tabs; from a group, back to the overview; on the overview, open the settings | – |
 | Left + Right | – | 0.5 s: start or stop Charging Logs recording; held while plugging into a PC in **OFF/PASS**: mount the read-only **CHARGE LOG** USB drive |
-| OK + Right | – | 0.5 s: save a [page snapshot](#page-snapshots) |
+| OK + Left | – | Hold 0.5 s on the live Graph tab in Lite to view the saved CSV curve |
+| OK + Right | – | Hold 0.5 s to browse HIST on live Graph in Lite or save a [page snapshot](#page-snapshots) in the full build |
 
 The pages sit in three groups: **Monitor** (Overview, Lines, Energy, Graph, Stats, Ripple, FFT), **Trigger**
 (PD Profiles, PPS, AVS, QC 2.0, QC 3.0, SCP, FCP, AFC) and **Info** (PD Session, Charger, Cable,
@@ -110,7 +111,7 @@ point the way it flows (they follow the screen rotation).
 | **Charger** | the offer (`*` = needs a 5 A cable), the charger's identity, maker and peak ratings, power status and source info, the battery of a power bank or a phone powering the meter, QC, SCP, FCP and AFC results | OK to scroll; hold OK: full scan (Quick Charge, SCP/FCP identification, AFC voltage tests, PD, EPR, and the 5 A cable test with the plug in the charger) |
 | **Cable** | the cable's e-marker: a readable summary (type, speed, rating, length, alt modes, maker), identity, ratings, status and modes | OK to scroll; hold OK to read the e-marker (drops to fixed 5 V first) |
 | **System** | serial number, firmware version, estimated meter temperature, I2C bus state and counters, frame and button timing, stack use, `LAST RESET:` cause | OK to scroll |
-| **Settings** | `BRIGHTNESS` (5 levels, 60% at first), `ROTATION` (`AUTO` follows the tilt sensor, `NORMAL`, `FLIPPED`), `ENERGY MEMORY`, `TIMER`, `CALIBRATION` and `CHARGING LOGS` when available | Left/Right row, OK change it, Left/Right value, OK or Back done |
+| **Settings** | `BRIGHTNESS` (5 levels, 60% at first), `ROTATION` (`AUTO` follows the tilt sensor, `NORMAL`, `FLIPPED`), `ENERGY MEMORY`, `TIMER`, `CALIBRATION` and either `SHORTCUTS` (Lite) or `CHARGING LOGS` (full) | Left/Right row, OK change it, Left/Right value, OK or Back done |
 
 The selector pages only show the offer until a sink session has one. A
 profile is requested only after the final OK; Left/Right alone just preview.
@@ -504,6 +505,25 @@ checkpoint interval), `flash taken` or `save failed`, for example
 `< > tabs  hold OK reset  save 5s`. To start fresh, hold OK: the cards fill
 from left to right and reset once full.
 
+#### CSV Lite
+
+Hold **Left + Right** for 0.5 s to start or stop recording. Look for red REC
+on Overview and a red mark on other screens. One calibrated sample is saved
+every three seconds. Missing readings leave gaps in elapsed time. The journal
+holds 5,115 samples with all five sectors available. Old log sectors are skipped.
+Recording never resumes automatically or replaces a saved session.
+
+Stop and disconnect the meter. Leave its output empty and set OFF/PASS.
+Hold **Left + Right** while plugging into a 5 V PC data port. Copy
+`MEDIDAS.CSV` from the read-only **KWS CSV** volume, then eject and unplug.
+The file uses a semicolon delimiter and decimal comma. Its columns are elapsed
+seconds, volts, absolute amps and watts. Excel can open it with Spanish locale.
+
+To erase only the Lite session after copying it, use the same setup but hold
+**OK + Right** at plug-in. Release both, then hold OK alone for two seconds
+at the erase prompt. Back cancels. Wait for CSV CLEARED before unplugging.
+**Back + OK** at plug-in remains the firmware bootloader.
+
 #### 4. Graph
 
 <img src="../pictures/graph_screen.webp" width="480" alt="Graph screen">
@@ -512,10 +532,25 @@ The **Graph** tab plots the newest point on the right. Tap OK to select
 the trace with the arrows. Tap OK again to choose a time window and once
 more to finish. Back closes either selector.
 
+Choose **AUTO** between 3 h and 10 s to fit the current session to the full
+plot width. The timer starts with the first poll after startup or Graph reset,
+including gaps and time spent on other tabs. Each column spans one tenth of
+the displayed duration. At three hours AUTO becomes a rolling three-hour view.
+Graph starts in AUTO. All fixed windows are still available.
+
+AUTO keeps 200 ms peaks for the last 60 complete seconds and the current
+partial second. Each second is replaced by its average only once the entire
+second has left the fast tail. From there to ten minutes, the plot uses
+one-second averages. Older blocks retain the highest of those averages over
+up to 30 seconds. A brief spike may look smaller after averaging. A/B freezes
+the trace and the timing of both transitions. In Lite, HIST starts with the smallest fixed
+window covering the session, with a one-minute minimum. Back restores live
+AUTO. Changing the span does not reset the history or toggle CSV recording.
+
 - The 10 s and 30 s windows show independent 200 ms peaks per trace.
 - The 1, 2, 5 and 10 minute windows show one-second averages.
-- The 30 minute, 1, 2 and 3 hour windows show peaks of those averages in
-  30 second blocks. The rightmost block can still be in progress.
+- The 30 minute, 1, 2 and 3 hour windows keep the latest 600 one-second averages
+  and show earlier peaks in 30 second blocks. The block at the join can be partial.
 
 The meter keeps all resolutions in RAM while powered. Gaps stay blank.
 Stats shows NOW and MAX for the selected window. Hold OK directly on the
@@ -540,6 +575,41 @@ newest block. Tap OK to place B at A, then move B. The footer gives the
 absolute time separation and signed B minus A. These times refer to blocks,
 so they cannot locate a peak within a block. Missing readings show dashes.
 Tap OK again or use Back to resume the live view.
+
+**View a saved recording (Lite)**
+
+Hold both arrows for half a second on live Graph to start recording. Repeat
+on the live screen to stop. After a normal boot, hold **OK + Left** for half
+a second on live Graph. The **CSV** heading distinguishes the saved session
+from the live plot. Arrows select power, voltage or current. OK or Back
+restores the original live view. Recording continues while browsing if it
+was active. The record shortcut is disabled inside this read-only view.
+
+This uses the same validated rows as USB export. Each point is a reading
+at the recorded time, nominally every three seconds. Missing intervals
+appear as gaps. After power loss an unfinished row can be lost. Recording
+does not resume automatically. The 200 ms live history is RAM-only.
+
+**Browse a past peak (Lite)**
+
+After startup, hold **OK + Right** for half a second on the live Graph tab.
+At power-up this combination opens the CSV erase confirmation instead.
+HIST freezes up to three hours of RAM for the selected trace. Live history
+and any active CSV recording continue. The header shows the selected value.
+Negative times count back from the newest point in the snapshot.
+If the snapshot is empty, press Back, wait for data and re-enter.
+
+- Tap Left for older or Right for newer records. Hold to move faster.
+- Tap OK to zoom around the selection. The span cycles down from 3 h through
+  2 h, 1 h, 30, 10, 5, 2 and 1 min, then wraps. Fast views start at 1 min.
+- Hold OK in HIST to move A, tap OK to move B, then tap OK to browse from B.
+  Holding OK on a normal A cursor also enters HIST for spans of at least 1 min.
+- Back restores the original live window.
+
+The footer shows the selected resolution. AUTO retains its 200 ms tail in
+HIST. The rest of the last ten minutes uses one-second averages. Each older step represents the peak of those averages over a
+30-second block, possibly partial at the transition. Its time marks the
+block start. Zoom cannot recover the peak's exact time or duration.
 
 Tap OK on Stats for DIPS. A stable level of at least 3 V within 3% for one
 second arms the detector. A reading at least 10% below that level starts an
@@ -1031,15 +1101,20 @@ scrolls (OK) through the parts; a long offer takes two screens.
 
 **`CAPABILITIES`**
 
-- **One row per offered object**, numbered by its position:
-  - `FIX 9.00V 3.00A`: a fixed voltage.
-  - `PPS 3.3-21.0V 5.00A`: a PPS range.
-  - `AVS 9-20V 3.00A/2.25A`: an SPR AVS range. Its object has no voltage
-    field, only a current for 9-15 V and one for 15-20 V, which is zero on a
-    15 V charger: `AVS 9-15V 3.00A`. One current means both ranges share it
-    (`AVS 9-20V 3.00A`).
-  - `EAVS 15.0-48.0V 140W`: an EPR AVS range. Selectable EPR AVS ranges are
-    capped at 30 V; the partner page can still show the full advertised range.
+- Each row ends with the advertised or calculated maximum power in watts,
+  rounded to two decimal places. The meter also shows these ratings in a
+  captured Charger Offer in PASS. Actual consumption appears on Overview.
+  - `FIX 9V 3A 27W` gives the voltage times the rated current.
+  - `PPS 5-16V 2.8A 44.8W` uses the top voltage. For a PPS Power Limited
+    profile the calculation also respects the reported SPR PDP. If that
+    limit is unavailable, the row shows `LIM`.
+  - `AVS 9-20V 3/3.25A 65W` shows the currents up to 15 V and above
+    15 V, with the larger of the two bands' maximum powers. Equal currents
+    appear once. A 15 V offer appears as `AVS 9-15V 3A 45W`.
+  - `EAVS 15-48V 140W` uses the advertised EPR PDP. The display can show
+    voltages beyond the meter's 30 V request limit.
+  - `VAR` uses the top voltage and maximum current. `BAT` uses the
+    advertised battery supply power.
   - `RAW xxxxxxxx`: an object type the meter does not decode.
 - **`*`** after a row: offered at that current only with a 5 A cable. Then
   the note `* ONLY WITH 5A CABLE`.
@@ -1355,6 +1430,11 @@ energy persistence, timer mode and calibration. The full build also has
 - **`CALIBRATION`**: `FACTORY` or `CUSTOM`. OK starts the calibration steps
   below; holding OK sweeps the row and, once full, restores the factory
   values. Saved.
+- **`SHORTCUTS`** (Lite only) opens the built-in reference. From the
+  Brightness row press Left, then OK. The arrows turn pages, OK advances
+  and Back returns to the menu. Left from the first page jumps straight
+  to USB startup keys. Button combinations are ignored inside the guide.
+  Reading the guide leaves an active CSV session running.
 - **`CHARGING LOGS`** (full build only): OK opens recording controls and log clearing.
 - A failed settings save shows a storage-full or write-failure warning in
   place of the hint row.
@@ -1362,7 +1442,7 @@ energy persistence, timer mode and calibration. The full build also has
   `< > dimmer/brighter  OK done`, `< > rotation  OK done`,
   `OK done  shorter = more wear` or `< > elapsed/active  OK done`;
   on `CALIBRATION`, `OK calibrate  hold OK reset`; on
-  `CHARGING LOGS`, `OK open  BACK exit`.
+  `SHORTCUTS` or `CHARGING LOGS`, `OK open  BACK exit`.
 
 ##### Calibration
 

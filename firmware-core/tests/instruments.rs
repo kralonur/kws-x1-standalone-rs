@@ -23,10 +23,281 @@ fn press(n: &mut Nav, button: u8, ms: u32) -> Input {
     result
 }
 #[test]
+fn auto_single_taps_cycle_each_trace_once_even_at_three_hours() {
+    let mut nav = Nav::for_build(Page::Tabs(Tab::Graph), Settings::default());
+    nav.set_auto_seconds(10800);
+    let picker = Page::Open(Open::Graph(GraphFocus::Trace));
+    assert_eq!(press(&mut nav, OK, 40).page, picker);
+    for (button, trace, zoom) in [
+        (LEFT, GraphTrace::Current, false),
+        (RIGHT, GraphTrace::Power, false),
+        (RIGHT, GraphTrace::Voltage, false),
+        (RIGHT, GraphTrace::Voltage, true),
+        (RIGHT, GraphTrace::Current, false),
+        (RIGHT, GraphTrace::Power, false),
+    ] {
+        let state = press(&mut nav, button, 40);
+        assert_eq!((state.graph_trace, state.voltage_zoom), (trace, zoom));
+        assert_eq!(state.page, picker);
+        assert_eq!(state.graph_window, GraphWindow::Auto);
+        assert_eq!((state.csv_toggle, state.graph_reset), (0, 0));
+    }
+}
+
+#[test]
+fn shortcut_guide_wraps_and_never_acts_on_the_examples() {
+    use firmware_core::settings::Item;
+    let settings = Settings::default();
+    let mut nav = Nav::for_build(Page::default(), settings);
+    let row = Page::Settings(SettingsFocus::Row(Item::Shortcuts));
+    let guide = |p| Page::Settings(SettingsFocus::Shortcuts(p));
+    assert_eq!(
+        press(&mut nav, BACK, 0).page,
+        Page::Settings(SettingsFocus::default())
+    );
+    assert_eq!(press(&mut nav, LEFT, 0).page, row);
+    let mut state = press(&mut nav, OK, 0);
+    for page in ShortcutPage::ALL {
+        assert_eq!(state.page, guide(page));
+        assert!(!state.page.editing());
+        for (chord, last) in [
+            (OK | LEFT, OK),
+            (OK | RIGHT, RIGHT),
+            (LEFT | RIGHT, LEFT),
+            (BACK | OK, OK),
+        ] {
+            for (mask, ms) in [(chord, 1800), (last, 100), (0, 100)] {
+                for _ in 0..ms / POLL_MS {
+                    let (input, command) = nav.update(mask);
+                    assert_eq!(command, None);
+                    assert_eq!(input.page, guide(page));
+                    assert_eq!(input.csv_toggle, 0);
+                    assert_eq!(input.graph_reset, 0);
+                    assert_eq!(input.settings, settings);
+                }
+            }
+        }
+        state = press(&mut nav, OK, 0);
+    }
+    assert_eq!(state.page, guide(ShortcutPage::Graph));
+    assert_eq!(press(&mut nav, LEFT, 1100).page, guide(ShortcutPage::Usb));
+    assert_eq!(press(&mut nav, RIGHT, 0).page, guide(ShortcutPage::Graph));
+    assert_eq!(press(&mut nav, BACK, 0).page, row);
+    assert_eq!(press(&mut nav, BACK, 0).page, Page::default());
+    assert_eq!(press(&mut nav, LEFT | RIGHT, 600).csv_toggle, 1);
+}
+
+#[test]
+fn saved_curve_is_read_only_and_keeps_live_graph_controls_independent() {
+    let graph = Page::Tabs(Tab::Graph);
+    let mut nav = Nav::for_build(graph, Settings::default());
+    let saved = |t| Page::Open(Open::Graph(GraphFocus::Csv(t)));
+    let start = press(&mut nav, OK | LEFT, 650);
+    assert_eq!(start.page, saved(GraphTrace::Power));
+    assert_eq!(start.graph_window, GraphWindow::Auto);
+    assert_eq!(start.graph_reset, 0);
+    assert_eq!(start.csv_toggle, 0);
+    assert_eq!(press(&mut nav, RIGHT, 0).page, saved(GraphTrace::Voltage));
+    assert_eq!(press(&mut nav, RIGHT, 0).page, saved(GraphTrace::Current));
+    assert_eq!(press(&mut nav, LEFT, 0).page, saved(GraphTrace::Voltage));
+    let blocked = press(&mut nav, LEFT | RIGHT, 650);
+    assert_eq!(blocked.csv_toggle, 0);
+    assert_eq!(blocked.page, saved(GraphTrace::Voltage));
+    let live = press(&mut nav, BACK, 0);
+    assert_eq!(live.page, graph);
+    assert_eq!(live.graph_trace, GraphTrace::Power);
+    assert_eq!(live.graph_window, GraphWindow::Auto);
+    assert_eq!(live.graph_reset, 0);
+    assert_eq!(press(&mut nav, LEFT | RIGHT, 650).csv_toggle, 1);
+    // Stagger the chord and release the two buttons separately.
+    for (keys, ticks) in [(OK, 5), (OK | LEFT, 1200 / POLL_MS), (LEFT, 10)] {
+        for _ in 0..ticks {
+            assert_eq!(nav.update(keys).1, None);
+        }
+    }
+    let snapshot = press(&mut nav, 0, 0);
+    assert_eq!(snapshot.page, saved(GraphTrace::Power));
+    assert_eq!(snapshot.csv_toggle, 1);
+    assert_eq!(snapshot.graph_reset, 0);
+    assert_eq!(press(&mut nav, OK, 0).page, graph);
+    assert_eq!(
+        press(&mut nav, OK | RIGHT, 650).page,
+        Page::Open(Open::Graph(GraphFocus::History))
+    );
+}
+
+#[test]
+fn automatic_timeline_counts_gaps_and_restarts_at_nonzero_uptime() {
+    let mut h = History::default();
+    let start = 123_456_789;
+    let reading = Some(Sample {
+        mv: 5000,
+        ma: 200,
+        mw: 1000,
+    });
+    h.sample(start, reading);
+    h.sample(start + 47_000, reading);
+    assert_eq!(h.auto_span().seconds(), 47);
+    assert_eq!(h.recent(GraphWindow::Auto).flatten().count(), 2);
+    h.sample(start + 12_000_000, reading);
+    assert!(h.auto_span().rolling());
+    assert_eq!(h.auto_span().seconds(), 10_800);
+    h = History::default();
+    h.sample(start + 12_000_500, reading);
+    assert_eq!(h.auto_span().seconds(), 0);
+    assert_eq!(h.recent(GraphWindow::Auto).flatten().count(), 1);
+}
+
+#[test]
+fn auto_snapshot_keeps_its_fast_timeline_after_sixty_seconds() {
+    let mut h = History::default();
+    let mut pos = Cursors::default();
+    let mut f = Frozen::default();
+    pos.start();
+    for i in 0..301 {
+        h.sample(
+            190 + i * 200,
+            Some(Sample {
+                mv: 5000,
+                ma: 200,
+                mw: 1000 + i as u32,
+            }),
+        );
+        if i >= 299 {
+            f.update(
+                &h,
+                GraphWindow::Auto,
+                GraphTrace::Power,
+                Some(pos),
+                190 + i * 200,
+            );
+        }
+    }
+    assert_eq!(f.auto.age_ms(299, f.block_phase), 59_800);
+    assert_eq!(f.auto.width_ms, 59_800);
+    assert_eq!(f.value(299), Some(1000));
+    assert_eq!(f.value(0), Some(1299));
+    assert_eq!(h.auto_span().width_ms, 60_000);
+    assert_eq!(h.recent(GraphWindow::Auto).flatten().count(), 301);
+}
+
+#[test]
+fn auto_replaces_only_whole_expired_seconds_at_every_phase() {
+    let mut h = History::default();
+    for i in 0..=54_010_u64 {
+        let reading = Sample {
+            mv: 5000,
+            ma: 200,
+            mw: 1000 + (i % 5) as u32 * 10,
+        };
+        h.sample(i * 200, Some(reading));
+        if !(300..=315).contains(&i)
+            && !(2995..=3010).contains(&i)
+            && !(50995..=51010).contains(&i)
+            && i < 53995
+        {
+            continue;
+        }
+        let span = h.auto_span();
+        let phase = h.block_phase();
+        let mut values: Vec<_> = h.recent(GraphWindow::Auto).collect();
+        values.reverse();
+        let n = span.fast_points();
+        for (offset, slot) in values[..n].iter().enumerate() {
+            assert_eq!(
+                slot.unwrap().mw,
+                1000 + ((i - offset as u64) % 5) as u32 * 10
+            );
+            assert_eq!(span.age_ms(offset, phase), offset as u32 * 200);
+        }
+        let seconds = (i as usize / 5).min(600) - 60;
+        for (j, slot) in values[n..n + seconds].iter().enumerate() {
+            assert_eq!(slot.unwrap().mw, 1020);
+            assert_eq!(
+                span.age_ms(n + j, phase),
+                61_000 + (i % 5) as u32 * 200 + j as u32 * 1000
+            );
+        }
+        let blocks = (i as usize / 5).saturating_sub(600).div_ceil(30).min(340);
+        let valid = n + seconds + blocks;
+        assert!(values[valid..].iter().all(Option::is_none));
+        assert!(
+            values[n + seconds..valid]
+                .iter()
+                .all(|v| v.unwrap().mw == 1020)
+        );
+        if i <= 54000 {
+            assert_eq!(span.age_ms(valid - 1, phase), span.width_ms);
+        }
+        assert_eq!(h.max(GraphWindow::Auto).unwrap().mw, 1040);
+        assert_eq!(h.recent(GraphWindow::Sec30).flatten().count(), 150);
+    }
+}
+
+#[test]
+fn auto_frozen_history_keeps_both_joins_while_live_phase_changes() {
+    let mut h = History::default();
+    let mut f = Frozen::default();
+    let mut p = Cursors::default();
+    p.start();
+    for i in 0..=3013 {
+        h.sample(
+            i * 200,
+            Some(Sample {
+                mv: 5000,
+                ma: 200,
+                mw: i as u32,
+            }),
+        );
+    }
+    f.update(&h, GraphWindow::Auto, GraphTrace::Power, Some(p), 602600);
+    let fast = f.auto.fast_points();
+    let block = f.auto.block_start();
+    assert_eq!(f.value(fast - 1), Some(2710));
+    assert_eq!(f.value(fast), Some(2707));
+    assert_eq!(f.value(block), Some(7));
+    assert_eq!(f.auto.age_ms(block, f.block_phase), 602600);
+    p.history = Some(GraphWindow::Min1);
+    h.sample(700000, None);
+    f.update(&h, GraphWindow::Auto, GraphTrace::Power, Some(p), 700000);
+    assert_eq!(f.value(0), Some(3013));
+    assert_eq!(f.auto.fast_points(), fast);
+    p.a = 300;
+    p.pan_with_tail(false, false, true, f.oldest(), fast as u16);
+    assert_eq!(p.a, 304);
+    p.pan_with_tail(false, false, true, f.oldest(), fast as u16);
+    assert_eq!(p.a, 310);
+    p.pan_with_tail(false, true, true, f.oldest(), fast as u16);
+    p.pan_with_tail(false, true, true, f.oldest(), fast as u16);
+    assert_eq!(p.a, 274);
+}
+
+#[test]
+fn auto_history_uses_fixed_zoom_and_returns_to_auto_without_reset_or_csv_change() {
+    let mut nav = Nav::for_build(Page::Tabs(Tab::Graph), Settings::default());
+    nav.set_auto_seconds(2244);
+    press(&mut nav, OK, 0);
+    press(&mut nav, OK, 0);
+    assert_eq!(press(&mut nav, OK, 0).graph_window, GraphWindow::Auto);
+    let hist = press(&mut nav, OK | RIGHT, 650);
+    assert_eq!(hist.cursors.history, Some(GraphWindow::Hour1));
+    assert_eq!(
+        press(&mut nav, OK, 0).cursors.history,
+        Some(GraphWindow::Min30)
+    );
+    let live = press(&mut nav, BACK, 0);
+    assert_eq!(live.graph_window, GraphWindow::Auto);
+    assert_eq!(live.graph_reset, 0);
+    assert_eq!(live.csv_toggle, 0);
+    assert_eq!(press(&mut nav, OK, 2200).graph_reset, 1);
+}
+
+#[test]
 fn cursors_preserve_the_reset_counter_and_never_request_power() {
     for pass in [true, false] {
         let mut nav = Nav::for_build(Page::Tabs(Tab::Graph), Settings::default());
         nav.set_passthrough(pass);
+        nav.set_history_limit(300);
         press(&mut nav, OK, 0);
         press(&mut nav, RIGHT, 0);
         assert!(press(&mut nav, RIGHT, 0).voltage_zoom);
@@ -49,6 +320,157 @@ fn cursors_preserve_the_reset_counter_and_never_request_power() {
         assert_eq!(press(&mut nav, OK, 2200).graph_reset, 1);
     }
 }
+#[test]
+fn history_pans_and_zooms_without_resetting_recording_or_live_window() {
+    let graph = Page::Tabs(Tab::Graph);
+    let hist = Page::Open(Open::Graph(GraphFocus::History));
+    let mut nav = Nav::for_build(graph, Settings::default());
+    nav.set_history_limit(779);
+    press(&mut nav, OK, 0);
+    press(&mut nav, OK, 0);
+    for _ in 0..4 {
+        press(&mut nav, RIGHT, 0);
+    }
+    assert_eq!(press(&mut nav, OK, 0).graph_window, GraphWindow::Min2);
+    let csv = press(&mut nav, LEFT | RIGHT, 650).csv_toggle;
+    assert_eq!(csv, 1);
+    press(&mut nav, OK, 75);
+    // A normal short OK opened the selector. Back out before the chord.
+    press(&mut nav, BACK, 0);
+    let entry = press(&mut nav, OK | RIGHT, 650);
+    assert_eq!(entry.page, hist);
+    assert_eq!(entry.cursors.history, Some(entry.graph_window));
+    assert_eq!(press(&mut nav, LEFT, 0).cursors.a, 1);
+    assert_eq!(press(&mut nav, RIGHT, 0).cursors.a, 0);
+    press(&mut nav, OK, 0);
+    assert_eq!(
+        press(&mut nav, OK, 0).cursors.history,
+        Some(GraphWindow::Hour3)
+    );
+    assert_eq!(press(&mut nav, LEFT, 3000).cursors.a, 779);
+    for span in [
+        GraphWindow::Hour2,
+        GraphWindow::Hour1,
+        GraphWindow::Min30,
+        GraphWindow::Min10,
+        GraphWindow::Min5,
+        GraphWindow::Min2,
+        GraphWindow::Min1,
+    ] {
+        let zoom = press(&mut nav, OK, 0);
+        assert_eq!(zoom.cursors.history, Some(span));
+        assert_eq!(zoom.cursors.a, 779);
+    }
+    assert_eq!(
+        press(&mut nav, OK, 650).page,
+        Page::Open(Open::Graph(GraphFocus::CursorA))
+    );
+    assert_eq!(press(&mut nav, OK, 0).cursors.b, 779);
+    assert_eq!(press(&mut nav, RIGHT, 0).cursors.b, 778);
+    let back = press(&mut nav, OK, 0);
+    assert_eq!(back.page, hist);
+    assert_eq!(back.cursors.a, 778);
+    let live = press(&mut nav, BACK, 0);
+    assert_eq!(live.page, graph);
+    assert_eq!(live.graph_window, entry.graph_window);
+    assert_eq!(live.csv_toggle, csv);
+    assert_eq!(live.graph_reset, 0);
+    press(&mut nav, OK, 0);
+    assert_eq!(press(&mut nav, OK, 650).cursors.history, None);
+    press(&mut nav, LEFT, 0);
+    let from_a = press(&mut nav, OK, 650);
+    assert_eq!(from_a.page, hist);
+    assert_eq!(from_a.cursors.a, 1);
+}
+
+#[test]
+fn history_from_fast_graph_uses_seconds_and_preserves_fast_cursors() {
+    let graph = Page::Tabs(Tab::Graph);
+    let mut nav = Nav::for_build(graph, Settings::default());
+    press(&mut nav, OK, 0);
+    press(&mut nav, OK, 0);
+    press(&mut nav, RIGHT, 0);
+    press(&mut nav, RIGHT, 0);
+    assert_eq!(press(&mut nav, OK, 0).graph_window, GraphWindow::Sec30);
+    // Stagger the chord and release one key before the other.
+    for (keys, polls) in [(OK, 6), (OK | RIGHT, 650 / POLL_MS), (RIGHT, 6)] {
+        for _ in 0..polls {
+            assert_eq!(nav.update(keys).1, None);
+        }
+    }
+    let input = press(&mut nav, 0, 0);
+    assert_eq!(input.cursors.history, Some(GraphWindow::Min1));
+    assert_eq!(input.graph_reset, 0);
+    assert_eq!(input.csv_toggle, 0);
+    assert_eq!(press(&mut nav, LEFT, 900).cursors.a, 0);
+    assert_eq!(press(&mut nav, BACK, 0).graph_window, GraphWindow::Sec30);
+    press(&mut nav, OK, 0);
+    press(&mut nav, OK, 650);
+    assert_eq!(press(&mut nav, OK, 650).cursors.history, None);
+    assert_eq!(press(&mut nav, LEFT, 0).cursors.a, 1);
+}
+
+#[test]
+fn history_crosses_the_resolution_change_in_both_directions() {
+    let mut pos = Cursors::default();
+    pos.history = Some(GraphWindow::Hour1);
+    pos.a = 599;
+    pos.pan(false, false, true, 939);
+    assert_eq!(pos.a, 600);
+    pos.pan(false, false, true, 939);
+    assert_eq!(pos.a, 612);
+    pos.pan(false, true, false, 939);
+    pos.pan(false, true, true, 939);
+    assert_eq!(pos.a, 600);
+    pos.pan(false, true, true, 939);
+    assert_eq!(pos.a, 240);
+    pos.pan(false, true, true, 939);
+    assert_eq!(pos.a, 0);
+}
+
+#[test]
+fn history_reuses_original_snapshot_when_live_ring_has_rolled_over() {
+    let mut h = History::default();
+    let mut pos = Cursors::default();
+    let mut f = Frozen::default();
+    pos.start();
+    for s in 0..=2700 {
+        h.sample(
+            s * 1000,
+            Some(Sample {
+                mv: 5000,
+                ma: 200,
+                mw: if s == 7 { 4200 } else { 1000 },
+            }),
+        );
+    }
+    f.update(&h, GraphWindow::Min2, GraphTrace::Power, Some(pos), 2700000);
+    assert_eq!(f.oldest(), 669);
+    assert_eq!(f.value(669), None);
+    for s in 2701..=14400 {
+        h.sample(
+            s * 1000,
+            Some(Sample {
+                mv: 5000,
+                ma: 0,
+                mw: 0,
+            }),
+        );
+    }
+    pos.history = Some(GraphWindow::Min5);
+    f.update(
+        &h,
+        GraphWindow::Min2,
+        GraphTrace::Power,
+        Some(pos),
+        14400000,
+    );
+    assert_eq!(f.value(669), Some(4200));
+    assert_eq!(f.now, 2700000);
+    assert_eq!(f.value(0), Some(1000));
+    assert_eq!(h.latest().unwrap().mw, 0);
+}
+
 #[test]
 fn all_windows_freeze_without_stalling_history_or_filling_gaps() {
     let mut h = History::default();

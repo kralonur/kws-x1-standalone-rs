@@ -21,7 +21,7 @@ bench = false
 
 [features]
 # Optional persistent charging sessions, page snapshots and USB disk export.
-charging-logs = ["meter-ui/charging-logs", "dep:git-version", "dep:usb-device"]
+charging-logs = ["meter-ui/charging-logs", "dep:git-version"]
 i2c-rx-poll-diagnostic = ["hc32f460-hal/i2c-rx-poll-diagnostic"]
 # Hold Rd without starting a sink session; no GoodCRC or transmit.
 pd-hold-diagnostic = []
@@ -33,7 +33,7 @@ cable-log = []
 # upper sectors); never writes or erases.
 flash-probe = []
 # Unpacker only: take the upper region from the flasher over USB.
-usb-install = ["dep:usb-device"]
+usb-install = []
 
 [dependencies]
 cortex-m = { workspace = true, features = ["critical-section-single-core"] }
@@ -55,5 +55,5 @@ panic-halt.workspace = true
 qc-protocol.workspace = true
 single-wire-protocols.workspace = true
 u8g2-fonts.workspace = true
-usb-device = { workspace = true, optional = true }
+usb-device.workspace = true
 usbpd = { workspace = true, default-features = false, features = ["epr"] }

@@ -714,6 +714,7 @@ pub enum Item {
     TimerMode,
     Calibration,
     ChargingLogs,
+    Shortcuts,
 }
 
 impl Item {
@@ -726,13 +727,18 @@ impl Item {
         Self::ChargingLogs,
     ];
 
-    /// The optional row is last so the remaining snapshot IDs stay stable.
+    // The full build's row numbers are used in saved snapshots. Only the
+    // last entry in the Lite menu differs, and it has no persisted state.
+    const LITE: [Self; 6] = [
+        Self::Brightness,
+        Self::Rotation,
+        Self::EnergyMemory,
+        Self::TimerMode,
+        Self::Calibration,
+        Self::Shortcuts,
+    ];
     pub fn rows(logs: bool) -> &'static [Self] {
-        if logs {
-            &Self::ALL
-        } else {
-            &Self::ALL[..Self::ALL.len() - 1]
-        }
+        if logs { &Self::ALL } else { &Self::LITE }
     }
 }
 

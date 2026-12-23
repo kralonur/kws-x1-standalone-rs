@@ -206,6 +206,8 @@ pub async fn meter_task(
     // reset hold on the graph clears it.
     let mut power_history = History::default();
     #[cfg(not(feature = "charging-logs"))]
+    let mut csv = crate::csv_lite::Writer::default();
+    #[cfg(not(feature = "charging-logs"))]
     let mut graph_readout = power_history::GraphReadout::default();
     #[cfg(not(feature = "charging-logs"))]
     let mut frozen = power_history::Frozen::default();
@@ -265,6 +267,10 @@ pub async fn meter_task(
 
         // The input task owns debounce/navigation, independently of this frame.
         if let Some(update) = input_updates.try_changed() {
+            #[cfg(not(feature = "charging-logs"))]
+            if input.csv_toggle != update.csv_toggle {
+                csv.toggle(now.as_millis());
+            }
             #[cfg(feature = "charging-logs")]
             {
                 let enabled = update.settings.log_enabled;
@@ -284,6 +290,13 @@ pub async fn meter_task(
                         .await;
                 }
             }
+            // The graph changes trace on release. Press alone has no visual
+            // effect and an extra redraw here delays the next button poll.
+            // Compare all other fields so holds, repeats and chords still draw.
+            if matches!(update.page.view(), View::Graph(_)) {
+                input.pressed = update.pressed;
+            }
+            dirty |= input != update;
             input = update;
             // A fresh QC result supersedes the previous boot's full scan.
             // Keep this invalidation after cancellation too: falling back
@@ -293,7 +306,6 @@ pub async fn meter_task(
                 carried_fcp = None;
                 carried_afc = None;
             }
-            dirty = true;
         }
         #[cfg(feature = "charging-logs")]
         if logger::FLUSH_FOR_RESTART.try_take().is_some() {
@@ -339,10 +351,14 @@ pub async fn meter_task(
             }
         }
         #[cfg(not(feature = "charging-logs"))]
+        let reviewing = matches!(view, View::Graph(Some(button_logic::GraphFocus::Csv(_))));
+        #[cfg(not(feature = "charging-logs"))]
         let inspecting = matches!(
             view,
             View::Graph(Some(
-                button_logic::GraphFocus::CursorA | button_logic::GraphFocus::CursorB
+                button_logic::GraphFocus::CursorA
+                    | button_logic::GraphFocus::CursorB
+                    | button_logic::GraphFocus::History
             ))
         );
         #[cfg(not(feature = "charging-logs"))]
@@ -353,6 +369,12 @@ pub async fn meter_task(
             inspecting.then_some(input.cursors),
             now.as_millis(),
         );
+        #[cfg(not(feature = "charging-logs"))]
+        if inspecting {
+            super::HISTORY_LIMIT.store(frozen.oldest(), Ordering::Relaxed);
+            super::AUTO_FAST.store(frozen.auto.fast_points() as u16, Ordering::Relaxed);
+            super::AUTO_SECONDS.store(frozen.auto.seconds(), Ordering::Relaxed);
+        }
         if input.settings.brightness != brightness {
             brightness = input.settings.brightness;
             // The compare is inside the period by construction; on an error
@@ -414,6 +436,9 @@ pub async fn meter_task(
             let read_ms = Instant::now().as_millis();
             #[cfg(not(feature = "charging-logs"))]
             {
+                if let Some(r) = sample {
+                    dirty |= csv.sample(read_ms, r.mv, r.ma.unsigned_abs()).await;
+                }
                 dips.sample(read_ms, sample.map(|r| r.mv));
                 dirty |= page == Page::Open(button_logic::Open::Dips);
             }
@@ -428,6 +453,7 @@ pub async fn meter_task(
                 sample.map(|reading| (reading.mv, reading.ma)),
                 input.settings.timer_mode,
             );
+            let automatic = input.graph_window == power_history::GraphWindow::Auto;
             power_history.sample(
                 read_ms,
                 sample.map(|reading| power_history::Sample {
@@ -440,15 +466,22 @@ pub async fn meter_task(
             {
                 let new_value =
                     graph_readout.update(read_ms, power_history.live(), input.graph_trace);
-                dirty |= new_value && matches!(view, View::Graph(_));
+                dirty |= new_value
+                    && !reviewing
+                    && matches!(view, View::Graph(_))
+                    && !(inspecting && input.cursors.history.is_some());
             }
             // Refresh fast graphs and their live readings on each meter poll.
             #[cfg(feature = "charging-logs")]
             let live_graph = true;
             #[cfg(not(feature = "charging-logs"))]
-            let live_graph = !inspecting;
+            let live_graph = !inspecting && !reviewing;
+            #[cfg(not(feature = "charging-logs"))]
+            if live_graph {
+                super::AUTO_SECONDS.store(power_history.auto_span().seconds(), Ordering::Relaxed);
+            }
             dirty |= live_graph
-                && input.graph_window.fast()
+                && (input.graph_window.fast() || automatic)
                 && matches!(view, View::Graph(_) | View::Stats);
             // The graph's readings count toward the overview's peaks.
             if (reads_current || matches!(view, View::Graph(_) | View::Stats))
@@ -576,7 +609,9 @@ pub async fn meter_task(
 
         #[cfg(feature = "charging-logs")]
         let inspecting = false;
-        if !inspecting && matches!(view, View::Graph(_)) {
+        #[cfg(feature = "charging-logs")]
+        let reviewing = false;
+        if !inspecting && !reviewing && matches!(view, View::Graph(_)) {
             let pixel = ui::graph_pixel(input.graph_window, Instant::now().as_millis());
             dirty |= pixel != graph_pixel;
             graph_pixel = pixel;
@@ -656,6 +691,8 @@ pub async fn meter_task(
             }
             #[cfg(feature = "charging-logs")]
             snapshots.finish(frame, secs);
+            #[cfg(not(feature = "charging-logs"))]
+            csv.overlay(canvas, view == View::Overview, Instant::now().as_millis());
             let frame_start = Instant::now();
             unsafe {
                 panel::flush(fb, current_rotation).await;
@@ -764,6 +801,11 @@ fn draw_view(
                 return None;
             }
             ui::draw_stats(canvas, header, state.power_history, input.graph_window);
+            None
+        }
+        #[cfg(not(feature = "charging-logs"))]
+        View::Graph(Some(button_logic::GraphFocus::Csv(trace))) => {
+            crate::csv_lite::draw_saved(canvas, header, trace);
             None
         }
         View::Graph(focus) => {
@@ -1014,8 +1056,8 @@ fn draw_view(
                     detail,
                     &mut core::iter::once(pd::lines(&observation))
                         .chain(pd::startup_lines(&observation))
-                        .chain(pd::caps_lines(&observation))
                         .map(pd::widen)
+                        .chain(pd::caps_lines(&observation))
                         .chain(
                             (0..pd::port_sections(&observation))
                                 .map(|section| pd::port_lines(&observation, section)),
@@ -1065,30 +1107,30 @@ fn draw_view(
                             if section < offer {
                                 pd::partner_lines(&observation, section)
                             } else if section < scp_section {
-                                ui::qc_charger_lines(qc, mode, section - offer)
+                                pd::widen(ui::qc_charger_lines(qc, mode, section - offer))
                             } else if section == scp_section {
-                                ui::scp_charger_lines(
+                                pd::widen(ui::scp_charger_lines(
                                     scp,
                                     scp_ratings,
                                     scp_status
                                         .filter(|(attempt, _)| *attempt == input.scp_attempt)
                                         .map(|(_, status)| status),
-                                )
+                                ))
                             } else if section == fcp_section {
-                                ui::fcp_charger_lines(
+                                pd::widen(ui::fcp_charger_lines(
                                     fcp,
                                     input.fcp_adapter,
                                     fcp_status
                                         .filter(|(attempt, _)| *attempt == input.fcp_attempt)
                                         .map(|(_, status)| status),
-                                )
+                                ))
                             } else if section == afc_section {
-                                ui::afc_charger_lines(
+                                pd::widen(ui::afc_charger_lines(
                                     afc,
                                     afc_status
                                         .filter(|(attempt, _)| *attempt == input.afc_attempt)
                                         .map(|(_, status)| status),
-                                )
+                                ))
                             } else {
                                 pd::partner_lines(&observation, section - qc_sections - 3)
                             }

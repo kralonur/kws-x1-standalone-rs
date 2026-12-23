@@ -4,6 +4,18 @@ pub mod buttons;
 pub mod lines;
 pub mod meter;
 
+/// Oldest selectable point in the meter task's current frozen trace.
+#[cfg(not(feature = "charging-logs"))]
+static HISTORY_LIMIT: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
+
+/// Number of fast slots in the frozen AUTO view for accelerated panning.
+#[cfg(not(feature = "charging-logs"))]
+static AUTO_FAST: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
+
+/// Choose the initial HIST zoom for the live view or its A/B snapshot.
+#[cfg(not(feature = "charging-logs"))]
+static AUTO_SECONDS: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
+
 use core::sync::atomic::Ordering;
 
 use embassy_time::{Instant, Timer};

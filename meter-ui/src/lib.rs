@@ -35,7 +35,7 @@ pub use detail::{
 #[cfg(not(feature = "charging-logs"))]
 pub use graph::draw_dips;
 #[cfg(not(feature = "charging-logs"))]
-pub use graph::{GraphTools, draw_scope};
+pub use graph::{GraphTools, draw_csv_curve, draw_scope};
 pub use graph::{GraphView, draw_graph, draw_stats, graph_pixel};
 pub use overview::{Meter, draw_energy, draw_lines, draw_meter};
 pub use pd_triggers::{draw_avs, draw_fixed, draw_pps};

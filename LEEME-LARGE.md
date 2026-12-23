@@ -5,17 +5,158 @@ Versión experimental para el KOWSI KWS-X1, basada en el proyecto de [kralonur](
 ## Versiones
 
 La versión predeterminada es Lite. Mantiene las gráficas de tres horas, ENERGY MEMORY,
-PD Sniff en directo y la instalación por USB. Omite las sesiones de carga, las
-capturas de pantalla y la unidad USB CHARGE LOG. Las combinaciones de botones
-para grabar o capturar quedan inactivas. Los sectores de datos siguen reservados.
+PD Sniff en directo y la instalación por USB. Incluye CSV Lite para una sesión.
+La versión completa conserva las sesiones múltiples, los eventos PD, las
+capturas de pantalla y la unidad USB CHARGE LOG.
 
 Para compilar Lite usa `cargo fw --locked`. Para recuperar la versión completa
 usa `cargo fw --locked --features charging-logs`. El instalador USB sigue
 usando la opción independiente `usb-install` en ambos casos.
 
+## Respuesta de los botones en GRAPH
+
+La gráfica agrupa el relleno por columna y conserva cada transición de la
+línea. Pulsar una flecha ya no provoca por sí solo un redibujado antes de
+soltarla. No se han cambiado la cadencia de muestreo ni los atajos.
+
+Para probarlo, deja AUTO en directo al menos 10 minutos. Pulsa OK una vez
+y cambia de curva con toques cortos separados. Desde POWER, la flecha
+izquierda debe mostrar CURRENT y la derecha debe volver a POWER. Hacia la
+derecha, la secuencia es POWER, VOLTAGE, ZOOM, CURRENT y POWER.
+
+## Potencia por perfil de carga
+
+En INFO, abre CHARGER y busca CAPABILITIES. Pulsa OK para desplazarte con
+las flechas. La última columna indica los vatios máximos de cada perfil,
+redondeados a dos decimales. El consumo instantáneo se consulta en Overview.
+En PASS también se ven en CHARGER OFFER si se captura la oferta.
+
+- FIX y VAR usan la tensión máxima y la corriente anunciada.
+- PPS usa la tensión máxima y la corriente del perfil. Si el cargador marca
+  el perfil como limitado, se aplica también el límite SPR PDP. Cuando
+  falta ese dato se muestra LIM.
+- AVS compara la potencia de los tramos hasta 15 V y hasta 20 V. Por ejemplo,
+  3/3.25A significa 3 A en el primer tramo y 3,25 A en el segundo.
+- EAVS y BAT muestran la potencia declarada por el cargador.
+- El asterisco identifica una oferta ampliada que requiere un cable de 5 A.
+
+La pantalla es informativa. Los límites de solicitud del medidor se mantienen.
+
+## Guía de atajos en el medidor (Lite)
+
+Desde Overview, pulsa BACK hasta ver SETTINGS. Con BRIGHTNESS seleccionado,
+pulsa ← una vez para saltar a SHORTCUTS y abre la guía con OK.
+
+Las flechas recorren las diez páginas. OK avanza y BACK regresa a la fila
+SHORTCUTS. Desde la primera página, ← lleva directamente a la última, con
+los atajos de arranque. La guía muestra las teclas en azul y la acción en
+blanco. Las combinaciones de botones están desactivadas mientras la lees.
+Si ya estabas grabando, REC continúa.
+
+Los atajos de GRAPH se usan en la pestaña en directo, sin abrir el selector.
+La página de arranque se aplica solo al conectar el medidor al ordenador.
+Con el medidor encendido, OK + → en GRAPH abre HIST. Al conectarlo al PC,
+esa misma combinación abre la confirmación de borrado del CSV.
+
+## Escala AUTO
+
+GRAPH arranca en AUTO. Para usar una escala fija, pulsa OK dos veces,
+selecciona el tiempo con las flechas y confirma con OK. AUTO está entre
+3h y 10s. Cambiar de escala conserva los datos de la sesión.
+
+AUTO aprovecha todo el ancho para la sesión desde la primera lectura o desde
+el último reinicio de la gráfica. El tiempo incluye los huecos sin mediciones.
+Cada cuadro horizontal representa una décima parte del intervalo mostrado.
+Por ejemplo, con AUTO 5m cada cuadro abarca 30 segundos. Al alcanzar las
+tres horas, la ventana avanza y muestra las últimas tres horas.
+
+AUTO conserva un máximo por magnitud cada 200 ms en los últimos 60 s
+y en la fracción de segundo en curso. Cada segundo pasa a su media cuando
+sale entero de ese tramo. Hasta los 10 min de antigüedad se usan medias de
+1 s. El tramo más antiguo conserva máximos de esas medias en bloques de
+hasta 30 s. Un pico breve puede bajar al promediarse. En sesiones largas
+varios puntos pueden compartir un píxel. Usa HISTORY para ampliar la zona.
+
+Los cursores A/B congelan también la escala de tiempo. HISTORY se abre con
+el menor intervalo fijo de al menos un minuto que cubra la sesión. BACK
+vuelve a AUTO. Cambiar de escala conserva los datos y la grabación CSV.
+Mantener OK en GRAPH en directo borra el historial de la gráfica y reinicia
+su tiempo. La grabación CSV es independiente.
+
+## HISTORY en GRAPH (Lite)
+
+Con el medidor ya encendido, entra en GRAPH y mantén **OK + →** medio segundo.
+La cabecera HIST muestra el valor seleccionado. La gráfica se congela mientras
+continúan las mediciones y la grabación CSV si estaba activa. El tiempo negativo
+se mide desde el punto más reciente de la captura. Si aún no hay datos, vuelve al
+directo con BACK, espera unos segundos y entra de nuevo.
+
+- **← / →** van al punto anterior o siguiente. Mantén pulsado para avanzar deprisa.
+- **OK** amplía alrededor del punto elegido. El ciclo es 3 h, 2 h, 1 h, 30 min,
+  10 min, 5 min, 2 min, 1 min y vuelta a 3 h. Desde 10 o 30 s se entra en 1 min.
+- **OK largo dentro de HIST** abre A. Pulsa OK para colocar B, muévelo con
+  las flechas y pulsa OK para volver a HIST en B. Desde el cursor A de una
+  curva normal de 1 min o más también puedes mantener OK para abrir HIST.
+- **BACK** vuelve al directo con la escala anterior.
+
+En AUTO, el pie indica 200ms/pt en el tramo reciente. El resto de los
+últimos 10 min conserva medias de 1 s. Antes quedan máximos de esas
+medias por bloques de 30 s, hasta unas 3 h. Cada escalón antiguo muestra el
+máximo del bloque. El tiempo marca su inicio. Ampliar no recupera los detalles
+internos ni la duración de un pico. HISTORY consulta la RAM de esta sesión.
+
+**Importante.** Mantener OK solo en GRAPH en directo borra el historial.
+OK + → durante el arranque abre la confirmación de borrado del CSV.
+
+## Ver la curva guardada (Lite)
+
+1. Para conservar una sesión, mantén las dos flechas medio segundo en
+   GRAPH en directo o en Overview. Comprueba que aparece REC en Overview
+   o la marca roja en GRAPH. Repite el gesto en directo para parar.
+2. Incluso después de un corte de corriente, enciende el medidor normalmente,
+   ve a GRAPH en directo y mantén OK + ← medio segundo. La cabecera CSV
+   identifica la vista guardada. Si aparece NO SAVED CSV no hay filas válidas.
+3. Usa ← o → para cambiar entre potencia, voltaje y corriente. BACK u OK
+   vuelve al directo con la misma magnitud y escala que antes.
+
+El visor utiliza las mismas filas que el CSV de Excel, con una lectura cada
+3 s y huecos si faltan muestras. La apertura del visor no escribe en flash.
+Las dos flechas juntas no cambian la grabación dentro del visor. Si estaba
+activa, continúa hasta que la pares en directo, se llene o se corte la corriente.
+Tras un corte se conservan las filas confirmadas. La última puede quedar
+incompleta. La grabación no se reanuda sola ni se mezcla con la nueva sesión.
+La curva con detalle de 200 ms solo existe en RAM y se pierde al apagar.
+
+## CSV Lite
+
+Mantén **← + →** medio segundo para grabar y repite para parar. Aparece REC
+en rojo en Overview y una marca roja en el resto de pantallas. Se guarda una
+lectura al empezar y otra cada tres segundos. Los fallos de lectura pueden
+dejar saltos de tiempo. El fichero contiene segundos transcurridos, voltios,
+magnitud de la corriente en amperios y vatios. La potencia se calcula al
+exportar con la misma operación que en pantalla. El registro es independiente
+de la escala y de los cursores de GRAPH.
+
+Con los cinco sectores libres caben 5.115 lecturas, unas 4 h 15 min. Los
+sectores con datos anteriores se respetan y reducen la capacidad. Al llenar
+el espacio se detiene la grabación. Una sesión guardada bloquea otra hasta
+que la borres. Cada fila se verifica por separado. Tras perder alimentación
+se pueden leer las filas completas y la grabación no se reanuda sola.
+
+1. Detén la grabación y desconecta el medidor. Deja la salida vacía y pon
+   OFF/PASS. Usa un cable de datos y un puerto USB de 5 V del ordenador.
+2. Conecta manteniendo **← + →**. Copia MEDIDAS.CSV desde la unidad de solo
+   lectura KWS CSV. En Excel usa delimitador punto y coma y configuración
+   regional de España. Expulsa la unidad y desconecta.
+3. Solo si ya tienes copia y quieres borrar la sesión, vuelve a conectar
+   manteniendo **OK + →**. Suelta ambos botones y, al ver la pregunta,
+   mantén OK solo dos segundos. BACK cancela. Espera a CSV CLEARED.
+
+**BACK + OK** al conectar sigue siendo el arranque para instalar firmware.
+
 ## Pantalla
 
-La interfaz usa siempre la letra grande y suaviza las cinco fuentes. Los textos largos conservan el ajuste automático para que quepan. La última fila de Settings es CALIBRATION en Lite y CHARGING LOGS en la versión completa. El firmware ignora la preferencia de tamaño de versiones anteriores y conserva los demás ajustes.
+La interfaz usa siempre la letra grande y suaviza las cinco fuentes. Los textos largos conservan el ajuste automático para que quepan. La última fila de Settings es SHORTCUTS en Lite y CHARGING LOGS en la versión completa. El firmware ignora la preferencia de tamaño de versiones anteriores y conserva los demás ajustes.
 
 Los textos pequeños usan la letra t0 de 12 px en negrita, de la misma familia que las de 14 y 16 px, con la «a» de dos pisos. Ocupa lo mismo que ProFont 12, la que usaba antes, por lo que todo cabe en el mismo sitio.
 
@@ -34,7 +175,7 @@ El chip PD arranca con sus resistencias de pull-down conectadas. En passthrough 
 
 ## Historial de Graph
 
-En Graph, pulsa OK para seleccionar la magnitud, pulsa OK de nuevo y elige con las flechas 10s, 30s, 1, 2, 5, 10 o 30 minutos, 1h, 2h o 3h. Confirma con OK. Mantener OK borra el historial del gráfico.
+En Graph, pulsa OK para seleccionar la magnitud, pulsa OK de nuevo y elige con las flechas AUTO, 10s, 30s, 1, 2, 5, 10 o 30 minutos, 1h, 2h o 3h. Confirma con OK. Mantener OK en directo borra el historial del gráfico.
 
 Graph desplaza la señal según el reloj, a pasos de un píxel cuando la pantalla puede seguir el ritmo. En 10s son 23 píxeles por segundo. Se conservan las subidas y bajadas de los puntos que comparten columna y se refuerzan las pendientes pronunciadas. El refresco de pantalla no aumenta la frecuencia de muestreo.
 
@@ -43,8 +184,10 @@ La cuadrícula de Graph tiene 10 divisiones de tiempo y 5 de amplitud, con el ce
 El historial empieza automáticamente y sigue en otras pantallas. Cambiar de intervalo conserva los datos.
 
 - **10s y 30s** guardan 50 y 150 puntos. Cada punto conserva por separado los máximos de tensión, corriente y potencia leídos en 200 ms, antes de calcular los promedios. NOW muestra la última lectura y MAX el máximo de cada magnitud en la ventana. El sensor puede atenuar o perder transitorios breves. Las imágenes graph_10s.webp y graph_30s.webp ilustran picos simulados.
-- **De 1min a 3h**. Los últimos diez minutos conservan un promedio por segundo. Las ventanas largas usan los máximos independientes de esos promedios en bloques de 30 segundos. El bloque en curso se actualiza cada segundo. Los tres máximos pueden corresponder a instantes distintos. NOW sigue mostrando el último segundo completado.
-- Cada nuevo bloque sustituye al más antiguo de la ventana. En 2h hay 240 bloques y en 3h hay 360. Se incluye el bloque actual, por lo que la cobertura puede ser hasta 29 segundos inferior al intervalo indicado. En 3h cada cuadro horizontal equivale a 18 minutos, y la vista completa lo indica en la cabecera como **18min/div**. Los bloques sin lecturas se dejan vacíos. La pantalla agrupa varios puntos si hace falta para que entren en los 230 píxeles de ancho.
+- **De 1min a 10min** se muestra un promedio por segundo. NOW sigue mostrando el último segundo completado.
+- **30min, 1h, 2h y 3h** conservan los mismos 600 promedios de los últimos diez minutos. Cada vista añade a la izquierda los datos anteriores en bloques de hasta 30 segundos. En total hay 640, 700, 820 y 940 puntos respectivamente. Los cursores A/B usan los tiempos de la curva congelada, también al cruzar el límite de los diez minutos.
+- Cada segundo que sale de los diez minutos recientes pasa al bloque correspondiente. Cada bloque conserva los máximos independientes de tensión, corriente y potencia de los promedios de un segundo. Pueden corresponder a instantes distintos. Una bajada breve puede quedar oculta en un bloque. Los bloques sin lecturas se dejan vacíos. Como se incluye el bloque en curso, la cobertura puede ser hasta 29 segundos inferior al intervalo indicado.
+- La pantalla agrupa varios puntos en cada una de sus 230 columnas. En 1h caben unos 16 segundos por píxel y en 3h unos 47. Los cambios rápidos pueden verse como líneas verticales. En 3h cada cuadro horizontal equivale a 18 minutos, y la vista completa lo indica en la cabecera como **18min/div**.
 - El gráfico reside en RAM y se pierde al reiniciar. En la versión completa, para guardar una sesión aparte, mantén ambas flechas 0,5 s y comprueba REC. Charging Logs guarda muestras selectivas, con capacidad limitada. Detén la grabación y espera a que desaparezca REC antes de desenchufar. Guarda una copia de CHARGE LOG. La captura de Graph conserva los textos, no la curva completa.
 - Las imágenes graph_2h.webp y stats_screen.webp muestran la misma sesión simulada con un pico al principio y un tramo sin lecturas. La imagen graph_3h.webp muestra una sesión simulada de tres horas.
 

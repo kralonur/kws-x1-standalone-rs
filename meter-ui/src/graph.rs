@@ -194,10 +194,9 @@ pub struct GraphTools<'a> {
     )>,
 }
 
-#[cfg(not(feature = "charging-logs"))]
-fn age(slot: u16, window: GraphWindow) -> Label {
-    let ms = u32::from(slot) * (window.seconds() as u32 * 1000 / window.points() as u32);
-    if window.fast() {
+fn age(ms: u32, window: GraphWindow) -> Label {
+    let fractional = !ms.is_multiple_of(1000);
+    if window.fast() || (fractional && ms < 60_000) {
         return Label::number(ms / 100, 1).push(b"s");
     }
     let seconds = ms / 1000;
@@ -212,7 +211,14 @@ fn age(slot: u16, window: GraphWindow) -> Label {
     label
         .fixed(seconds / 60 % 60, 0)
         .push(b"m")
-        .fixed(seconds % 60, 0)
+        .fixed(
+            if fractional {
+                ms / 100 % 600
+            } else {
+                seconds % 60
+            },
+            if fractional { 1 } else { 0 },
+        )
         .push(b"s")
 }
 
@@ -223,6 +229,42 @@ fn values<D: Target>(target: &mut D, view: GraphView, tools: &GraphTools<'_>) {
     };
     let unit = view.trace.unit().as_bytes();
     let second = view.focus == Some(GraphFocus::CursorB);
+    let window = pos.history.unwrap_or(view.window);
+    let mixed = view.window == GraphWindow::Auto;
+    let time = |slot: u16| {
+        if mixed {
+            data.auto.age_ms(slot.into(), data.block_phase)
+        } else {
+            window.age_ms(slot.into(), data.block_phase)
+        }
+    };
+    if view.focus == Some(GraphFocus::History) {
+        let coarse = if mixed {
+            data.auto.block_start()
+        } else {
+            firmware_core::power_history::SECONDS
+        };
+        let resolution: &[u8] = if mixed && usize::from(pos.a) < data.auto.fast_points() {
+            b"  200ms/pt"
+        } else if usize::from(pos.a) >= coarse {
+            b"  30s/pt"
+        } else {
+            b"  1s/pt"
+        };
+        let footer = Label::starting(b"-")
+            .push(age(time(pos.a), window).as_str().as_bytes())
+            .push(resolution)
+            .push(b"  OK zoom");
+        text(
+            target,
+            fit_text(footer.len, 224),
+            footer.as_str(),
+            Point::new(WIDTH as i32 / 2, HINT_BASELINE),
+            HorizontalAlignment::Center,
+            WHITE,
+        );
+        return;
+    }
     for (name, slot, x, align, color) in [
         (b"A", pos.a, LEFT, HorizontalAlignment::Left, WHITE),
         (b"B", pos.b, RIGHT, HorizontalAlignment::Right, MAGENTA),
@@ -253,7 +295,7 @@ fn values<D: Target>(target: &mut D, view: GraphView, tools: &GraphTools<'_>) {
         );
     }
     let footer = if second {
-        let dt = age(pos.a.abs_diff(pos.b), view.window);
+        let dt = age(time(pos.a).abs_diff(time(pos.b)), window);
         let info = Label::starting(b"dt ")
             .push(dt.as_str().as_bytes())
             .push(b"  B-A ");
@@ -266,9 +308,9 @@ fn values<D: Target>(target: &mut D, view: GraphView, tools: &GraphTools<'_>) {
         }
     } else {
         Label::starting(b"A  -")
-            .push(age(pos.a, view.window).as_str().as_bytes())
+            .push(age(time(pos.a), window).as_str().as_bytes())
             .push(b"   ")
-            .push(view.window.label().as_bytes())
+            .push(pos.history.unwrap_or(view.window).label().as_bytes())
             .push(b"  HOLD")
     };
     text(
@@ -321,17 +363,90 @@ pub fn draw_scope<D: Target>(
         reset_hold,
     } = view;
     draw_header(target, header);
+    #[cfg(not(feature = "charging-logs"))]
+    let frozen = tools.cursors.map(|(data, _)| data);
+    let mixed = window == GraphWindow::Auto;
+    // Keep the selected point in the middle until the viewport reaches
+    // either end. All times are relative to the same frozen second.
+    #[cfg(not(feature = "charging-logs"))]
+    let viewport = tools.cursors.and_then(|(data, pos)| {
+        let span = pos.history?;
+        let slot = if focus == Some(GraphFocus::CursorB) {
+            pos.b
+        } else {
+            pos.a
+        };
+        let age = |index: u16| {
+            if mixed {
+                data.auto.age_ms(index.into(), data.block_phase)
+            } else {
+                span.age_ms(index.into(), data.block_phase)
+            }
+        };
+        let duration = span.seconds() as u32 * 1000;
+        let near = age(slot)
+            .saturating_sub(duration / 2)
+            .min(age(data.oldest()).saturating_sub(duration));
+        Some((span, near, slot))
+    });
+    #[cfg(not(feature = "charging-logs"))]
+    let window = viewport.map_or(window, |v| v.0);
+    #[cfg(not(feature = "charging-logs"))]
+    let span = frozen.map_or_else(|| history.auto_span(), |data| data.auto);
+    #[cfg(feature = "charging-logs")]
+    let span = history.auto_span();
+    let automatic = window == GraphWindow::Auto;
     #[cfg(feature = "charging-logs")]
     let max = history.max(window);
     #[cfg(not(feature = "charging-logs"))]
-    let frozen = tools.cursors.map(|(data, _)| data);
+    let source = if mixed {
+        GraphWindow::Auto
+    } else if viewport.is_some() {
+        GraphWindow::Hour3
+    } else {
+        window
+    };
+    #[cfg(feature = "charging-logs")]
+    let source = window;
+    #[cfg(not(feature = "charging-logs"))]
+    let coarse = if mixed {
+        span.block_start()
+    } else {
+        firmware_core::power_history::SECONDS
+    };
+    let point_age = |offset: usize, phase: u8| {
+        if mixed {
+            span.age_ms(offset, phase)
+        } else {
+            window.age_ms(offset, phase)
+        }
+    };
+    #[cfg(not(feature = "charging-logs"))]
+    let visible = |offset: usize| {
+        viewport.is_none_or(|(_, near, _)| {
+            let age = point_age(offset, frozen.map_or(0, |f| f.block_phase));
+            let far = near + window.seconds() as u32 * 1000;
+            // A block that starts offscreen can still overlap the left edge.
+            age >= near
+                && (age <= far
+                    || (offset >= coarse
+                        && point_age(offset - 1, frozen.map_or(0, |f| f.block_phase)) < far))
+        })
+    };
     #[cfg(not(feature = "charging-logs"))]
     let samples = || {
         history
-            .recent(window)
+            .recent(source)
             .enumerate()
             .map(|(index, sample)| match frozen {
-                Some(data) => data.value(window.points() - 1 - index),
+                Some(data) => {
+                    let offset = source.points() - 1 - index;
+                    if visible(offset) {
+                        data.value(offset)
+                    } else {
+                        None
+                    }
+                }
                 None => sample.map(|s| trace.value(s)),
             })
     };
@@ -362,13 +477,16 @@ pub fn draw_scope<D: Target>(
     {
         // The GRAPH strip ends at x=111 and the group dots start at x=206.
         // NOW distinguishes live values from A/B on the frozen trace.
-        let label = if frozen.is_some() {
-            Label::starting(b"NOW ")
-        } else {
-            Label::new()
+        let live = tools.live.map(|s| trace.value(s));
+        let (label, reading) = match (frozen, viewport) {
+            (Some(data), Some((_, _, slot))) => {
+                (Label::starting(b"HIST "), data.value(slot.into()))
+            }
+            (Some(_), _) => (Label::starting(b"NOW "), live),
+            _ => (Label::new(), live),
         };
-        let value = match tools.live {
-            Some(sample) => label.fixed(trace.value(sample), 3),
+        let value = match reading {
+            Some(value) => label.fixed(value, 3),
             None => label.push(b"--"),
         }
         .push(trace.unit().as_bytes());
@@ -378,7 +496,7 @@ pub fn draw_scope<D: Target>(
             value.as_str(),
             Point::new(199, TITLE_BASELINE),
             HorizontalAlignment::Right,
-            if tools.live.is_some() { color } else { MUTED },
+            if reading.is_some() { color } else { MUTED },
         );
     }
     #[cfg(feature = "charging-logs")]
@@ -402,7 +520,7 @@ pub fn draw_scope<D: Target>(
     #[cfg(feature = "charging-logs")]
     let zoom = false;
     #[cfg(not(feature = "charging-logs"))]
-    let cursor = frozen.is_some();
+    let cursor = frozen.is_some() && focus != Some(GraphFocus::History);
     #[cfg(feature = "charging-logs")]
     let cursor = false;
     if !cursor {
@@ -425,8 +543,18 @@ pub fn draw_scope<D: Target>(
                 Label::starting(content.as_bytes())
             }
         };
-        let mut span = framed(window.label(), focus == Some(GraphFocus::Window));
+        let label = if automatic {
+            Label::starting(b"AUTO ").push(
+                age(u32::from(span.seconds()) * 1000, GraphWindow::Auto)
+                    .as_str()
+                    .as_bytes(),
+            )
+        } else {
+            Label::starting(window.label().as_bytes())
+        };
+        let mut span = framed(label.as_str(), focus == Some(GraphFocus::Window));
         if full
+            && !automatic
             && !zoom
             && let Some(column) = column_label(window)
         {
@@ -488,53 +616,113 @@ pub fn draw_scope<D: Target>(
         GraphWindow::Hour3.seconds() as u64 * 1000 * (PLOT_WIDTH as u64 + 2) <= u32::MAX as u64
     );
     let duration = window.seconds() as u32 * 1000;
-    let step = duration / window.points() as u32;
     #[cfg(feature = "charging-logs")]
-    let newest = history.newest_ms(window);
+    let (newest, block_phase) = (history.newest_ms(window), history.block_phase());
     #[cfg(not(feature = "charging-logs"))]
-    let (newest, now_ms) = frozen.map_or_else(
-        || (history.newest_ms(window), now_ms),
-        |data| (data.newest, data.now),
+    let (newest, now_ms, block_phase) = frozen.map_or_else(
+        || (history.newest_ms(window), now_ms, history.block_phase()),
+        |data| (data.newest, data.now, data.block_phase),
     );
     let phase = (newest % u64::from(duration)) as u32 * PLOT_WIDTH % duration;
     let elapsed = now_ms.saturating_sub(newest).min(u64::from(duration)) as u32;
     let scroll = (phase + elapsed * PLOT_WIDTH) / duration;
     let edge = PLOT_LEFT + PLOT_WIDTH as i32 - 1;
+    // Plot, fill and both cursors must use the same timeline, including
+    // the partial block where a long view changes resolution.
+    let column = |offset| {
+        if automatic {
+            // Use the entire width, capped at the rolling three-hour horizon.
+            // The stroke, fill and markers all use this exact projection.
+            let width = span.width_ms.max(1);
+            let age = point_age(offset, block_phase);
+            return PLOT_LEFT + (width.saturating_sub(age) * (PLOT_WIDTH - 1) / width) as i32;
+        }
+        #[cfg(not(feature = "charging-logs"))]
+        if let Some((_, near, _)) = viewport {
+            let age = point_age(offset, block_phase).saturating_sub(near);
+            return PLOT_LEFT + (duration.saturating_sub(age) * (PLOT_WIDTH - 1) / duration) as i32;
+        }
+        let position = phase + duration.saturating_sub(point_age(offset, block_phase)) * PLOT_WIDTH;
+        PLOT_LEFT + (position / duration).saturating_sub(scroll + 1) as i32
+    };
+    // AUTO maps up to 1185 points to just 230 columns. Each rectangle
+    // touches the baseline, so their union is the tallest fill per x.
+    // Keep the stroke separate: peaks, breaks and vertical edges still
+    // need every transition. Scratch is local to this frame.
+    let mut heights = [0u8; PLOT_WIDTH as usize];
     for shade in [true, false] {
         if !shade {
+            for (i, &height) in heights.iter().enumerate() {
+                if height != 0 {
+                    fill(
+                        target,
+                        Rectangle::new(
+                            Point::new(PLOT_LEFT + i as i32, bottom + 1 - i32::from(height)),
+                            Size::new(1, u32::from(height)),
+                        ),
+                        tint,
+                    );
+                }
+            }
             grid(target, bottom);
         }
         let mut previous: Option<Point> = None;
-        let mut position = phase + step * PLOT_WIDTH;
         #[cfg(not(feature = "charging-logs"))]
         let points = samples();
         #[cfg(feature = "charging-logs")]
         let points = history.recent(window);
-        for sample in points {
-            let x = PLOT_LEFT + (position / duration).saturating_sub(scroll + 1) as i32;
-            position += step * PLOT_WIDTH;
+        for (i, sample) in points.enumerate() {
+            let offset = source.points() - 1 - i;
             let Some(sample) = sample else {
                 previous = None;
                 continue;
             };
+            let x = column(offset);
             #[cfg(not(feature = "charging-logs"))]
             let value = sample.saturating_sub(base);
             #[cfg(feature = "charging-logs")]
             let value = trace.value(sample);
-            let rise = (u64::from(value) * (bottom - PLOT_TOP) as u64 / u64::from(scale)) as i32;
+            // Even a full 24-bit frozen value times 95 pixels fits u32.
+            let rise = (value * (bottom - PLOT_TOP) as u32 / scale) as i32;
             let point = Point::new(x, bottom - rise);
             if shade {
-                let next = PLOT_LEFT + (position / duration).saturating_sub(scroll + 1) as i32;
-                let width = (next.min(edge + 1) - x).max(1) as u32;
-                fill(
-                    target,
-                    Rectangle::new(point, Size::new(width, rise as u32 + 1)),
-                    tint,
-                );
+                let next = if offset == 0 {
+                    edge + 1
+                } else {
+                    column(offset - 1)
+                };
+                let start = (x - PLOT_LEFT) as usize;
+                let width = (next.min(edge + 1) - x).max(1) as usize;
+                for h in &mut heights[start..start + width] {
+                    *h = (*h).max((rise + 1) as u8);
+                }
             } else {
+                // In HIST a duplicate point may still start a block plateau.
+                #[cfg(not(feature = "charging-logs"))]
+                let plain = viewport.is_none();
+                #[cfg(feature = "charging-logs")]
+                let plain = true;
+                if plain && previous == Some(point) {
+                    continue;
+                }
                 // Draw all transitions, including min and max on the same
                 // pixel. A second stroke keeps steep edges visible in motion.
                 let from = previous.unwrap_or(point);
+                #[cfg(not(feature = "charging-logs"))]
+                let from = if viewport.is_some() && offset + 1 >= coarse {
+                    // A long block stores a peak, not a ramp to the next peak.
+                    if offset >= coarse {
+                        line(
+                            target,
+                            point,
+                            Point::new(column(offset - 1), point.y),
+                            color,
+                        );
+                    }
+                    Point::new(point.x, from.y)
+                } else {
+                    from
+                };
                 line(target, from, point, color);
                 if from.y.abs_diff(point.y) > 2 * from.x.abs_diff(point.x) && from.x > PLOT_LEFT {
                     let offset = Point::new(1, 0);
@@ -556,8 +744,14 @@ pub fn draw_scope<D: Target>(
             if !second && ink == MAGENTA {
                 break;
             }
-            let position = phase + (window.points() as u32 - u32::from(slot)) * step * PLOT_WIDTH;
-            let x = PLOT_LEFT + (position / duration).saturating_sub(scroll + 1) as i32;
+            if !visible(slot.into())
+                || viewport.is_some_and(|(_, near, _)| {
+                    point_age(slot.into(), block_phase) > near + duration
+                })
+            {
+                continue;
+            }
+            let x = column(slot.into());
             for y in (PLOT_TOP..bottom).step_by(5) {
                 line(
                     target,
@@ -599,13 +793,117 @@ pub fn draw_scope<D: Target>(
             #[cfg(not(feature = "charging-logs"))]
             Some(GraphFocus::Window) => "<> time OK done hold OK A/B",
             #[cfg(not(feature = "charging-logs"))]
-            Some(GraphFocus::CursorA | GraphFocus::CursorB) => "",
+            Some(
+                GraphFocus::CursorA
+                | GraphFocus::CursorB
+                | GraphFocus::History
+                | GraphFocus::Csv(_),
+            ) => "",
             #[cfg(feature = "charging-logs")]
             Some(GraphFocus::Trace) => "< > trace  OK time",
             #[cfg(feature = "charging-logs")]
             Some(GraphFocus::Window) => "< > time  OK done",
         },
     );
+}
+
+#[cfg(not(feature = "charging-logs"))]
+pub fn draw_csv_curve<D: Target>(
+    target: &mut D,
+    header: &Header<'_>,
+    disk: &firmware_core::csv_lite::Disk<'_>,
+    trace: GraphTrace,
+) {
+    draw_header(target, header);
+    text(
+        target,
+        &BOLD,
+        "CSV",
+        Point::new(199, TITLE_BASELINE),
+        HorizontalAlignment::Right,
+        CYAN,
+    );
+    if disk.empty() {
+        text(
+            target,
+            &BOLD,
+            "NO SAVED CSV",
+            Point::new(120, 63),
+            HorizontalAlignment::Center,
+            WHITE,
+        );
+        text(
+            target,
+            &PLAIN,
+            "Hold < + > on live graph",
+            Point::new(120, 88),
+            HorizontalAlignment::Center,
+            MUTED,
+        );
+        hint(target, header, "BACK live");
+        return;
+    }
+    let color = match trace {
+        GraphTrace::Power => WATTS,
+        GraphTrace::Voltage => VOLTS,
+        GraphTrace::Current => AMPS,
+    };
+    let (end, peak) = disk.curve(trace).fold((0u16, 0u32), |(end, peak), (t, v)| {
+        (end.max(t), peak.max(v))
+    });
+    let scale = graph_scale(peak);
+    let top = axis_label(scale, trace, false);
+    let duration = age(u32::from(end) * 1000, GraphWindow::Auto);
+    let font = fit_text(top.len + trace.label().len() + duration.len + 2, 224);
+    text(
+        target,
+        font,
+        top.as_str(),
+        Point::new(PLOT_LEFT + 2, 35),
+        HorizontalAlignment::Left,
+        MUTED,
+    );
+    text(
+        target,
+        font,
+        duration.as_str(),
+        Point::new(PLOT_RIGHT, 35),
+        HorizontalAlignment::Right,
+        WHITE,
+    );
+    text(
+        target,
+        font,
+        trace.label(),
+        Point::new(
+            PLOT_RIGHT - width(font, duration.as_str()) - GRAPH_LABEL_GAP,
+            35,
+        ),
+        HorizontalAlignment::Right,
+        color,
+    );
+    grid(target, CONTENT_BOTTOM);
+    // Plot the original seconds (including gaps), with no full-session copy.
+    let mut previous: Option<(u16, Point)> = None;
+    for (t, v) in disk.curve(trace) {
+        let x = PLOT_LEFT + (u32::from(t) * (PLOT_WIDTH - 1) / u32::from(end.max(1))) as i32;
+        let y = CONTENT_BOTTOM
+            - (u64::from(v) * (CONTENT_BOTTOM - PLOT_TOP) as u64 / u64::from(scale)) as i32;
+        let point = Point::new(x, y);
+        // The 3 s cadence can differ by one second due to timestamp rounding.
+        if let Some((last, from)) = previous
+            && t >= last
+            && t - last <= 4
+        {
+            if from != point {
+                line(target, from, point, color);
+            }
+        } else {
+            fill(target, Rectangle::new(point, Size::new(2, 2)), color);
+        }
+        previous = Some((t, point));
+    }
+    hint(target, header, "<> trace  3s/pt  BACK live");
 }
 
 #[cfg(not(feature = "charging-logs"))]

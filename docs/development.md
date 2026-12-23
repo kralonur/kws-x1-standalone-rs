@@ -19,7 +19,8 @@ cargo fw --locked
 ```
 
 The ELF is `target/thumbv7em-none-eabihf/release/firmware`. This fork builds
-Lite by default. To include recording, snapshots and USB disk export, use
+Lite by default, including single-session CSV recording and read-only USB export.
+To build the multi-session logger with snapshots and PD capture, use
 `cargo fw --locked --features charging-logs` instead. For the matching
 gallery, append `--charging-logs` after the output directory in the screens
 example. Use separate output directories for the two galleries.

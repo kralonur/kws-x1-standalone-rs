@@ -11,6 +11,8 @@
 
 mod bus;
 mod clock_setup;
+#[cfg(not(feature = "charging-logs"))]
+mod csv_lite;
 mod dm_sniff;
 mod energy_store;
 mod flash;
@@ -22,12 +24,9 @@ mod lis3dh;
 #[cfg(feature = "charging-logs")]
 mod logger;
 const CHARGING_LOGS: bool = cfg!(feature = "charging-logs");
-#[cfg(feature = "charging-logs")]
 mod usb_bus;
-#[cfg(feature = "charging-logs")]
 mod usb_export;
-// Only the logging application presents MSC. The unpacker has its own HID bus.
-#[cfg(feature = "charging-logs")]
+// Both application variants use MSC only on export boot. The unpacker uses HID.
 const USB_EP1_BULK: bool = true;
 #[path = "panel.rs"]
 mod panel;
@@ -766,12 +765,12 @@ async fn main(spawner: Spawner) {
             InputPin::new_pull_up(Port::C, 14),
         ]
     };
-    let logger_boot = crate::CHARGING_LOGS
-        && button_inputs
-            .iter()
-            .enumerate()
-            .fold(0, |mask, (i, pin)| mask | (u8::from(pin.is_low()) << i))
-            == button_logic::LOG_CHORD;
+    let boot_keys = button_inputs
+        .iter()
+        .enumerate()
+        .fold(0, |mask, (i, pin)| mask | (u8::from(pin.is_low()) << i));
+    let csv_clear = !CHARGING_LOGS && boot_keys == button_logic::SNAPSHOT_CHORD;
+    let logger_boot = boot_keys == button_logic::LOG_CHORD || csv_clear;
     #[cfg(any(feature = "pd-boot-diagnostic", feature = "cable-log"))]
     if !logger_boot {
         flash_log::start();
@@ -996,18 +995,25 @@ async fn main(spawner: Spawner) {
                 break;
             }
         }
-        #[cfg(feature = "charging-logs")]
         if logger_boot {
             // Wait for the first INA226 average (~141 ms), as in the tested export.
             write_meter(ina226::CONFIGURATION, ina226::AVERAGED).await;
             const SETTLE_MS: u64 = 160;
             embassy_time::Timer::after_millis(SETTLE_MS).await;
-            let export = logger::check_export().await;
-            if panel::init(backlight.1).await {
-                logger::boot_notice(export).await;
+            #[cfg(not(feature = "charging-logs"))]
+            {
+                let ready = panel::init(backlight.1).await;
+                csv_lite::boot(clocks.hclk, &button_inputs, csv_clear, ready).await;
             }
-            if export.is_ok() {
-                usb_export::run(clocks.hclk, logger::export_disk());
+            #[cfg(feature = "charging-logs")]
+            {
+                let export = logger::check_export().await;
+                if panel::init(backlight.1).await {
+                    logger::boot_notice(export).await;
+                }
+                if export.is_ok() {
+                    usb_export::run(clocks.hclk, logger::export_disk());
+                }
             }
             return;
         }

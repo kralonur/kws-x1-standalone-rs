@@ -166,6 +166,12 @@ pub async fn button_task(
         // checks. A failed restart leaves navigation and snapshots available.
         let switching =
             observation.quick_charge && observation.phase == crate::pd::Phase::Negotiating;
+        #[cfg(not(feature = "charging-logs"))]
+        navigation.set_history_limit(super::HISTORY_LIMIT.load(Ordering::Relaxed));
+        #[cfg(not(feature = "charging-logs"))]
+        navigation.set_auto_fast(super::AUTO_FAST.load(Ordering::Relaxed));
+        #[cfg(not(feature = "charging-logs"))]
+        navigation.set_auto_seconds(super::AUTO_SECONDS.load(Ordering::Relaxed));
         let (input, command) =
             navigation.update(if restart_pending || switching { 0 } else { raw });
         let command = scan_end.or(command);

@@ -805,22 +805,26 @@ pub fn startup_lines(observation: &Observation) -> Option<[[u8; 24]; 8]> {
 /// Passthrough: the latest advertised Source_Capabilities, after `lines`,
 /// once one was captured. The charger sends it when the phone attaches, and
 /// the meter, powered from that same VBUS, is often still booting then.
-pub fn caps_lines(observation: &Observation) -> Option<[[u8; 24]; 8]> {
+pub fn caps_lines(
+    observation: &Observation,
+) -> Option<[[u8; firmware_core::pd_sniff::SINK_PDO_COLUMNS]; 8]> {
     observation
         .sniff
         .filter(|sniff| sniff.caps_count > 0)
         .map(sniff_caps_lines)
 }
 
-fn sniff_caps_lines(sniff: SniffObservation) -> [[u8; 24]; 8] {
-    use firmware_core::pd_sniff::{Row, describe_pdo};
-    let mut rows = [[b' '; 24]; 8];
+fn sniff_caps_lines(
+    sniff: SniffObservation,
+) -> [[u8; firmware_core::pd_sniff::SINK_PDO_COLUMNS]; 8] {
+    use firmware_core::pd_sniff::{Row, SINK_PDO_COLUMNS};
+    let mut rows = [[b' '; SINK_PDO_COLUMNS]; 8];
     let mut head = Row::new();
     head.text(b"CHARGER OFFER  GCRC:")
         .decimal(sniff.log.goodcrc);
-    rows[0] = head.bytes;
+    rows[0][..24].copy_from_slice(&head.bytes);
     for (i, &raw) in sniff.caps[..sniff.caps_count as usize].iter().enumerate() {
-        rows[i + 1] = describe_pdo(i, raw);
+        rows[i + 1] = partner::source_row(i, raw, None, false);
     }
     rows
 }

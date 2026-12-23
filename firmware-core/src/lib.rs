@@ -9,6 +9,8 @@ pub mod cable_summary;
 pub mod calibration;
 pub mod charger_scan;
 pub mod charging_log;
+#[cfg(not(feature = "charging-logs"))]
+pub mod csv_lite;
 pub mod dcp;
 #[cfg(not(feature = "charging-logs"))]
 pub mod dips;

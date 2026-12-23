@@ -1,6 +1,7 @@
 //! Charger page: what the Source said about itself.
 
 use super::{Observation, decimal3, decimal4, hex, hex8, put};
+use firmware_core::pd_sniff::{Row, SINK_PDO_COLUMNS};
 
 /// Sections of the charger list: with a sink session the capabilities (two
 /// sections, the second often empty), the three answer sections and, for a
@@ -38,14 +39,18 @@ fn reports_battery(partner: firmware_core::pd_partner::PartnerInfo) -> bool {
 /// Section `page` of [`partner_sections`]: what the Source offers, then what
 /// it said about itself in reply to the information requests (`pd_partner`).
 /// These are the Source's claims, not measurements.
-pub fn partner_lines(observation: &Observation, page: u32) -> [[u8; 24]; 8] {
-    use firmware_core::pd_partner::Answer;
+pub fn partner_lines(observation: &Observation, page: u32) -> [[u8; SINK_PDO_COLUMNS]; 8] {
     if page < CAPABILITY_SECTIONS {
         let rows = capability_rows(observation);
-        let mut section = [[b' '; 24]; 8];
+        let mut section = [[b' '; SINK_PDO_COLUMNS]; 8];
         section.copy_from_slice(&rows[page as usize * 8..][..8]);
         return section;
     }
+    super::widen(information_rows(observation, page))
+}
+
+fn information_rows(observation: &Observation, page: u32) -> [[u8; 24]; 8] {
+    use firmware_core::pd_partner::Answer;
     let mut rows = [[b' '; 24]; 8];
     let sub = page - CAPABILITY_SECTIONS;
     let second = sub == 1;
@@ -223,18 +228,138 @@ pub const CAPABILITY_SECTIONS: u32 = 2;
 /// Where the reset cause follows the 12-character `CAPABILITIES` heading.
 const TEST_RESET_COLUMN: usize = 13;
 
+// Preserve the two decimal places of PD voltages and currents, dropping
+// only trailing zeroes. This keeps typical profiles in the large 27-cell font.
+fn number(row: &mut Row, milli: u32) {
+    if milli.is_multiple_of(1000) {
+        row.decimal(milli / 1000);
+    } else {
+        row.fixed(milli, if milli.is_multiple_of(100) { 1 } else { 2 });
+    }
+}
+
+/// Source ratings only. No requests or state changes, including in PASS.
+/// Voltage and current use milli-units, their product is in microwatts.
+pub(super) fn source_row(
+    index: usize,
+    raw: u32,
+    spr_pdp: Option<u8>,
+    marked: bool,
+) -> [u8; SINK_PDO_COLUMNS] {
+    use firmware_core::pd_spr::{Advertised, advertised};
+    let vi = |mv: u16, ma: u16| u32::from(mv) * u32::from(ma);
+    let mut left = Row::new();
+    left.decimal(index as u32 + 1).text(b" ");
+    let mut amps = Row::new();
+    let mut power = Row::new();
+    let mut range = |kind: &[u8], low: u16, high: u16| {
+        left.text(kind);
+        if low != high {
+            number(&mut left, low.into());
+            left.text(b"-");
+        }
+        number(&mut left, high.into());
+        left.text(b"V");
+    };
+    let uw = match advertised(raw) {
+        Advertised::Fixed { mv, ma } => {
+            range(b"FIX ", mv, mv);
+            number(&mut amps, ma.into());
+            Some(vi(mv, ma))
+        }
+        Advertised::Pps {
+            min_mv,
+            max_mv,
+            max_ma,
+        } => {
+            range(b"PPS ", min_mv, max_mv);
+            number(&mut amps, max_ma.into());
+            let peak = vi(max_mv, max_ma);
+            // PPS Power Limited, bit 27. The two maxima need not coexist.
+            if raw & (1 << 27) != 0 {
+                spr_pdp
+                    .filter(|&w| w != 0)
+                    .map(|w| peak.min(u32::from(w) * 1_000_000))
+            } else {
+                Some(peak)
+            }
+        }
+        Advertised::Avs {
+            min_mv,
+            max_mv,
+            ma_15v,
+            ma_20v,
+        } => {
+            range(b"AVS ", min_mv, max_mv);
+            number(&mut amps, ma_15v.into());
+            if ma_20v != 0 && ma_20v != ma_15v {
+                amps.text(b"/");
+                number(&mut amps, ma_20v.into());
+            }
+            Some(vi(15_000, ma_15v).max(vi(20_000, ma_20v)))
+        }
+        Advertised::EprAvs {
+            min_mv,
+            max_mv,
+            pdp_w,
+        } => {
+            range(b"EAVS ", min_mv, max_mv);
+            Some(u32::from(pdp_w) * 1_000_000)
+        }
+        Advertised::Other if matches!(raw >> 30, 1 | 2) => {
+            let mv = (((raw >> 20) & 1023) * 50) as u16;
+            let low = (((raw >> 10) & 1023) * 50) as u16;
+            if raw >> 30 == 1 {
+                range(b"BAT ", low, mv);
+                Some((raw & 1023) * 250_000)
+            } else {
+                range(b"VAR ", low, mv);
+                let ma = ((raw & 1023) * 10) as u16;
+                number(&mut amps, ma.into());
+                Some(vi(mv, ma))
+            }
+        }
+        Advertised::Other => {
+            left.text(b"RAW ").hex(raw, 8);
+            let mut line = [b' '; SINK_PDO_COLUMNS];
+            line[..24].copy_from_slice(&left.bytes);
+            return line;
+        }
+    };
+    if amps.column() != 0 {
+        amps.text(b"A");
+    }
+    if let Some(uw) = uw {
+        // Round once to hundredths of a watt.
+        number(&mut power, ((uw + 5000) / 10_000) * 10);
+        power.text(if marked { b"W*" } else { b"W" });
+    } else {
+        power.text(b"LIM");
+    }
+    let mut line = [b' '; SINK_PDO_COLUMNS];
+    let mut end = left.column();
+    line[..end].copy_from_slice(&left.bytes[..end]);
+    for (field, align) in [(amps, 19), (power, 26 + usize::from(marked))] {
+        let n = field.column();
+        if n > 0 {
+            end = align.max(end + 1 + n);
+            line[end - n..end].copy_from_slice(&field.bytes[..n]);
+        }
+    }
+    line
+}
+
 /// Everything the charger offers: the EPR answer once received (its first
 /// seven positions repeat the SPR offer, section 6.5.18), else the latest
 /// Source_Capabilities. A `*` marks a fixed object the answer rates above the
 /// live offer: the charger gives that current only with a 5 A cable.
-fn capability_rows(observation: &Observation) -> [[u8; 24]; 16] {
-    use firmware_core::pd_sniff::describe_pdo;
+fn capability_rows(observation: &Observation) -> [[u8; SINK_PDO_COLUMNS]; 16] {
     use firmware_core::pd_spr::EprOffer;
-    let mut rows = [[b' '; 24]; 16];
+    let mut rows = [[b' '; SINK_PDO_COLUMNS]; 16];
     put(&mut rows[0], b"CAPABILITIES");
     // How the test boot started: POWER alone is the restart's power cycle.
     if observation.cable_test {
-        crate::render::reset_names(&mut rows[0][TEST_RESET_COLUMN..], observation.reset_flags);
+        crate::render::reset_names(&mut rows[0][TEST_RESET_COLUMN..24], observation.reset_flags);
     }
     let Some(spr) = observation.spr else {
         put(&mut rows[1], b"NO PD SESSION");
@@ -255,17 +380,18 @@ fn capability_rows(observation: &Observation) -> [[u8; 24]; 16] {
             objects
         }
     };
+    let spr_pdp = match spr.partner.source_extended {
+        firmware_core::pd_partner::Answer::Value(ext) => ext.spr_pdp_w,
+        _ => None,
+    };
     let mut next = 1;
     let mut marked = false;
     for (index, &raw) in objects.iter().enumerate().filter(|(_, raw)| **raw != 0) {
-        rows[next] = describe_pdo(index, raw);
-        if live
+        let cable_only = live
             .get(index)
-            .is_some_and(|advertised| above_live(raw, advertised.raw))
-        {
-            rows[next][23] = b'*';
-            marked = true;
-        }
+            .is_some_and(|advertised| above_live(raw, advertised.raw));
+        rows[next] = source_row(index, raw, spr_pdp, cable_only);
+        marked |= cable_only;
         next += 1;
     }
     if marked {
@@ -307,12 +433,14 @@ fn capability_rows(observation: &Observation) -> [[u8; 24]; 16] {
     put(&mut rows[follow_row], follow);
     if spr.epr_state == firmware_core::pd_spr::EprState::Active {
         let last = rows.len() - 1;
-        let row = &mut rows[last];
+        let mut keep = [b' '; 24];
+        let row = &mut keep;
         put(row, b"KEEP:---- GAP:----MS");
         // Saturate counters to the four decimal columns reserved by the label.
         const DISPLAY_MAX: u16 = 9999;
         super::decimal4(row, 5, spr.epr_keep_alives.min(DISPLAY_MAX));
         super::decimal4(row, 13, spr.epr_max_silence_ms.min(DISPLAY_MAX));
+        rows[last][..24].copy_from_slice(&keep);
     }
     rows
 }

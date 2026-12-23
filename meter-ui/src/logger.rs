@@ -1,6 +1,32 @@
 use super::*;
 use firmware_core::buttons::LogFocus;
 
+#[cfg(not(feature = "charging-logs"))]
+pub fn csv_notice<D: Target>(target: &mut D, title: &str, detail: &str) {
+    notice(target, title, detail, CYAN);
+}
+
+#[cfg(not(feature = "charging-logs"))]
+pub fn csv_recording<D: Target>(target: &mut D, overview: bool) {
+    if overview {
+        text(
+            target,
+            &BOLD,
+            "REC",
+            Point::new(RIGHT - 3 * GROUP_DOT_PITCH, TITLE_BASELINE),
+            HorizontalAlignment::Right,
+            Rgb565::RED,
+        );
+    } else {
+        // The narrow header margin keeps live Graph / FFT digits unobstructed.
+        fill(
+            target,
+            Rectangle::new(Point::new(0, 5), Size::new(5, 9)),
+            Rgb565::RED,
+        );
+    }
+}
+
 pub fn draw_recording_badge<D: Target>(target: &mut D, badge: &str) {
     // Clear of the Overview tab strip on the left and group dots on the right.
     const BADGE_RIGHT: i32 = RIGHT - 3 * GROUP_DOT_PITCH;

@@ -584,6 +584,110 @@ fn three_hour_history() -> History {
     history
 }
 
+fn csv_graph(canvas: &mut Canvas) -> Result<()> {
+    use firmware_core::{
+        charging_log::{SECTOR, SECTORS},
+        csv_lite::{Disk, Recorder},
+    };
+    let mut flash = vec![[255_u8; SECTOR]; SECTORS];
+    let mut rec = Recorder::default();
+    rec.toggle(0, core::array::from_fn(|i| &flash[i][..]));
+    for i in 0..=360 {
+        if (245..=254).contains(&i) {
+            continue;
+        }
+        let ma = match i {
+            0..=20 => 20 + i * 20,
+            21..=105 => 420 + (i * 7 % 13),
+            106..=315 => 420 - (i - 105) * 17 / 10,
+            _ => 22,
+        };
+        rec.sample(u64::from(i) * 3000, 5000, ma, |j, p, words| {
+            for (dst, word) in flash[j][p..p + 8]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(words)
+            {
+                dst.copy_from_slice(&word.to_le_bytes());
+            }
+            true
+        });
+    }
+    let disk = Disk::new(core::array::from_fn(|i| &flash[i][..]));
+    ui::draw_csv_curve(
+        canvas,
+        &tabs(Tab::Graph, Level::Page, false, &mut Vec::new()),
+        &disk,
+        GraphTrace::Power,
+    );
+    Ok(())
+}
+
+fn graph_auto_mixed(canvas: &mut Canvas) -> Result<()> {
+    let mut strip = Vec::new();
+    let mut history = History::default();
+    for i in 0..=450 {
+        let ma = if i % 10 == 2 { 700 } else { 200 };
+        history.sample(
+            i * 200,
+            Some(Sample {
+                mv: 5000,
+                ma,
+                mw: u32::from(ma) * 5,
+            }),
+        );
+    }
+    ui::draw_graph(
+        canvas,
+        &tabs(Tab::Graph, Level::Tabs, false, &mut strip),
+        &history,
+        GraphView {
+            trace: GraphTrace::Power,
+            window: GraphWindow::Auto,
+            focus: None,
+            reset_hold: 0,
+        },
+        90000,
+    );
+    Ok(())
+}
+
+fn graph_auto<const SECONDS: u64>(canvas: &mut Canvas) -> Result<()> {
+    let mut strip = Vec::new();
+    let mut history = History::default();
+    for i in 0..=SECONDS * 5 {
+        let fraction = i * 1000 / (SECONDS * 5);
+        let ma = match fraction {
+            0..=49 => 30 + fraction * 10,
+            50..=330 => 530 + (i * 13 % 15),
+            331..=344 => 715,
+            _ => 530 - (fraction - 345) * 7 / 10,
+        };
+        history.sample(
+            i * 200,
+            Some(Sample {
+                mv: 5000,
+                ma: ma as u16,
+                mw: ma as u32 * 5,
+            }),
+        );
+    }
+    ui::draw_graph(
+        canvas,
+        &tabs(Tab::Graph, Level::Tabs, false, &mut strip),
+        &history,
+        GraphView {
+            trace: GraphTrace::Power,
+            window: GraphWindow::Auto,
+            focus: None,
+            reset_hold: 0,
+        },
+        SECONDS * 1000,
+    );
+    Ok(())
+}
+
 fn graph_three_hours(canvas: &mut Canvas) -> Result<()> {
     let mut strip = Vec::new();
     ui::draw_graph(
@@ -635,10 +739,16 @@ fn scope_graph(
     let mut cursors = Cursors::default();
     cursors.start();
     (cursors.a, cursors.b) = if trace == GraphTrace::Power {
-        (355, 42)
+        // Same historical blocks as in the 360-block view, now followed
+        // by 600 one-second averages instead of 20 more blocks.
+        (935, 622)
     } else {
         (120, 98)
     };
+    if focus == Some(firmware_core::buttons::GraphFocus::History) {
+        cursors.history = Some(GraphWindow::Min5);
+        cursors.a = 779;
+    }
     frozen.update(&history, window, trace, Some(cursors), now);
     let mut strip = Vec::new();
     ui::draw_scope(
@@ -688,6 +798,13 @@ fn cursor_long(canvas: &mut Canvas) -> Result<()> {
         canvas,
         GraphWindow::Hour3,
         Some(firmware_core::buttons::GraphFocus::CursorB),
+    )
+}
+fn historical_peak(canvas: &mut Canvas) -> Result<()> {
+    scope_graph(
+        canvas,
+        GraphWindow::Hour3,
+        Some(firmware_core::buttons::GraphFocus::History),
     )
 }
 fn voltage_zoom(canvas: &mut Canvas) -> Result<()> {
@@ -1043,8 +1160,8 @@ fn pd_detail(canvas: &mut Canvas, observation: Observation, passthrough: bool) {
         passthrough,
         std::iter::once(pd::lines(&observation))
             .chain(pd::startup_lines(&observation))
-            .chain(pd::caps_lines(&observation))
             .map(pd::widen)
+            .chain(pd::caps_lines(&observation))
             .chain(
                 (0..pd::port_sections(&observation))
                     .map(|section| pd::port_lines(&observation, section)),
@@ -1188,7 +1305,10 @@ fn belkin_avs(canvas: &mut Canvas) -> Result<()> {
 }
 
 /// The Charger page's sections in firmware order.
-fn charger_sections(observation: Observation, findings: Settings) -> Vec<[[u8; 24]; 8]> {
+fn charger_sections(
+    observation: Observation,
+    findings: Settings,
+) -> Vec<[[u8; ui::WIDE_COLUMNS]; 8]> {
     let partner = pd::partner_sections(&observation);
     let offer = partner.min(pd::CAPABILITY_SECTIONS);
     let qc = findings.qc_findings;
@@ -1196,13 +1316,16 @@ fn charger_sections(observation: Observation, findings: Settings) -> Vec<[[u8; 2
         .map(|section| pd::partner_lines(&observation, section))
         .chain(
             (0..ui::qc_charger_sections(qc))
-                .map(|section| ui::qc_charger_lines(qc, QcMode::Pd, section)),
+                .map(|section| pd::widen(ui::qc_charger_lines(qc, QcMode::Pd, section))),
         )
-        .chain([
-            ui::scp_charger_lines(findings.scp_findings, findings.scp_ratings, None),
-            ui::fcp_charger_lines(findings.fcp_findings, None, None),
-            ui::afc_charger_lines(findings.afc_findings, None),
-        ])
+        .chain(
+            [
+                ui::scp_charger_lines(findings.scp_findings, findings.scp_ratings, None),
+                ui::fcp_charger_lines(findings.fcp_findings, None, None),
+                ui::afc_charger_lines(findings.afc_findings, None),
+            ]
+            .map(pd::widen),
+        )
         .chain((offer..partner).map(|section| pd::partner_lines(&observation, section)))
         .collect()
 }
@@ -1352,6 +1475,17 @@ fn firmware_version() -> Result<&'static str> {
 /// interval being changed at 30 s.
 fn settings(canvas: &mut Canvas) -> Result<()> {
     settings_for::<true>(canvas)
+}
+
+fn help(canvas: &mut Canvas, page: firmware_core::buttons::ShortcutPage) {
+    ui::draw_settings_for::<false>(
+        canvas,
+        &Header::Settings,
+        Settings::default(),
+        SettingsFocus::Shortcuts(page),
+        settings_store::Status::Saved,
+        0,
+    );
 }
 
 fn settings_for<const LOGS: bool>(canvas: &mut Canvas) -> Result<()> {
@@ -1514,6 +1648,7 @@ fn main() -> Result<()> {
         ("cursor_a", cursor_a),
         ("cursor_b", cursor_b),
         ("cursor_3h", cursor_long),
+        ("historical_peak", historical_peak),
         ("voltage_zoom", voltage_zoom),
         ("voltage_dips", voltage_dips),
         ("fft_peak", fft_peak),
@@ -1521,6 +1656,10 @@ fn main() -> Result<()> {
         ("graph_30s", graph_thirty_seconds),
         ("graph_2h", graph_two_hours),
         ("graph_3h", graph_three_hours),
+        ("csv_graph", csv_graph),
+        ("graph_auto_mixed", graph_auto_mixed),
+        ("graph_auto", graph_auto::<2244>),
+        ("graph_auto_long", graph_auto::<7199>),
         ("stats_screen", stats),
         ("ripple_screen", ripple),
         ("ripple_edit", ripple_edit),
@@ -1559,6 +1698,17 @@ fn main() -> Result<()> {
         ("recording_overview_screen", recording_overview),
         ("pd_sniff_screen", pd_sniff),
     ];
+    if !logs {
+        for page in firmware_core::buttons::ShortcutPage::ALL {
+            let mut canvas = Canvas::new();
+            help(&mut canvas, page);
+            save(
+                &directory,
+                &format!("shortcuts_{:02}", page as u8 + 1),
+                &canvas,
+            )?;
+        }
+    }
     for &(name, draw) in pages {
         if logs
             && matches!(
@@ -1566,6 +1716,8 @@ fn main() -> Result<()> {
                 "cursor_a"
                     | "cursor_b"
                     | "cursor_3h"
+                    | "historical_peak"
+                    | "csv_graph"
                     | "voltage_zoom"
                     | "voltage_dips"
                     | "fft_peak"
@@ -1590,6 +1742,143 @@ mod tests {
     use firmware_core::settings::ScpFindings;
     use firmware_core::snapshot::{NOT_DETAIL, SCROLLING, Saved, Snapshot};
     use pd_protocol::{pd_partner::Answer, pd_port::Identity};
+
+    fn compact(row: &[u8]) -> String {
+        std::str::from_utf8(row)
+            .unwrap()
+            .split_ascii_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn source_power_belkin_large_and_aligned() {
+        let obs = charger_scan(
+            &[
+                fixed(5000, 3000),
+                fixed(9000, 3000),
+                fixed(12000, 3000),
+                fixed(15000, 3000),
+                fixed(20000, 2250),
+                0xe004_b000,
+                pps(5000, 16000, 2800),
+            ],
+            None,
+        );
+        let rows = pd::partner_lines(&obs, 0);
+        for (row, want) in rows[1..].iter().zip([
+            "1 FIX 5V 3A 15W",
+            "2 FIX 9V 3A 27W",
+            "3 FIX 12V 3A 36W",
+            "4 FIX 15V 3A 45W",
+            "5 FIX 20V 2.25A 45W",
+            "6 AVS 9-15V 3A 45W",
+            "7 PPS 5-16V 2.8A 44.8W",
+        ]) {
+            assert_eq!(compact(row), want);
+            assert_eq!(row[25], b'W');
+            assert!(row[26..].iter().all(|&b| b == b' '));
+        }
+    }
+
+    #[test]
+    fn source_power_uses_both_avs_bands_and_epr_rating() {
+        let obs = charger_scan(
+            &[
+                fixed(5000, 3000),
+                avs(3000, 2000),
+                avs(3000, 3250),
+                avs(3000, 3000),
+            ],
+            Some(0xd000_0000 | (480 << 17) | (150 << 8) | 140),
+        );
+        let rows = pd::partner_lines(&obs, 0);
+        assert_eq!(compact(&rows[2]), "2 AVS 9-20V 3/2A 45W");
+        assert_eq!(compact(&rows[3]), "3 AVS 9-20V 3/3.25A 65W");
+        assert_eq!(compact(&rows[4]), "4 AVS 9-20V 3A 60W");
+        assert_eq!(compact(&rows[5]), "8 EAVS 15-48V 140W");
+    }
+
+    #[test]
+    fn source_power_limited_pps_needs_a_real_rating() {
+        use pd_protocol::pd_partner::SourceExtended;
+        let limited = 1 << 27;
+        let mut obs = charger_scan(
+            &[
+                fixed(5000, 3000),
+                pps(3300, 11000, 5000) | limited,
+                pps(3300, 11000, 2200) | limited,
+                pps(3300, 11000, 5000),
+            ],
+            None,
+        );
+        assert_eq!(
+            compact(&pd::partner_lines(&obs, 0)[2]),
+            "2 PPS 3.3-11V 5A LIM"
+        );
+        let mut data = [0; 24];
+        for pdp in [0, 45] {
+            data[23] = pdp;
+            obs.spr.as_mut().unwrap().partner.source_extended =
+                Answer::Value(SourceExtended::decode(&data).unwrap());
+            let rows = pd::partner_lines(&obs, 0);
+            if pdp == 0 {
+                assert!(compact(&rows[2]).ends_with("LIM"));
+                continue;
+            }
+            assert_eq!(compact(&rows[2]), "2 PPS 3.3-11V 5A 45W");
+            assert_eq!(compact(&rows[3]), "3 PPS 3.3-11V 2.2A 24.2W");
+            assert_eq!(compact(&rows[4]), "4 PPS 3.3-11V 5A 55W");
+        }
+    }
+
+    #[test]
+    fn source_power_keeps_the_cable_warning_and_second_page() {
+        let mut obs = charger_scan(&[fixed(5000, 3000), fixed(20000, 3000)], None);
+        let mut objects = [fixed(20000, 5000); EPR_OBJECTS];
+        objects[0] = fixed(5000, 3000);
+        objects[10] = fixed(48000, 5000);
+        obs.spr.as_mut().unwrap().epr_offer = EprOffer::Received(objects);
+        let rows = pd::partner_lines(&obs, 0);
+        assert_eq!(compact(&rows[2]), "2 FIX 20V 5A 100W*");
+        let more = pd::partner_lines(&obs, 1);
+        assert_eq!(compact(&more[3]), "11 FIX 48V 5A 240W");
+        assert_eq!(compact(&more[4]), "* ONLY WITH 5A CABLE");
+    }
+
+    #[test]
+    fn source_power_passive_and_unusual_profiles() {
+        let mut obs = sniffing();
+        let sniff = obs.sniff.as_mut().unwrap();
+        sniff.caps[0] = fixed(5050, 3250);
+        sniff.caps[1] = 0x8000_0000 | (240 << 20) | (100 << 10) | 250;
+        sniff.caps[2] = 0x4000_0000 | (240 << 20) | (100 << 10) | 101;
+        sniff.caps[3] = 0xf000_1234;
+        sniff.caps[4] = pps(3300, 21000, 5000) | (1 << 27);
+        let rows = pd::caps_lines(&obs).unwrap();
+        assert_eq!(compact(&rows[1]), "1 FIX 5.05V 3.25A 16.41W");
+        assert_eq!(compact(&rows[2]), "2 VAR 5-12V 2.5A 30W");
+        assert_eq!(compact(&rows[3]), "3 BAT 5-12V 25.25W");
+        assert_eq!(compact(&rows[4]), "4 RAW F0001234");
+        assert_eq!(compact(&rows[5]), "5 PPS 3.3-21V 5A LIM");
+        assert_eq!(compact(&rows[6]), "6 PPS 3.3-21V 5A 105W");
+    }
+
+    #[test]
+    fn source_power_long_fields_fit_even_at_wire_limits() {
+        let mut obs = charger_scan(&[fixed(5000, 3000)], None);
+        for kind in 0..16u32 {
+            let raw = (kind << 28) | 0x0fff_fbff;
+            obs.spr.as_mut().unwrap().epr_offer = EprOffer::Received([raw; EPR_OBJECTS]);
+            let rows = pd::partner_lines(&obs, 1);
+            let line = compact(&rows[3]);
+            assert!(line.starts_with("11 "));
+            assert!(
+                line.ends_with('W') || line.ends_with("LIM") || line.contains("RAW "),
+                "{line}"
+            );
+        }
+    }
 
     #[test]
     fn large_text_has_six_rows_and_a_reachable_last_profile() {
@@ -1655,6 +1944,97 @@ mod tests {
         );
     }
 
+    // Count work, not host wall time. Compare an AUTO selector frame after
+    // three hours with the same trace after wrap, including spikes and gaps.
+    #[test]
+    fn auto_selector_redraw_work() {
+        use embedded_graphics::prelude::*;
+        use firmware_core::buttons::GraphFocus;
+        struct Counted(Canvas, usize);
+        impl OriginDimensions for Counted {
+            fn size(&self) -> Size {
+                self.0.size()
+            }
+        }
+        impl ui::Target for Counted {
+            fn background(&self, index: usize) -> Rgb565 {
+                self.0.0[index]
+            }
+            fn snapshot(&mut self) -> Option<&mut Snapshot> {
+                None
+            }
+        }
+        impl DrawTarget for Counted {
+            type Color = Rgb565;
+            type Error = std::convert::Infallible;
+            fn draw_iter<I: IntoIterator<Item = Pixel<Rgb565>>>(
+                &mut self,
+                pixels: I,
+            ) -> Result<(), Self::Error> {
+                self.0
+                    .draw_iter(pixels.into_iter().inspect(|_| self.1 += 1))
+            }
+        }
+        for steady in [true, false] {
+            let mut h = History::default();
+            for i in 0..=56004u64 {
+                let ms = i * 200;
+                let mv = if steady { 5000 } else { 4990 + (i % 21) as u16 };
+                let ma = if steady {
+                    1000
+                } else if i % 23 == 1 {
+                    2800
+                } else {
+                    300 + (i % 151) as u16
+                };
+                h.sample(
+                    ms,
+                    (steady || i % 250 < 230).then_some(Sample {
+                        mv,
+                        ma,
+                        mw: u32::from(mv) * u32::from(ma) / 1000,
+                    }),
+                );
+                if ![300, 3000, 54000, 56004].contains(&i) {
+                    continue;
+                }
+                for (trace, zoom) in [
+                    (GraphTrace::Power, false),
+                    (GraphTrace::Current, false),
+                    (GraphTrace::Voltage, false),
+                    (GraphTrace::Voltage, true),
+                ] {
+                    let mut target = Counted(Canvas::new(), 0);
+                    let mut strip = Vec::new();
+                    ui::draw_scope(
+                        &mut target,
+                        &tabs(Tab::Graph, Level::Page, false, &mut strip),
+                        &h,
+                        GraphView {
+                            trace,
+                            window: GraphWindow::Auto,
+                            focus: Some(GraphFocus::Trace),
+                            reset_hold: 0,
+                        },
+                        ms,
+                        ui::GraphTools {
+                            live: h.live(),
+                            zoom,
+                            cursors: None,
+                        },
+                    );
+                    // A dense flat trace used to submit ~89k pixels in this
+                    // selector. These fixtures fit under one screen of writes.
+                    assert!(
+                        (1..=240 * 135).contains(&target.1),
+                        "{steady} {i} {trace:?} {zoom}: {}",
+                        target.1
+                    );
+                }
+            }
+        }
+    }
+
     fn moving_voltage(history: &History, window: GraphWindow, ms: u64) -> Canvas {
         let mut canvas = Canvas::new();
         let mut strip = Vec::new();
@@ -1671,6 +2051,64 @@ mod tests {
             ms,
         );
         canvas
+    }
+
+    #[test]
+    fn auto_keeps_the_first_peak_at_the_left_edge_across_ring_transitions() {
+        let mut h = History::default();
+        let yellow = Rgb565::new(31, 58, 4);
+        for i in 0..=54_000 {
+            let ms = i * 200 + 1791;
+            let mv = if i < 2 { 15000 } else { 5000 };
+            h.sample(
+                ms,
+                Some(Sample {
+                    mv,
+                    ma: 1000,
+                    mw: mv.into(),
+                }),
+            );
+            if [
+                10, 149, 150, 151, 298, 299, 300, 301, 304, 305, 306, 600, 1500, 2999, 3000, 3001,
+                3005, 3149, 3150, 9000, 18_000, 36_000, 53_999, 54_000,
+            ]
+            .contains(&i)
+            {
+                let canvas = moving_voltage(&h, GraphWindow::Auto, ms);
+                assert!(
+                    (38..90).any(|y| canvas.0[y * 240 + 4] == yellow),
+                    "first peak at {i}"
+                );
+                assert!(
+                    (38..134).any(|y| canvas.0[y * 240 + 233] == yellow),
+                    "last point at {i}"
+                );
+            }
+        }
+        assert!(h.auto_span().rolling());
+        h.sample(
+            10_801_991,
+            Some(Sample {
+                mv: 15000,
+                ma: 1000,
+                mw: 15000,
+            }),
+        );
+        let auto = moving_voltage(&h, GraphWindow::Auto, 10_801_991);
+        assert!((38..90).any(|y| auto.0[y * 240 + 233] == yellow));
+    }
+
+    #[test]
+    fn auto_reports_elapsed_time_and_caps_at_three_hours() {
+        for (page, label) in [
+            (graph_auto::<47> as Draw, "AUTO 47s"),
+            (graph_auto::<2244>, "AUTO 37m24s"),
+            (graph_auto::<7199>, "AUTO 1h59m59s"),
+            (graph_auto::<11000>, "AUTO 3h0m0s"),
+        ] {
+            let text = drawn_text(page, 0);
+            assert!(text.contains(label), "{text}");
+        }
     }
 
     #[test]
@@ -1714,6 +2152,41 @@ mod tests {
     }
 
     #[test]
+    fn expanding_to_three_hours_keeps_the_initial_low_segment() {
+        let mut history = History::default();
+        for s in 0..=600 {
+            let mv = if s < 15 { 5000 } else { 15000 };
+            history.sample(
+                s * 1000,
+                Some(Sample {
+                    mv,
+                    ma: 1000,
+                    mw: u32::from(mv),
+                }),
+            );
+        }
+        let yellow = Rgb565::new(31, 58, 4);
+        for (window, first) in [
+            (GraphWindow::Min10, 4),
+            (GraphWindow::Min30, 157),
+            (GraphWindow::Hour1, 195),
+            (GraphWindow::Hour2, 214),
+            (GraphWindow::Hour3, 221),
+        ] {
+            let canvas = moving_voltage(&history, window, 600000);
+            let row = &canvas.0[110 * 240..111 * 240];
+            // A steep edge is stroked a second time one pixel to the left.
+            assert_eq!(row[first], yellow, "{window:?}");
+            assert!(!row[..first - 1].contains(&yellow));
+            // In hourly views both levels can occupy one column.
+            if window.seconds() <= 1800 {
+                assert!(row[first + 1..first + 8].contains(&yellow));
+            }
+            assert!(canvas.0[62 * 240 + first..62 * 240 + first + 9].contains(&yellow));
+        }
+    }
+
+    #[test]
     fn compressed_columns_retain_short_dips_and_highs() {
         let mut history = History::default();
         for second in 0..=600 {
@@ -1742,18 +2215,29 @@ mod tests {
         // 45 W at the start, then a 37.5 W peak, on a 50 W axis.
         assert!(canvas.0[48 * 240 + 4..48 * 240 + 10].contains(&green));
         assert!(canvas.0[62 * 240 + 102..62 * 240 + 110].contains(&green));
-        // Last 30 s start at 108 mA (1.620 W). The plot shows that
-        // bucket's maximum, even though NOW has tapered to 101 mA.
+        // The last 30 s start at 108 mA (1.620 W) and end at 101 mA.
+        // Even at 3 h the plot now retains the entire taper.
+        let history = three_hour_history();
         assert_eq!(
-            three_hour_history()
+            history
                 .recent(GraphWindow::Hour3)
-                .last()
+                .nth(GraphWindow::Hour3.points() - 30)
                 .flatten()
                 .unwrap()
                 .mw,
             1620
         );
-        assert!(canvas.0[130 * 240 + 233] == green);
+        assert_eq!(
+            history
+                .recent(GraphWindow::Hour3)
+                .last()
+                .flatten()
+                .unwrap()
+                .mw,
+            1515
+        );
+        // 1.515 W on a 50 W axis rises two pixels above y=133.
+        assert_eq!(canvas.0[131 * 240 + 233], green);
     }
 
     /// Columns of header ink above the plot: muted scale and window text,
@@ -2154,7 +2638,46 @@ mod tests {
     }
 
     #[test]
-    fn lite_menu_fits_five_rows_and_has_no_recorder() {
+    fn guide_has_four_readable_rows_per_page_and_distinct_boot_chords() {
+        use firmware_core::buttons::ShortcutPage;
+        for page in ShortcutPage::ALL {
+            let mut canvas = Canvas::new();
+            let mut snapshot = Box::new(Snapshot::EMPTY);
+            snapshot.start(NOT_DETAIL, 1 << 2, 0, 1, "test");
+            snapshot.keep_text();
+            canvas.1 = Some(snapshot);
+            help(&mut canvas, page);
+            let raw: Vec<u8> = canvas
+                .1
+                .take()
+                .unwrap()
+                .chunks(256)
+                .flatten()
+                .copied()
+                .collect();
+            let saved = Saved::parse(&raw).unwrap();
+            let labels: Vec<_> = saved.texts().map(|t| t.text).collect();
+            assert_eq!(labels.len(), 12, "{page:?}");
+            assert_eq!(labels[0], b"SHORTCUTS");
+            assert_eq!(
+                labels[1],
+                format!("{}/{}", page as u8 + 1, ShortcutPage::ALL.len()).as_bytes()
+            );
+            assert!(labels[11].ends_with(b"BACK exit"));
+            for pair in labels[3..11].as_chunks::<2>().0 {
+                assert!(pair[0].len() + pair[1].len() <= 26, "{page:?}");
+            }
+            if page == ShortcutPage::Graph {
+                assert!(labels.contains(&b"History".as_slice()));
+            }
+            if page == ShortcutPage::Usb {
+                assert!(labels.contains(&b"Erase prompt".as_slice()));
+            }
+        }
+    }
+
+    #[test]
+    fn lite_menu_fits_shortcuts_below_calibration() {
         let mut canvas = Canvas::new();
         let mut snapshot = Box::new(Snapshot::EMPTY);
         snapshot.start(NOT_DETAIL, 1 << 2, 0, 1, "test");
@@ -2175,10 +2698,11 @@ mod tests {
             .filter(|t| t.x == 22)
             .map(|t| (t.y, t.text))
             .collect();
-        assert_eq!(rows.len(), 5);
+        assert_eq!(rows.len(), 6);
         assert_eq!(rows[0].1, b"BRIGHTNESS");
         assert_eq!(rows[4].1, b"CALIBRATION");
-        assert_eq!(rows[4].0, 115);
+        assert_eq!(rows[5].1, b"SHORTCUTS");
+        assert_eq!(rows[5].0, 115);
         assert!(!saved.texts().any(|t| t.text == b"CHARGING LOGS"));
     }
 
@@ -2386,6 +2910,136 @@ mod tests {
         ripple_fft(&mut fft).unwrap();
         assert!(fft.0[55 * 240..100 * 240].contains(&bars));
         assert!(!fft.0[55 * 240..100 * 240].contains(&trace));
+    }
+
+    #[test]
+    fn saved_csv_curve_has_a_gap_and_empty_recording_has_instructions() {
+        let mut canvas = Canvas::new();
+        csv_graph(&mut canvas).unwrap();
+        let green = canvas.0[38 * 240 + 4]; // horizontal grid
+        assert_ne!(green, Rgb565::BLACK);
+        let watts = Rgb565::new(10, 62, 10);
+        let points = |x: usize| (39..114).any(|y| canvas.0[y * 240 + x] == watts);
+        assert!(points(157));
+        assert!(!points(163));
+        assert!(points(168));
+        let disk = firmware_core::csv_lite::Disk::new(core::array::from_fn(|_| &[][..]));
+        let mut canvas = Canvas::new();
+        let mut snapshot = Box::new(Snapshot::EMPTY);
+        snapshot.start(NOT_DETAIL, 0, 0, 1, "test");
+        canvas.1 = Some(snapshot);
+        ui::draw_csv_curve(
+            &mut canvas,
+            &tabs(Tab::Graph, Level::Page, false, &mut Vec::new()),
+            &disk,
+            GraphTrace::Voltage,
+        );
+        let raw: Vec<u8> = canvas
+            .1
+            .take()
+            .unwrap()
+            .chunks(256)
+            .flatten()
+            .copied()
+            .collect();
+        let saved = Saved::parse(&raw).unwrap();
+        assert!(saved.texts().any(|t| t.text == b"NO SAVED CSV"));
+    }
+
+    #[test]
+    fn auto_history_marks_the_frozen_resolution_and_measures_across_the_join() {
+        use firmware_core::{
+            buttons::GraphFocus,
+            power_history::{Cursors, Frozen},
+        };
+        let mut h = History::default();
+        for i in 0..=3013 {
+            h.sample(
+                i * 200,
+                Some(Sample {
+                    mv: 5000,
+                    ma: 200,
+                    mw: 1000,
+                }),
+            );
+        }
+        let mut f = Frozen::default();
+        let mut p = Cursors::default();
+        p.start();
+        p.history = Some(GraphWindow::Min1);
+        f.update(&h, GraphWindow::Auto, GraphTrace::Power, Some(p), 602600);
+        h.sample(655000, None);
+        for (focus, slot, expected) in [
+            (GraphFocus::History, 303, "-1m0.6s  200ms/pt  OK zoom"),
+            (GraphFocus::History, 304, "-1m1.6s  1s/pt  OK zoom"),
+            (GraphFocus::History, 844, "-10m2.6s  30s/pt  OK zoom"),
+            (GraphFocus::CursorB, 302, "dt 1.2s  B-A +0.000W"),
+        ] {
+            p.a = slot;
+            p.b = 304;
+            let mut canvas = Canvas::new();
+            let mut snapshot = Box::new(Snapshot::EMPTY);
+            snapshot.start(NOT_DETAIL, 0, 0, 1, "test");
+            canvas.1 = Some(snapshot);
+            ui::draw_scope(
+                &mut canvas,
+                &tabs(Tab::Graph, Level::Page, false, &mut Vec::new()),
+                &h,
+                GraphView {
+                    trace: GraphTrace::Power,
+                    window: GraphWindow::Auto,
+                    focus: Some(focus),
+                    reset_hold: 0,
+                },
+                655000,
+                ui::GraphTools {
+                    live: h.live(),
+                    zoom: false,
+                    cursors: Some((&f, p)),
+                },
+            );
+            let raw: Vec<u8> = canvas
+                .1
+                .take()
+                .unwrap()
+                .chunks(256)
+                .flatten()
+                .copied()
+                .collect();
+            let saved = Saved::parse(&raw).unwrap();
+            assert!(
+                saved.texts().any(|t| t.text == expected.as_bytes()),
+                "{expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn historical_peak_stays_under_the_marker_and_shows_its_own_scale() {
+        // Inspect the original snapshot since the PC viewer strips footers.
+        let mut canvas = Canvas::new();
+        let mut snapshot = Box::new(Snapshot::EMPTY);
+        snapshot.start(NOT_DETAIL, 0, 0, 1, "test");
+        canvas.1 = Some(snapshot);
+        historical_peak(&mut canvas).unwrap();
+        let raw: Vec<u8> = canvas
+            .1
+            .take()
+            .unwrap()
+            .chunks(256)
+            .flatten()
+            .copied()
+            .collect();
+        let saved = Saved::parse(&raw).unwrap();
+        for expected in ["HIST 37.500W", "5min", "-1h39m59s  30s/pt  OK zoom"] {
+            assert!(
+                saved.texts().any(|t| t.text == expected.as_bytes()),
+                "{expected}"
+            );
+        }
+        let white = Rgb565::new(30, 61, 30);
+        assert_eq!(canvas.0[38 * 240 + 118], white);
+        assert_eq!(canvas.0[59 * 240 + 118], white);
     }
 
     #[test]

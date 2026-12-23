@@ -156,7 +156,10 @@ impl Page {
         }
         !matches!(
             self,
-            Self::Groups(_) | Self::Tabs(_) | Self::Open(Open::Ripple(RippleFocus::Capture))
+            Self::Groups(_)
+                | Self::Tabs(_)
+                | Self::Open(Open::Ripple(RippleFocus::Capture))
+                | Self::Settings(SettingsFocus::Shortcuts(_))
         )
     }
 }
@@ -534,6 +537,10 @@ pub enum GraphFocus {
     CursorA,
     #[cfg(not(feature = "charging-logs"))]
     CursorB,
+    #[cfg(not(feature = "charging-logs"))]
+    History,
+    #[cfg(not(feature = "charging-logs"))]
+    Csv(GraphTrace),
 }
 
 /// What Left/Right change on the open ripple tab, in OK's order.
@@ -749,6 +756,40 @@ pub enum SettingsFocus {
     /// The calibration steps run; Back cancels them.
     Calibrate(Wizard),
     Logs(LogFocus),
+    Shortcuts(ShortcutPage),
+}
+
+/// Order is shared by the pager, its counter and the simulator gallery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShortcutPage {
+    Graph,
+    Cursors,
+    History,
+    Csv,
+    Stats,
+    Resets,
+    Ripple,
+    Fft,
+    Info,
+    Usb,
+}
+
+impl ShortcutPage {
+    pub const ALL: [Self; 10] = [
+        Self::Graph,
+        Self::Cursors,
+        Self::History,
+        Self::Csv,
+        Self::Stats,
+        Self::Resets,
+        Self::Ripple,
+        Self::Fft,
+        Self::Info,
+        Self::Usb,
+    ];
+    fn step(self, forward: bool) -> Self {
+        cycle(&Self::ALL, self as usize, forward)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -787,6 +828,7 @@ impl SettingsFocus {
             Self::TimerMode => Item::TimerMode,
             Self::Calibrate(_) => Item::Calibration,
             Self::Logs(_) => Item::ChargingLogs,
+            Self::Shortcuts(_) => Item::Shortcuts,
         }
     }
 }
@@ -1018,6 +1060,8 @@ pub struct Input {
     /// shows.
     pub reset_hold: u8,
     pub logs_clear: u8,
+    /// Volatile toggle event. Never persist or auto-resume Lite recording.
+    pub csv_toggle: u8,
     /// Snapshot request counter: the meter task saves the shown page when
     /// it changes.
     pub snapshot: u8,
@@ -1114,6 +1158,15 @@ pub struct Navigation<const LOGS: bool = true> {
     ok_long: bool,
     log_shortcut: u8,
     snapshot_shortcut: u8,
+    help_chord: bool,
+    #[cfg(not(feature = "charging-logs"))]
+    csv_shortcut: u8,
+    #[cfg(not(feature = "charging-logs"))]
+    history_limit: u16,
+    #[cfg(not(feature = "charging-logs"))]
+    auto_seconds: u16,
+    #[cfg(not(feature = "charging-logs"))]
+    auto_fast: u16,
     /// A sink session runs, so the PD and PPS pages can select.
     selectable: bool,
     /// The meter's plug sits in the charger, and whether this boot runs the
@@ -1141,6 +1194,25 @@ impl Navigation {
 }
 
 impl<const LOGS: bool> Navigation<LOGS> {
+    #[cfg(not(feature = "charging-logs"))]
+    pub fn set_auto_seconds(&mut self, seconds: u16) {
+        self.auto_seconds = seconds;
+    }
+
+    #[cfg(not(feature = "charging-logs"))]
+    pub fn set_auto_fast(&mut self, fast: u16) {
+        self.auto_fast = fast;
+    }
+    #[cfg(not(feature = "charging-logs"))]
+    pub fn set_history_limit(&mut self, limit: u16) {
+        self.history_limit = limit.min(GraphWindow::Auto.points() as u16 - 1);
+        let pos = &mut self.input.cursors;
+        if pos.history.is_some() {
+            pos.a = pos.a.min(self.history_limit);
+            pos.b = pos.b.min(self.history_limit);
+        }
+    }
+
     /// Match the settings page and the shortcuts to the compiled firmware.
     pub fn for_build(page: Page, settings: Settings) -> Self {
         let mut navigation = Self::default();
@@ -1434,13 +1506,42 @@ impl<const LOGS: bool> Navigation<LOGS> {
     // Consume both chords in Lite as well: releasing the old snapshot
     // shortcut must not turn into a separate OK or Right on a trigger page.
     fn log_shortcut(&mut self, raw: u8) -> u8 {
+        // Consume a partial release even after switching into the saved view.
+        #[cfg(not(feature = "charging-logs"))]
+        let raw = if !LOGS && (self.input.page == Page::Tabs(Tab::Graph) || self.csv_shortcut != 0)
+        {
+            let (remaining, open) = self.chord(raw, OK | LEFT, |nav| &mut nav.csv_shortcut);
+            if open {
+                self.input.page = Page::Open(Open::Graph(GraphFocus::Csv(self.input.graph_trace)));
+            }
+            remaining
+        } else {
+            raw
+        };
         let (raw, fired) = self.chord(raw, LOG_CHORD, |nav| &mut nav.log_shortcut);
         if LOGS && fired {
             self.input.settings.log_enabled = !self.input.settings.log_enabled;
+        } else if fired {
+            // The saved curve is strictly read-only, even for the record chord.
+            #[cfg(not(feature = "charging-logs"))]
+            if !matches!(self.input.page, Page::Open(Open::Graph(GraphFocus::Csv(_)))) {
+                self.input.csv_toggle = self.input.csv_toggle.wrapping_add(1);
+            }
+            #[cfg(feature = "charging-logs")]
+            {
+                self.input.csv_toggle = self.input.csv_toggle.wrapping_add(1);
+            }
         }
         let (raw, fired) = self.chord(raw, SNAPSHOT_CHORD, |nav| &mut nav.snapshot_shortcut);
         if LOGS && fired {
             self.input.snapshot = self.input.snapshot.wrapping_add(1);
+        }
+        #[cfg(not(feature = "charging-logs"))]
+        if !LOGS && fired && self.input.page == Page::Tabs(Tab::Graph) {
+            self.input.cursors.start();
+            let span = self.input.graph_window.resolve(self.auto_seconds);
+            self.input.cursors.history = Some(if span.fast() { GraphWindow::Min1 } else { span });
+            self.input.page = Page::Open(Open::Graph(GraphFocus::History));
         }
         raw
     }
@@ -1493,7 +1594,21 @@ impl<const LOGS: bool> Navigation<LOGS> {
             self.confirm_log_clear(raw_pressed);
             return (self.input, None);
         }
-        let raw_pressed = self.log_shortcut(raw_pressed);
+        // The guide is read-only. Trying a chord must neither record nor
+        // advance a page when its buttons are released one at a time.
+        let raw_pressed = if matches!(page_before, Page::Settings(SettingsFocus::Shortcuts(_))) {
+            if self.help_chord || raw_pressed.count_ones() > 1 {
+                self.help_chord = raw_pressed != 0;
+                self.debounce = Debounced::default();
+                self.ok_held = 0;
+                self.ok_long = false;
+                0
+            } else {
+                raw_pressed
+            }
+        } else {
+            self.log_shortcut(raw_pressed)
+        };
         let before = self.debounce.stable();
         let after = self.debounce.update(raw_pressed, DEFAULT_THRESHOLD);
         let rising = after & !before;
@@ -1666,6 +1781,17 @@ impl<const LOGS: bool> Navigation<LOGS> {
             if matches!(focus, GraphFocus::Trace | GraphFocus::Window) {
                 self.input.cursors.start();
                 self.input.page = Page::Open(Open::Graph(GraphFocus::CursorA));
+            } else if focus == GraphFocus::History {
+                self.input.page = Page::Open(Open::Graph(GraphFocus::CursorA));
+            } else if focus == GraphFocus::CursorA
+                && !self.input.graph_window.resolve(self.auto_seconds).fast()
+            {
+                self.input
+                    .cursors
+                    .history
+                    .get_or_insert(self.input.graph_window.resolve(self.auto_seconds));
+                self.input.cursors.a = self.input.cursors.a.min(self.history_limit);
+                self.input.page = Page::Open(Open::Graph(GraphFocus::History));
             }
             return Some(None);
         }
@@ -1822,6 +1948,7 @@ impl<const LOGS: bool> Navigation<LOGS> {
                 input.settings.step_energy_memory(forward)
             }
             Page::Settings(SettingsFocus::TimerMode) => input.settings.toggle_timer_mode(),
+            Page::Settings(SettingsFocus::Shortcuts(page)) => *page = page.step(forward),
             Page::Settings(SettingsFocus::Calibrate(wizard)) => wizard.step(forward, repeat),
             Page::Settings(SettingsFocus::Logs(focus)) => {
                 *focus = if *focus == LogFocus::Recording {
@@ -1917,13 +2044,34 @@ impl<const LOGS: bool> Navigation<LOGS> {
                 input.ripple_hold = !input.ripple_hold;
             }
             #[cfg(not(feature = "charging-logs"))]
-            Page::Open(Open::Graph(focus @ (GraphFocus::CursorA | GraphFocus::CursorB))) => {
-                input.cursors.move_by(
-                    input.graph_window,
-                    *focus == GraphFocus::CursorB,
-                    forward,
-                    repeat,
-                );
+            Page::Open(Open::Graph(GraphFocus::Csv(trace))) => {
+                let all = GraphTrace::ALL;
+                let index = all.iter().position(|t| t == trace).unwrap_or_default();
+                *trace = cycle(&all, index, forward);
+            }
+            #[cfg(not(feature = "charging-logs"))]
+            Page::Open(Open::Graph(
+                focus @ (GraphFocus::History | GraphFocus::CursorA | GraphFocus::CursorB),
+            )) => {
+                let second = *focus == GraphFocus::CursorB;
+                if input.cursors.history.is_some() {
+                    let fast = if input.graph_window == GraphWindow::Auto {
+                        self.auto_fast
+                    } else {
+                        0
+                    };
+                    input
+                        .cursors
+                        .pan_with_tail(second, forward, repeat, self.history_limit, fast);
+                } else {
+                    input
+                        .cursors
+                        .move_by(input.graph_window, second, forward, repeat);
+                    if input.graph_window == GraphWindow::Auto {
+                        input.cursors.a = input.cursors.a.min(self.history_limit);
+                        input.cursors.b = input.cursors.b.min(self.history_limit);
+                    }
+                }
             }
             #[cfg(not(feature = "charging-logs"))]
             Page::Open(Open::Graph(GraphFocus::Trace)) => {
@@ -1996,6 +2144,16 @@ impl<const LOGS: bool> Navigation<LOGS> {
             Page::Open(Open::Graph(GraphFocus::CursorA)) => {
                 input.cursors.b = input.cursors.a;
                 (Page::Open(Open::Graph(GraphFocus::CursorB)), None)
+            }
+            #[cfg(not(feature = "charging-logs"))]
+            Page::Open(Open::Graph(GraphFocus::CursorB)) if input.cursors.history.is_some() => {
+                input.cursors.a = input.cursors.b;
+                (Page::Open(Open::Graph(GraphFocus::History)), None)
+            }
+            #[cfg(not(feature = "charging-logs"))]
+            page @ Page::Open(Open::Graph(GraphFocus::History)) => {
+                input.cursors.zoom_in();
+                (page, None)
             }
             Page::Tabs(Tab::Graph) => (Page::Open(Open::Graph(GraphFocus::Trace)), None),
             Page::Open(Open::Graph(GraphFocus::Trace)) => {
@@ -2142,6 +2300,7 @@ impl<const LOGS: bool> Navigation<LOGS> {
                         SettingsFocus::Calibrate(Wizard::new(input.settings.calibration))
                     }
                     Item::ChargingLogs => SettingsFocus::Logs(LogFocus::Recording),
+                    Item::Shortcuts => SettingsFocus::Shortcuts(ShortcutPage::Graph),
                 }),
                 None,
             ),
@@ -2167,6 +2326,10 @@ impl<const LOGS: bool> Navigation<LOGS> {
                 };
                 (Page::Settings(focus), None)
             }
+            Page::Settings(SettingsFocus::Shortcuts(page)) => (
+                Page::Settings(SettingsFocus::Shortcuts(page.step(true))),
+                None,
+            ),
             Page::Settings(focus) => (Page::Settings(SettingsFocus::Row(focus.row())), None),
         };
         input.page = page;

@@ -113,7 +113,7 @@ fn snapshot_chord_counts_once_and_consumes_its_buttons() {
 }
 
 #[test]
-fn lite_wraps_after_calibration_and_ignores_saved_log_focus() {
+fn lite_wraps_after_shortcuts_and_ignores_saved_log_focus() {
     let row = |item| Page::Settings(SettingsFocus::Row(item));
     for page in [
         row(Item::ChargingLogs),
@@ -121,7 +121,7 @@ fn lite_wraps_after_calibration_and_ignores_saved_log_focus() {
     ] {
         let mut nav = Navigation::<false>::for_build(page, Settings::default());
         assert_eq!(nav.update(0).0.page, row(Item::Brightness));
-        for (key, item) in [(LEFT, Item::Calibration), (RIGHT, Item::Brightness)] {
+        for (key, item) in [(LEFT, Item::Shortcuts), (RIGHT, Item::Brightness)] {
             for raw in [key, 0] {
                 for _ in 0..DEFAULT_THRESHOLD {
                     assert!(nav.update(raw).1.is_none());
