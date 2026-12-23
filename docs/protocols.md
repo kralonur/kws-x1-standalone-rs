@@ -318,9 +318,9 @@ query is retried a bounded number of times, and the page then says to hold OK
 again.
 
 **Sending while the plug sits in the charger.** In this setup the talking pin can
-show the plain default Rp level instead of the PD 3 "you may send" level. A
-quiet default level for 100 ms is treated like the already-approved stale
-"wait" level, so the meter can still start its own requests.
+show the plain default Rp level instead of the PD 3 "you may send" level. Like any
+"wait" level that stays on a quiet line for 100 ms, it is overridden, so the meter can
+still start its own requests.
 
 The meter itself is rated 4-30 V, 0-12 A, so 5 A through its plug is within
 its rating. This is only done with the meter's plug in the charger and during

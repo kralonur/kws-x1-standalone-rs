@@ -68,18 +68,6 @@ struct Evidence {
     cc_status: Option<[u8; 2]>,
     acknowledged: [u8; 3],
 }
-impl Evidence {
-    async fn write<B: I2c>(
-        &mut self,
-        bus: &mut B,
-        setting: Setting,
-    ) -> Result<(), Error<B::Error>> {
-        self.unverified = true; // before the write await, even if NACKed/cancelled
-        pd_cc::write_checked(bus, setting)
-            .await
-            .map_err(Error::Config)
-    }
-}
 
 async fn read<B: I2c>(bus: &mut B, reg: Readable) -> Result<u8, Error<B::Error>> {
     pd_cc::read(bus, reg).await.map_err(Error::Config)
@@ -157,24 +145,22 @@ impl Sniffer {
                 value: measure,
             }));
         }
-        // Measure block + references (also powers the receiver; flushed below).
-        evidence.write(bus, Setting::Power(Power::Measure)).await?;
-        let mut cc = [0; 2];
-        for (i, switches) in [switches0::MEAS_CC1, switches0::MEAS_CC2]
-            .into_iter()
-            .enumerate()
-        {
-            evidence.write(bus, Setting::Switches0(switches)).await?;
-            delay.delay_ms(10).await; // nominal settling; comparator levels only
-            cc[i] = read(bus, Readable::Status0).await?;
-        }
+        evidence.unverified = true; // before the first write, even if NACKed/cancelled
+        let cc = pd_cc::sample_cc(bus, delay, 0)
+            .await
+            .map_err(Error::Config)?;
         evidence.cc_status = Some(cc);
         let selected = pd_sniff::orientation(cc).ok_or(Error::Orientation(cc))?;
         // Keep receiver/references OFF while clocking the flush.
-        evidence
-            .write(bus, Setting::Power(Power::WakeAndOscillator))
-            .await?;
-        evidence.write(bus, Setting::Control1Flush).await?;
+        pd_cc::apply(
+            bus,
+            &[
+                Setting::Power(Power::WakeAndOscillator),
+                Setting::Control1Flush,
+            ],
+        )
+        .await
+        .map_err(Error::Config)?;
         let status = read(bus, Readable::Status1).await?;
         if status & status1::FIFOS_AND_FAULTS != status1::IDLE {
             return Err(Error::Boundary { status });
@@ -197,17 +183,17 @@ impl Sniffer {
         {
             return Err(Error::Rx(pd_service::Error::UnexpectedTransmission));
         }
-        evidence
-            .write(
-                bus,
-                Setting::Switches0(if selected == 1 {
-                    switches0::MEAS_CC1
-                } else {
-                    switches0::MEAS_CC2
-                }),
-            )
-            .await?;
-        evidence.write(bus, Setting::Power(Power::Measure)).await?;
+        let pin = if selected == 1 {
+            switches0::MEAS_CC1
+        } else {
+            switches0::MEAS_CC2
+        };
+        pd_cc::apply(
+            bus,
+            &[Setting::Switches0(pin), Setting::Power(Power::Measure)],
+        )
+        .await
+        .map_err(Error::Config)?;
         if let Some((register, value)) = mismatch(bus, listening(self.baseline, selected)).await? {
             return Err(Error::Config(pd_cc::Error::Verify { register, value }));
         }

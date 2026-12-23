@@ -804,9 +804,8 @@ check sections.
 - **`REQ:05.00V 3.0A N6 R3 I5`**: the last request: voltage, current,
   `N` how many objects the charger offered, `R` the charger's PD revision
   (2 or 3), `I` the message ID of the request (0–7).
-- **`TRY ACK ACC RDY`**: request written, acknowledged with GoodCRC (`G`:
-  GoodCRC seen without the send-done flag), `Accept` received, `PS_RDY`
-  received. `Y` yes, `-` not yet.
+- **`TRY ACK ACC RDY`**: request written, acknowledged with GoodCRC, `Accept`
+  received, `PS_RDY` received. `Y` yes, `-` not yet.
 - **`MS: AK AC RD`**: milliseconds for each step: the request sent to its
   GoodCRC, GoodCRC to `Accept`, and `Accept` to `PS_RDY`. On error `0013`,
   this row shows `NO DROP MIN` (lowest voltage seen, never below 0.8 V)
@@ -829,8 +828,8 @@ check sections.
     current, `*` = current assumed, `EPR` when the cable is EPR capable,
     `SPD`/`S` speed code).
 - **Row 7**, one of:
-  - `SEL:P07.02 05.00A [V] OK`: the selection being prepared (`P` for PPS,
-    `A` for AVS; `[V]` or `[I]` for the value being changed).
+  - `SEL:P07.02 05.00A OK`: the selection being prepared (`P` for PPS,
+    `A` for AVS).
   - `SEL:09V`: the fixed profile being prepared.
   - `HOLD BACK TO STOP`, `POST S1:---- C3:----` (controller registers after
     the session), `RESTORE NOT VERIFIED`, `VCONN STATE UNVERIFIED`,
@@ -935,35 +934,14 @@ passthrough and the 5 A cable-test boot.
 | `0001` | stopped on an I2C error |
 | `0002` | wrong CC orientation or input voltage; not started |
 | `0003` | receive buffer not empty at a boundary |
-| `0004` | Hard Reset received |
-| `0005` | PD controller fault |
+| `0005` | PD controller fault, more often than it can be repaired |
 | `0006` | unexpected transmission |
-| `0007` | receive buffer overflow |
-| `0008` | malformed message |
-| `0009` | unexpected acknowledgement |
-| `000A` | request refused by the meter's checks |
-| `000B` | message queue full |
-| `000C` | polling budget used up |
-| `000D` | transmit timeout (row 6 then shows `TO S1 IA N H`) |
-| `000E` | could not complete the session |
-| `000F` | protocol error from the charger |
-| `0010` | PPS keep-alive deadline missed |
-| `0011` | Hard Reset needed |
-| `0012` | message not acknowledged |
+| `000F` | the charger claims the meter's own data role |
+| `0011` | a Hard Reset could not be sent |
 | `0013` | VBUS drop or return not verified after a Hard Reset |
-| `0014` | VBUS problem during a BIST test |
-| `0020` | session stopped |
-| `0021` | unsupported controller |
-| `0022` | charger offer failed the safety checks |
-| `0023` | charger protocol error |
-| `0024` | received message discarded |
 | `0025` | Hard Reset received |
-| `0026` | transmit failed |
-| `0027` | request declined |
 | `0028` | no offer from the charger (port without PD) |
-| `0029` | sending blocked |
 | `002A` | PD engine error |
-| `002B` | session ended without a contract |
 | `002C` | Hard Reset sent |
 
 #### 15. Charger

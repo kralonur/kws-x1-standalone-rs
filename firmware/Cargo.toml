@@ -38,6 +38,7 @@ cortex-m = { workspace = true, features = ["critical-section-single-core"] }
 # The IRQ page measures stack use from cortex-m-rt's painted stack.
 cortex-m-rt = { workspace = true, features = ["paint-stack"] }
 embassy-executor = { workspace = true, features = ["platform-cortex-m", "executor-thread", "executor-interrupt"] }
+embassy-futures.workspace = true
 embassy-sync.workspace = true
 embassy-time = { workspace = true, features = ["tick-hz-1_000"] }
 embedded-graphics.workspace = true
@@ -50,8 +51,9 @@ hc32f460-hal.workspace = true
 hc32f460-pac = { workspace = true, features = ["rt"] }
 meter-ui.workspace = true
 panic-halt.workspace = true
+pd-message.workspace = true
+pd-sink.workspace = true
 qc-protocol.workspace = true
 single-wire-protocols.workspace = true
 u8g2-fonts.workspace = true
 usb-device.workspace = true
-usbpd = { workspace = true, default-features = false, features = ["epr"] }

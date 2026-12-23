@@ -1,9 +1,9 @@
 //! FUSB302 RX FIFO framing: one SOP* token byte, then the wire bytes (header,
 //! data, CRC). The token gives the address; everything after it is decoded by
-//! the controller-neutral `pd_protocol::pd_rx`, re-exported here.
+//! the controller-neutral `pd_inspect::pd_rx`, re-exported here.
 //! Extended reception stays opt-in exactly as in the library.
 
-pub use pd_protocol::pd_rx::*;
+pub use pd_inspect::pd_rx::*;
 
 /// Decode the 3-bit SOP* address code (`token >> 5`) from an FUSB302 RX FIFO
 /// token byte (DS Table 42).

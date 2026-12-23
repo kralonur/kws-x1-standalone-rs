@@ -2,9 +2,10 @@
 use super::{Observation, put};
 use firmware_core::pd_partner::{Answer, PartnerInfo, PortInfo};
 use firmware_core::pd_sniff::{Row, SINK_PDO_COLUMNS};
-use usbpd::protocol_layer::message::data::{
-    source_capabilities::FixedSupply,
-    vendor_defined::{ProductVDO, VdmHeaderStructured, VdmIdentityHeader},
+use pd_message::{
+    pdo::SourceFixed,
+    units::Milliwatts,
+    vdm::{ConnectorType, SvdmVersion},
 };
 
 type Rows = [[u8; SINK_PDO_COLUMNS]; 8];
@@ -38,9 +39,9 @@ fn partner(observation: &Observation) -> Option<PartnerInfo> {
 
 /// The partner's first Source PDO when it is the Fixed 5V PDO it must be
 /// (Table 6.8).
-fn source_fixed(observation: &Observation) -> Option<FixedSupply> {
+fn source_fixed(observation: &Observation) -> Option<SourceFixed> {
     let raw = observation.capabilities?.objects[0].raw;
-    (raw >> PDO_TYPE_SHIFT == 0).then_some(FixedSupply(raw))
+    (raw >> PDO_TYPE_SHIFT == 0).then_some(SourceFixed(raw))
 }
 
 /// Fixed 5V Source PDO capability bits (Table 6.8).
@@ -163,8 +164,8 @@ pub fn port_lines(observation: &Observation, section: u32) -> Rows {
             put(&mut rows[0], b"DISCOVER IDENTITY");
             match port.map(|port| port.identity) {
                 Some(Answer::Value(identity)) => {
-                    let header = VdmIdentityHeader(identity.id_header());
-                    let product = ProductVDO(identity.product());
+                    let header = identity.header();
+                    let product = identity.product();
                     let mut row = Row::new();
                     row.text(b"VID:")
                         .hex(u32::from(header.vid()), 4)
@@ -179,10 +180,9 @@ pub fn port_lines(observation: &Observation, section: u32) -> Rows {
                         .hex(identity.xid(), 8);
                     put(&mut rows[2], &row.bytes);
                     // SVDM 1.0 (major 00b, Table 6.33) has no DFP Product Type.
-                    let legacy =
-                        VdmHeaderStructured(identity.objects()[0]).vdm_version_major() == 0;
+                    let legacy = identity.version() == SvdmVersion::V1_0;
                     let mut row = Row::new();
-                    row.text(b"UFP:").text(match header.product_type_ufp() {
+                    row.text(b"UFP:").text(match header.ufp_product_type() {
                         0 => b"NONE",
                         1 => b"HUB",
                         2 => b"PERIPHERAL",
@@ -192,7 +192,7 @@ pub fn port_lines(observation: &Observation, section: u32) -> Rows {
                     });
                     put(&mut rows[3], &row.bytes);
                     let mut row = Row::new();
-                    row.text(b"DFP:").text(match header.product_type_dfp() {
+                    row.text(b"DFP:").text(match header.dfp_product_type() {
                         _ if legacy => b"N/A (SVDM 1.0)",
                         0 => b"NONE",
                         1 => b"HUB",
@@ -204,23 +204,25 @@ pub fn port_lines(observation: &Observation, section: u32) -> Rows {
                     put(&mut rows[4], &row.bytes);
                     let mut row = Row::new();
                     row.text(b"USB DEVICE:")
-                        .text(yes_no(header.device_data()))
+                        .text(yes_no(header.usb_device()))
                         .text(b" HOST:")
-                        .text(yes_no(header.host_data()));
+                        .text(yes_no(header.usb_host()));
                     put(&mut rows[5], &row.bytes);
                     let mut row = Row::new();
                     row.text(b"MODAL:")
-                        .text(yes_no(header.modal_supported()))
+                        .text(yes_no(header.alternate_modes()))
                         .text(b" CONN:")
-                        .text(match header.connector_type() {
-                            2 => b"RECEPTACLE",
-                            3 => b"PLUG",
+                        .text(match header.connector() {
+                            ConnectorType::Receptacle => b"RECEPTACLE",
+                            ConnectorType::Plug => b"PLUG",
                             _ => b"UNKNOWN",
                         });
                     put(&mut rows[6], &row.bytes);
-                    if let Some(speed) = identity.dfp_usb_highest_speed() {
+                    if let Some(dfp) = identity.dfp_vdo()
+                        && let Some(speed) = dfp.highest_speed()
+                    {
                         put(&mut rows[7], b"DFP ");
-                        usb_speed(&mut rows[7][4..], speed, identity.dfp_usb_lanes());
+                        usb_speed(&mut rows[7][4..], speed, dfp.usb_lanes());
                     }
                 }
                 Some(other) => status(&mut rows[1], b"IDENTITY:", &other),
@@ -235,11 +237,7 @@ pub fn port_lines(observation: &Observation, section: u32) -> Rows {
                 return rows;
             };
             put(&mut rows[0], b"UFP VDO");
-            usb_speed(
-                &mut rows[1],
-                ufp.usb_highest_speed(),
-                identity.ufp_usb_lanes(),
-            );
+            usb_speed(&mut rows[1], ufp.highest_speed(), ufp.usb_lanes());
             // Table 6.40: bits 27 and 26 indicate USB4 and USB 3.2. Bits 25..24
             // encode USB 2.0 (01b) or Billboard only (10b); 11b is invalid.
             let capability = ufp.device_capability();
@@ -255,29 +253,25 @@ pub fn port_lines(observation: &Observation, section: u32) -> Rows {
             put(&mut rows[2], &row.bytes);
             let modes = ufp.alternate_modes();
             let row = 3 + flag_rows(&mut rows[3..], b"ALT MODES:", u32::from(modes), &ALT_MODES);
-            // Table 6.40: requirements are reserved without alternate modes;
-            // VBUS Required is inverted (zero means required).
-            if modes != 0 && ufp.version() != 0 {
+            // Table 6.40: requirements are reserved without alternate modes.
+            if let (Some(vbus), Some(vconn)) = (ufp.vbus_required(), ufp.vconn_required()) {
                 let mut text = Row::new();
                 text.text(b"VBUS REQ:")
-                    .text(yes_no(!ufp.vbus_required()))
+                    .text(yes_no(vbus))
                     .text(b" VCONN:")
-                    .text(yes_no(ufp.vconn_required()));
+                    .text(yes_no(vconn));
                 put(&mut rows[row], &text.bytes);
-                if ufp.vconn_required() {
-                    put(
-                        &mut rows[row + 1],
-                        match ufp.vconn_power() {
-                            0 => b"VCONN POWER:1W",
-                            1 => b"VCONN POWER:1.5W",
-                            2 => b"VCONN POWER:2W",
-                            3 => b"VCONN POWER:3W",
-                            4 => b"VCONN POWER:4W",
-                            5 => b"VCONN POWER:5W",
-                            6 => b"VCONN POWER:6W",
-                            _ => b"VCONN POWER:RESERVED",
-                        },
-                    );
+                if vconn {
+                    let mut text = Row::new();
+                    text.text(b"VCONN POWER:");
+                    match ufp.vconn_power() {
+                        Some(Milliwatts(mw)) if mw % 1_000 == 0 => {
+                            text.decimal(mw / 1_000).text(b"W")
+                        }
+                        Some(Milliwatts(mw)) => text.fixed(mw, 1).text(b"W"),
+                        None => text.text(b"RESERVED"),
+                    };
+                    put(&mut rows[row + 1], &text.bytes);
                 }
             }
         }

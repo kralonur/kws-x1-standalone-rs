@@ -1,7 +1,7 @@
 //! FUSB302 CC sampling for the passthrough sniffer, from STATUS0 reads the
 //! caller made. The message log and its text are the library's, re-exported here.
 
-pub use pd_protocol::pd_sniff::*;
+pub use pd_inspect::pd_sniff::*;
 
 use crate::register::status0::{ACTIVITY, BC_LVL, COMP};
 

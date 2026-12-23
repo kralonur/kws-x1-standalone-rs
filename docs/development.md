@@ -402,8 +402,8 @@ Rust 2024 firmware using Embassy on HC32. The application and FUSB302 adapter
 are local; the HAL, PAC, controller crates, PD policy and PD engine are pinned Git
 dependencies. No external source snapshots are maintained here.
 
-The native PHY and policy engine use the same pinned Git `usbpd-traits`; no
-crates.io patch is needed. The local `fusb302-session` package retains the
+The PD engine is `pd-sink`; `fusb302-session` gives it the FUSB302 as its `pd-phy`
+radio, and `firmware_core::pd_spr` is its policy. The local `fusb302-session` package retains the
 `fusb302_pd` library name. It uses `fusb302-driver` for snapshots, power,
 SOP filters, retries, CC routing, gated TX, BIST, resets and individual
 read-clear interrupts. The session retains switch write ordering and exact
@@ -452,18 +452,17 @@ by full Git revision, and every library is usable on its own.
 | [kws-x1-standalone-rs](https://github.com/kralonur/kws-x1-standalone-rs) | firmware for a USB-C power meter, built on the libraries below |
 | [hc32f460-rs](https://github.com/kralonur/hc32f460-rs) | `hc32f460-pac` and `hc32f460-hal`: peripheral access crate and Embassy HAL for the HC32F460 MCU |
 | [fusb302-rs](https://github.com/kralonur/fusb302-rs) | `fusb302-driver` and `fusb302-pd`: asynchronous controller access and USB PD transport |
-| [embedded-charging-protocols-rs](https://github.com/kralonur/embedded-charging-protocols-rs) | `pd-protocol`, `qc-protocol` and `single-wire-protocols`: allocation-free, `no_std`, hardware-independent USB PD sink engine, Quick Charge, and SCP, FCP and Samsung AFC |
-| [usbpd](https://github.com/kralonur/usbpd) | fork of [elagil/usbpd](https://github.com/elagil/usbpd): the `usbpd` policy engine and the `usbpd-traits` PHY interface |
+| [embedded-charging-protocols-rs](https://github.com/kralonur/embedded-charging-protocols-rs) | `pd-inspect`, `qc-protocol` and `single-wire-protocols`: allocation-free, `no_std`, hardware-independent USB PD inspection, Quick Charge, and SCP, FCP and Samsung AFC |
+| [pd-stack-rs](https://github.com/kralonur/pd-stack-rs) | `pd-message`, `pd-phy`, `pd-protocol`, `pd-sink`, `pd-source` and `pd-drp`: USB PD messages, the PHY interface, and the sink, source and dual-role engines |
 
 ### Adapting it to other hardware
 
 - **Another HC32F460 board:** use `hc32f460-rs` as it is, and take pin
   setup, clocks and the task layout from `firmware/src/main.rs`.
 - **Another MCU with a FUSB302:** `fusb302-session` uses the controller crates above,
-  `embedded-hal-async` I2C, `pd-protocol` and `usbpd-traits`. Implement its
-  `Platform` trait (power-on register baseline, measure setting, limits,
-  timeouts) and the gated bus for your board.
-- **Another PD controller:** implement `usbpd-traits` for it and drive
-  `pd-protocol` as `fusb302-session` does.
+  `embedded-hal-async` I2C and `pd-phy`. Describe your board in `port::Board`
+  (power-on register baseline, CC threshold, cable inspection) and implement the
+  gated bus.
+- **Another PD controller:** implement `pd-phy` for it and run `pd-sink`.
 - **Board-specific and not portable as is:** the panel setup, the flash
   layout, the bootloader image format and the `firmware-pack` validation policy.

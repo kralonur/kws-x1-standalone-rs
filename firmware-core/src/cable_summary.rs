@@ -284,8 +284,6 @@ mod tests {
             objects: words,
             count: objects.len() as u8,
             revision: 2,
-            next_tx_id: 0,
-            last_rx_id: None,
         }
     }
 

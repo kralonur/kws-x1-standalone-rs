@@ -26,7 +26,7 @@ use firmware_core::calibration::{Calibration, Quantity, Step, Wizard};
 use firmware_core::energy::Totals;
 use firmware_core::pd_cable::{CableReport, CableStatus};
 use firmware_core::pd_cable_modes::{Discovery, Status as ModesStatus};
-use firmware_core::pd_rx::{AdvertisedPdo, Advertisements};
+use firmware_core::pd_rx::Advertisements;
 use firmware_core::pd_sniff::{Entry, Rp};
 use firmware_core::pd_spr::{EPR_OBJECTS, EprOffer, SPR_OBJECTS, Supply};
 use firmware_core::pd_svids::{Progress, Store};
@@ -38,9 +38,7 @@ use log_viewer::firmware::pd;
 use log_viewer::firmware::pd::{Observation, Phase, SniffObservation, SprObservation};
 use log_viewer::firmware::protocol::{Sources, identify};
 use log_viewer::firmware::render::{Counters, system_lines};
-use log_viewer::firmware::ui::{
-    self, Header, MAX_OBJECTS, Meter, Peaks, Qc2, Qc3, QcMode, Reading,
-};
+use log_viewer::firmware::ui::{self, Header, Meter, Peaks, Qc2, Qc3, QcMode, Reading};
 use log_viewer::line_adc::LineVoltages;
 use log_viewer::qc_drive::Status as QcStatus;
 use log_viewer::redraw::{COMMIT, Canvas, clean_commit, offer_from, redraw, snapshot_raws, tabs};
@@ -64,7 +62,6 @@ const HEARTBEAT: Rgb565 = Rgb565::new(6, 54, 31);
 /// 10 mA units at 19..10 and 9..0.
 const FIXED_MV_UNIT: u32 = 50;
 const FIXED_MA_UNIT: u32 = 10;
-const FIXED_FIELD: u32 = 0x3ff;
 const EPR_CAPABLE: u32 = 1 << 23;
 const PPS_APDO: u32 = 0b1100 << 28;
 const PPS_MV_UNIT: u32 = 100;
@@ -170,34 +167,13 @@ impl Store for CableSvids {
 /// Draws one page.
 type Draw = fn(&mut Canvas) -> Result<()>;
 
-/// `objects` as this meter's session received them.
-fn advertisements(objects: &[u32]) -> Advertisements {
-    let mut caps = Advertisements {
-        objects: [AdvertisedPdo {
-            raw: 0,
-            fixed: None,
-        }; MAX_OBJECTS],
-        count: objects.len() as u8,
-    };
-    for (slot, &raw) in caps.objects.iter_mut().zip(objects) {
-        let fixed = (raw >> 30 == 0).then(|| {
-            (
-                ((raw >> 10 & FIXED_FIELD) * FIXED_MV_UNIT) as u16,
-                ((raw & FIXED_FIELD) * FIXED_MA_UNIT) as u16,
-            )
-        });
-        *slot = AdvertisedPdo { raw, fixed };
-    }
-    caps
-}
-
 /// A sink session on CC1 that agreed `supply` at `mv` and `ma` with a
 /// charger offering `objects`.
 fn session(objects: &[u32], supply: Supply, mv: u16, ma: u16) -> Observation {
     let mut observation = Observation::new();
     observation.phase = Phase::Negotiating;
     observation.selected_cc = Some(1);
-    observation.capabilities = Some(advertisements(objects));
+    observation.capabilities = Some(Advertisements::new(objects.iter().copied()));
     observation.spr = Some(SprObservation {
         supply,
         selected_supply: supply,
@@ -708,27 +684,26 @@ const PHONE: [u32; 1] = [0x3601_9032];
 /// built from the rows they show: v1.3, Billboard only, USB 3.2 Gen 1,
 /// reconfigurable alternate modes, VBUS not required, VCONN 1.5 W required.
 fn scanned_port() -> Result<Observation> {
-    use pd_protocol::{
-        pd_partner::{Answer, PortInfo},
-        pd_port::{Identity, Objects},
-    };
+    use pd_inspect::pd_partner::{Answer, PortInfo, objects};
+    use pd_message::vdm::Identity;
     let bytes =
         |objects: &[u32]| -> Vec<u8> { objects.iter().flat_map(|raw| raw.to_le_bytes()).collect() };
     let mut observation = session(&PHONE, Supply::Fixed, 5_000, 500);
-    let sink = Objects::decode(&bytes(&[
+    let sink = objects(&bytes(&[
         0x3601_912c,
         0x0002_d0c8,
         0x8b41_90c8,
         0xc0dc_212c,
     ]))
     .context("bounded sink PDO fixture")?;
-    let identity = Identity::decode(&bytes(&[
+    let identity = objects(&bytes(&[
         0xff00_a041,
         0xd040_04e8,
         0,
         0x6860_0201,
         0x6200_01d1,
     ]))
+    .and_then(Identity::from_ack)
     .context("identity fixture")?;
     observation
         .spr
@@ -828,7 +803,7 @@ fn charger_sections(observation: Observation, findings: Settings) -> Vec<[[u8; 2
 /// its battery (Apple's VID, 18.0 Wh design and last full capacity, 8.1 Wh
 /// charge, charging). The sections above it were not photographed.
 fn charger_battery(canvas: &mut Canvas) -> Result<()> {
-    use pd_protocol::pd_partner::{
+    use pd_inspect::pd_partner::{
         Answer, BatteryCapabilities, BatteryStatus, Capacity, Charging, SourceExtended,
     };
     /// Source Capabilities Extended Data Block length, and its byte holding
@@ -878,8 +853,6 @@ fn cable_page(canvas: &mut Canvas, heading: &str) -> Result<()> {
             objects,
             count: USB4_CABLE.len() as u8,
             revision: CABLE_PD3_REVISION,
-            next_tx_id: 0,
-            last_rx_id: None,
         }),
         cable_modes: Discovery {
             status: ModesStatus::Ack,
@@ -1156,7 +1129,8 @@ mod tests {
     use embedded_graphics::prelude::RgbColor;
     use firmware_core::settings::ScpFindings;
     use firmware_core::snapshot::{NOT_DETAIL, SCROLLING, Saved, Snapshot};
-    use pd_protocol::{pd_partner::Answer, pd_port::Identity};
+    use pd_inspect::pd_partner::{self, Answer};
+    use pd_message::vdm::Identity;
 
     // A missing chunk or unfinished write must not consume the next snapshot.
     #[test]
@@ -1719,7 +1693,11 @@ mod tests {
             let bytes: Vec<u8> = objects.into_iter().flat_map(u32::to_le_bytes).collect();
             set_identity(
                 &mut observation,
-                Answer::Value(Identity::decode(&bytes).unwrap()),
+                Answer::Value(
+                    pd_partner::objects(&bytes)
+                        .and_then(Identity::from_ack)
+                        .unwrap(),
+                ),
             );
             let text = port_text(observation);
             assert_eq!(pd::port_sections(&observation), sections);

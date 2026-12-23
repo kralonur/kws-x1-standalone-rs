@@ -1,9 +1,9 @@
 //! Readback-checked FUSB302 configuration writes; no board baseline defaults.
 use crate::snapshot as pd;
-use embedded_hal_async::i2c::I2c;
+use embedded_hal_async::{delay::DelayNs, i2c::I2c};
 use fusb302_driver::{
     Address, Fusb302, Power,
-    control::{Control1, Control3},
+    control::Control1,
     register::Readable,
     tx::{GoodCrcRevision, Transmitter},
 };
@@ -41,9 +41,10 @@ pub(crate) async fn take_interrupt<B: I2c>(
 #[derive(Clone, Copy)]
 pub(crate) enum Setting {
     Power(Power),
+    /// The CC comparator's threshold (DS Table 20).
+    Measure(u8),
     Switches0(u8),
     Transmitter(Transmitter),
-    Control3(Control3),
     Control1(Control1),
     Control1Flush,
 }
@@ -52,12 +53,43 @@ impl Setting {
     pub(crate) fn register(self) -> Readable {
         match self {
             Self::Power(_) => Readable::Power,
+            Self::Measure(_) => Readable::Measure,
             Self::Switches0(_) => Readable::Switches0,
             Self::Transmitter(_) => Readable::Switches1,
-            Self::Control3(_) => Readable::Control3,
             Self::Control1(_) | Self::Control1Flush => Readable::Control1,
         }
     }
+}
+
+/// Each write is checked before proceeding. No retry or cleanup on failure.
+pub(crate) async fn apply<B: I2c>(
+    bus: &mut B,
+    settings: &[Setting],
+) -> Result<(), Error<B::Error>> {
+    for &setting in settings {
+        write_checked(bus, setting).await?;
+    }
+    Ok(())
+}
+
+/// Measure CC1 then CC2, preserving the caller's passive or sink terminations.
+pub(crate) async fn sample_cc<B: I2c, D: DelayNs>(
+    bus: &mut B,
+    delay: &mut D,
+    terminations: u8,
+) -> Result<[u8; 2], Error<B::Error>> {
+    use crate::register::switches0;
+    write_checked(bus, Setting::Power(Power::Measure)).await?;
+    let mut cc = [0; 2];
+    for (sample, pin) in cc
+        .iter_mut()
+        .zip([switches0::MEAS_CC1, switches0::MEAS_CC2])
+    {
+        write_checked(bus, Setting::Switches0(terminations | pin)).await?;
+        delay.delay_ms(10).await; // nominal settling; comparator levels only
+        *sample = read(bus, Readable::Status0).await?;
+    }
+    Ok(cc)
 }
 
 pub(crate) async fn write_checked<B: I2c>(
@@ -70,54 +102,25 @@ pub(crate) async fn write_checked<B: I2c>(
         register: address,
         source,
     };
+    // Encode first so all settings share a single asynchronous write/readback.
     let expected = match setting {
-        Setting::Power(power) => {
-            Fusb302::new(&mut *bus, Address::B)
-                .set_power(power)
-                .await
-                .map_err(bus_error)?;
-            power as u8
-        }
-        Setting::Control1(control) => {
-            Fusb302::new(&mut *bus, Address::B)
-                .set_control1(control)
-                .await
-                .map_err(bus_error)?;
-            control.bits()
-        }
-        Setting::Transmitter(mode) => {
-            // The session already checked the baseline and selected pin.
-            // Keep GoodCRC SPECREV=01 independently of the packet revision.
-            let value = mode.bits(GoodCrcRevision::Rev2);
-            bus.write(pd::ADDRESS, &[address, value])
-                .await
-                .map_err(bus_error)?;
-            value
-        }
-        Setting::Control3(control) => {
-            Fusb302::new(&mut *bus, Address::B)
-                .set_control3(control)
-                .await
-                .map_err(bus_error)?;
-            control.bits()
-        }
-        // RX_FLUSH self-clears (DS Table 23). Unlike a preserving flush this
-        // must also clear SOP'/SOP'' reception at the clean boundary.
-        Setting::Control1Flush => {
-            let control = Control1::default();
-            Fusb302::new(&mut *bus, Address::B)
-                .flush_rx_with_control1(control)
-                .await
-                .map_err(bus_error)?;
-            control.bits()
-        }
-        Setting::Switches0(value) => {
-            bus.write(pd::ADDRESS, &[address, value])
-                .await
-                .map_err(bus_error)?;
-            value
-        }
+        Setting::Power(power) => power as u8,
+        Setting::Control1(control) => control.bits(),
+        // Keep GoodCRC SPECREV=01 independently of the packet revision.
+        Setting::Transmitter(mode) => mode.bits(GoodCrcRevision::Rev2),
+        Setting::Control1Flush => Control1::default().bits(),
+        Setting::Measure(value) | Setting::Switches0(value) => value,
     };
+    // RX_FLUSH self-clears (DS Table 23). Also clear SOP'/SOP'' reception.
+    const RX_FLUSH: u8 = 1 << 2;
+    let value = if matches!(setting, Setting::Control1Flush) {
+        expected | RX_FLUSH
+    } else {
+        expected
+    };
+    bus.write(pd::ADDRESS, &[address, value])
+        .await
+        .map_err(bus_error)?;
     let actual = read(bus, register).await?;
     if actual != expected {
         return Err(Error::Verify {

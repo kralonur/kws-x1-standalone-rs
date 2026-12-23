@@ -32,29 +32,31 @@ Packets have private, immutable bytes and are CRC-checked before publication.
 Frames remain bounded to 35 bytes; extended traffic supports single chunks with
 at most 26 data bytes, not arbitrary reassembly.
 
-## Independent PD gates
+## What decides about a PD message
 
-All of these must authorize a transaction:
+Three layers, each with its own checks:
 
-1. The pinned `pd-protocol` policy wrapper and its receive/transmit allowlists.
-2. `fusb302-pd/src/phy.rs`, including native receive authorization and `send_sop`.
-3. The portable framing decoder and local `service.rs` FIFO boundary checks.
-4. The pinned `usbpd` engine, protocol layer and device policy manager.
+1. `firmware-core/src/pd_spr.rs` (`Selection`) is the policy: what is asked, when, and
+   which voltages and currents can be selected at all.
+2. The `pd-sink` engine owns the protocol. A Request can only be built from an object of
+   the charger's current offer, within its limits. Messages that a sink may not send do
+   not exist there.
+3. `fusb302-pd/src/port.rs` is the radio: CRC and framing, the permission to start, and
+   the write and exact readback of every controller setting. The bus gate checks the line
+   again right before the transmission.
 
-New message support must be reviewed at every gate, not just the engine.
+Every Request, answer and reset is tested on a PC with simulated controller registers and
+a real source engine (`firmware-core/tests/pd_session`).
 
 USB PD R3.3 V1.0 Alerts (Table 6.25 and Table 7.9) can refresh cached
 answers. Update Power can arm Get_Source_Cap only with an established PD3
-SPR contract. Policy and native transmit gates check authorization separately.
-The reply goes through normal evaluation for the existing target; it cannot
+SPR contract. The reply goes through normal evaluation for the existing target; it cannot
 authorize a new voltage or mode. Update Discovery can repeat an existing scan
 at fixed 5 V but cannot start the first scan or request a move to 5 V.
 
 The explicit partner port scan is PD3-only and runs from an established SPR
 fixed 5 V contract; asked above it, the board first requests that contract
-through the ordinary selection path. Both policy and native TX gates require
-the requested scan; the native PHY also measures vSafe5V before each scan
-request and otherwise defers it unsent. Get_Sink_Cap is sent only to a source
+through the ordinary selection path. Get_Sink_Cap is sent only to a source
 advertising dual-role power; USB PD R3.3 V1.0 section 7.5 and Table 7.4 let a
 Sink-only port initiate it. SOP Discover Identity never uses the cable
 transport or changes VCONN. The scan uses bounded seven-object replies, keeps
@@ -62,8 +64,8 @@ NAK/BUSY/timeout outcomes, and preserves the common SVDM version on later
 requests until Hard Reset. Identity waits the 50 ms maximum of
 tVDMSenderResponse (Table 7.10); another well-formed message in that window is
 a Protocol Error (Soft Reset) and a malformed response fails closed. For PD3
-Structured VDM requests the sink sends one NAK at the received version,
-authorized by both TX gates (Table 7.2 and section 8.5). Attention and responses
+Structured VDM requests the sink sends one NAK at the received version
+(Table 7.2 and section 8.5). Attention and responses
 get no reply (section 8.6.6). Identity requires the three mandatory VDOs;
 absent or unknown Product Type VDO layouts are never decoded. Confirmation of a power change and
 cable inspection are blocked during the scan; reset/cancellation revokes
@@ -208,43 +210,33 @@ Discover Identity requests.
 
 At the default SPR 5 V contract, a Source can interrupt Get_Source_Cap_Extended
 with Get_Battery_Cap and then immediately send Source_Capabilities_Extended.
-This is still a Protocol Error (Table 7.1). Before Soft_Reset the PHY checks
-the next queued packet, or polls through tReceiverResponse from the query's
-GoodCRC. Only a complete PD3 Source/DFP answer with the next MessageID after
-a validated battery request is accounted for as the interrupted query's reply.
-Only this overlap check ignores the request's final padding byte. It still
-requires a one-byte payload and a valid battery reference. The reply contents
-are not used. Other queued traffic still blocks reset, and the contract must
-be renegotiated through the usual checks.
+This is a Protocol Error (Table 7.1). The meter sends one Soft_Reset, the contract is
+negotiated again at the same voltage, and the interrupted question is not repeated.
 
-SOP Soft_Reset is independently gated in policy and PHY. Hard Reset is allowed
-only in validated mandatory cases, the user-started cable test restart below
-and leaving a silent boot (above), never the optional SinkWaitCapTimer case
-and never as generic fault recovery. There is no Cable_Reset or power-role swap.
+A Hard Reset is sent only where USB PD demands it, for the user-started cable test
+restart below and to leave a silent boot (above), never in the optional
+SinkWaitCapTimer case and never because of a controller fault. There is no Cable_Reset or power-role swap.
 After sent/received Hard Reset, the checked transition-to-default restores the
 baseline without changing Rd, observes VBUS fall to vSafe0V and return to the
 local 4.5–5.5 V window (vSafe5V starts at 4.75 V, USB PD Table 4.9),
 then restarts the MCU. Because the meter is VBUS-powered, it may lose power first.
-BIST handling retains its separately armed and bounded path.
-A session that never heard the source (no packet received, nothing sent, no
-PHY error), as on a port without PD, restores and verifies the same baseline
-and keeps the shared bus open. Any other failed session leaves the PHY as it is
-and latches the bus.
+BIST Carrier Mode lasts 45 ms and is only answered at fixed 5 V.
+When a session ends for any reason, the controller is reset to its power-on baseline
+and all registers are verified: Rd on, nothing acknowledged. The shared bus then stays
+open and measuring goes on. The bus is latched only if a transfer or this check fails.
 
 Sink-initiated AMS normally requires a quiet line, empty RX FIFO and, under PD3,
 SinkTxOK. **The board explicitly retains a nonstandard stale-SinkTxNG override**
 (USB PD section 7.2): after a quiet 100 ms window, a final atomic quiet-line
 and empty-FIFO sample permits sending. It is not a compliance claim or a default
-for other callers. Missing GoodCRC still follows the gated protocol-error path. With the meter's plug in the
-charger (Rp on both CCs) a quiet BC_LVL 1 is treated the same way: the
-talking CC was measured at BC_LVL 1 for a whole PD3 contract.
+for other callers.
 
-The override exists because the board's powered Rd acts like about 2.9 kΩ
-instead of 5.1 kΩ, so BC_LVL reads every Rp level one band low: SinkTxOK
-shows as the SinkTxNG band (BC_LVL 2), and SinkTxNG as BC_LVL 1. At BC_LVL 2
-the override therefore sends under what is really SinkTxOK, only 100 ms late.
-At BC_LVL 1 it may send under a real SinkTxNG, which is the remaining
-deviation.
+The permission is read with the CC comparator, not from BC_LVL: the board's powered Rd
+acts like about 2.9 kΩ instead of 5.1 kΩ, so BC_LVL reads every Rp level one band low.
+`SINK_TX_OK` in `pd_spr_phy` puts the threshold between the two levels for this Rd, and
+`INSPECTION_SINK_TX_OK` does the same while VCONN is on CC2 and only another resistor is
+left on CC1. The override is thus only used under a real SinkTxNG, or with the default Rp
+level that some chargers show when the meter's plug sits in them.
 
 Cable inspection retains explicit CC2 VCONN routing and bounded SOP'/SOP''
 queries in the reviewed fixed-5 V scope, not general VCONN role negotiation. It never
@@ -262,15 +254,12 @@ cable is required; the fake marker remains 20 V/non-EPR.
 The offer query alone never enters EPR. Confirmation starts the ordered
 Enter/Ack/Succeeded handshake under one continuous entry timer. A pre-Ack
 Not_Supported preserves the SPR contract (section 9.2.27.2.1). Another entry
-requires confirmation after at least 100 ms (section 7.4.5, Table 7.10). Independent
-policy and native wire gates review mode messages, bounded capability chunks,
-exact RDO/PDO copies and keep-alive exchanges. Every request in EPR mode is an
+requires confirmation after at least 100 ms (section 7.4.5, Table 7.10). Every request in EPR mode is an
 EPR_Request. Exit first establishes an SPR-object contract; stopping first
 requests 5 V and exits before reception is disabled. Hard Reset clears EPR
 state and uses the EPR transition-to-default timing boundaries.
 
-Keep-alive is scheduled at 375 ms on the interrupt executor, with native
-receive cancellation protection. Missing Ack causes Hard Reset. Telemetry
+Keep-alive is scheduled at 375 ms on the interrupt executor. Missing Ack causes Hard Reset. Telemetry
 records keep-alive count and maximum observed SOP silence; this is not proof
 of compliance under load. Hardware timing with continuous rendering remains
 unverified and requires an explicitly approved hardware test.
@@ -282,8 +271,7 @@ user-started 5 A cable test is SOP' reception on. The test is the last part
 of the full scan (a long OK on the charger page, above) and ends with Back on
 the charger page. Entering the scan and ending the test, the meter saves the
 next boot's mode, ends the session at its idle contract (the stop path, held
-1 s), and sends Hard Reset Signaling through the PHY's own Hard Reset gate
-(`Session::restart`): the charger cycles VBUS and VCONN and starts over as at
+1 s), and sends Hard Reset Signaling (`pd_trial::restart`): the charger cycles VBUS and VCONN and starts over as at
 attach, and the checked transition-to-default follows. Releasing Rd did not
 make the charger detach, so it is not used. The test runs only on a boot
 after a power-up (no reset cause flag other than power-on, reset pin or
@@ -296,8 +284,7 @@ that plug is then the cable between charger and meter (board rating 4-30 V,
 0-12 A). A SOP' Discover Identity from the charger is acknowledged by the
 FUSB302 automatic GoodCRC (its Cable Plug bit is the sink role bit, clear) and
 answered with a 5 A, 20 V passive cable identity; other SOP' Messages get no
-reply. The reply keeps the port's own GoodCRC timer origin and transmit
-evidence. A cable that follows the meter's receptacle is not covered by this
+reply. A cable that follows the meter's receptacle is not covered by this
 identity: the load behind the meter must be rated for what is requested. SOP'
 reception is switched off again before the baseline is verified.
 

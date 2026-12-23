@@ -1,7 +1,16 @@
 //! Controller/protocol telemetry; board UI and flash history stay with callers.
-use crate::snapshot::Snapshot;
-use pd_protocol::pd_cable::CableReport;
-use pd_protocol::pd_spr::Supply;
+use embassy_time::{Duration, Instant};
+use pd_inspect::{
+    pd_cable::CableReport,
+    pd_contract::{EprState, Supply},
+    pd_rx::Advertisements,
+};
+use pd_message::header::{ControlType, DataType, ExtendedType, MessageType};
+
+use crate::{
+    port::{Cause, Trace},
+    snapshot::Snapshot,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -22,21 +31,6 @@ pub enum Phase {
     Hold,
 }
 
-/// What the PHY showed when a transmission timed out (`pd_spr_phy`, ERR 000D).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TxTimeout {
-    /// STATUS1 at the last poll: bit 3 TX_EMPTY (clear = our bytes still queued),
-    /// bit 5 RX_EMPTY.
-    pub status1: u8,
-    /// INTERRUPTA bits seen while ours waited: 0x04 TXSENT, 0x10 RETRYFAIL.
-    pub flags: u8,
-    /// Partner Messages received while ours waited, and the first one's header.
-    pub packets: u8,
-    pub header: u16,
-    /// `sink_tx_cause` of this send: b'Q' sent through the stale-SinkTxNG override.
-    pub cause: u8,
-}
-
 /// Which VBUS check timed out after Hard Reset, with the relevant sample.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResetTimeout {
@@ -54,13 +48,10 @@ pub struct SprObservation {
     pub selected_mv: Option<u16>,
     pub selected_ma: Option<u16>,
     pub selected_supply: Supply,
-    pub adjust_current: bool,
     pub cable_active: bool,
     pub vconn_on: bool,
-    /// BIST Carrier Mode transmissions (section 5.4.1).
-    pub bist_carriers: u8,
     pub cable_report: Option<CableReport>,
-    pub cable_modes: pd_protocol::pd_cable_modes::Discovery,
+    pub cable_modes: pd_inspect::pd_cable_modes::Discovery,
     /// What the target asks for: fixed, PPS or SPR AVS.
     pub supply: Supply,
     pub tx_off_verified: bool,
@@ -87,19 +78,14 @@ pub struct SprObservation {
     /// or b'Q': the last AMS start was sent after a quiet stale SinkTxNG window.
     pub sink_tx_cause: u8,
     /// What the Source answered to the information requests (`pd_partner`).
-    pub partner: pd_protocol::pd_partner::PartnerInfo,
+    pub partner: pd_inspect::pd_partner::PartnerInfo,
     /// The Source's EPR offer, when asked (`pd_spr::Limits::EPR_OFFER`).
-    pub epr_offer: pd_protocol::pd_spr::EprOffer,
-    pub epr_state: pd_protocol::pd_spr::EprState,
+    pub epr_offer: pd_inspect::pd_contract::EprOffer,
+    pub epr_state: pd_inspect::pd_contract::EprState,
     pub epr_keep_alives: u16,
     /// Largest observed SOP traffic gap during EPR, ms. Timestamped at the
     /// native receive/TX-ack boundary, not an electrical waveform measurement.
     pub epr_max_silence_ms: u16,
-    /// Last transmission that saw neither GoodCRC nor I_RETRYFAIL (ERR 000D).
-    pub tx_timeout: Option<TxTimeout>,
-    /// The last transmission was acknowledged by its GoodCRC frame without the
-    /// FUSB302's I_TXSENT (`ACK:G`).
-    pub tx_ack_goodcrc_only: bool,
 }
 impl SprObservation {
     pub const fn pending() -> Self {
@@ -112,12 +98,10 @@ impl SprObservation {
             selected_mv: None,
             selected_ma: None,
             selected_supply: Supply::Fixed,
-            adjust_current: false,
             cable_active: false,
             vconn_on: false,
-            bist_carriers: 0,
             cable_report: None,
-            cable_modes: pd_protocol::pd_cable_modes::Discovery::EMPTY,
+            cable_modes: pd_inspect::pd_cable_modes::Discovery::EMPTY,
             supply: Supply::Fixed,
             tx_off_verified: false,
             tx_written: false,
@@ -137,13 +121,11 @@ impl SprObservation {
             target_ma: 0,
             request_ma: 0,
             sink_tx_cause: 0,
-            partner: pd_protocol::pd_partner::PartnerInfo::PENDING,
-            epr_offer: pd_protocol::pd_spr::EprOffer::NotAsked,
-            epr_state: pd_protocol::pd_spr::EprState::Spr,
+            partner: pd_inspect::pd_partner::PartnerInfo::PENDING,
+            epr_offer: pd_inspect::pd_contract::EprOffer::NotAsked,
+            epr_state: pd_inspect::pd_contract::EprState::Spr,
             epr_keep_alives: 0,
             epr_max_silence_ms: 0,
-            tx_timeout: None,
-            tx_ack_goodcrc_only: false,
         }
     }
 }
@@ -160,8 +142,7 @@ pub struct Observation {
     pub cc_status: Option<[u8; 2]>,
     pub post_snapshot: Option<Snapshot>,
     pub selected_cc: Option<u8>,
-    pub capabilities: Option<pd_protocol::pd_rx::Advertisements>,
-    pub rx_polls: u16,
+    pub capabilities: Option<pd_inspect::pd_rx::Advertisements>,
     pub rx_packets: u16,
     pub rx_last_header: Option<u16>,
     pub rx_flags: [u8; 3],
@@ -176,13 +157,6 @@ pub struct Observation {
     pub cable_step: u8,
     /// Cable queries started in this session (diagnostic builds).
     pub cable_queries: u8,
-    /// `pd-boot-diagnostic` only: longest gap between two receive polls since
-    /// GoodCRC was enabled, ms (capped at 255).
-    pub poll_gap_ms: u8,
-    /// `pd-boot-diagnostic` only (`docs/SAFETY.md`): STATUS0 on the active CC
-    /// once after the first contract, with Rd on both CCs, then with Rd on the
-    /// active CC only; the original SWITCHES0 is restored.
-    pub rp_probe: Option<[u8; 2]>,
 }
 
 impl Default for Observation {
@@ -204,7 +178,6 @@ impl Observation {
             post_snapshot: None,
             selected_cc: None,
             capabilities: None,
-            rx_polls: 0,
             rx_packets: 0,
             rx_last_header: None,
             rx_flags: [0; 3],
@@ -214,8 +187,131 @@ impl Observation {
             boot_step_ms: 0,
             cable_step: 0,
             cable_queries: 0,
-            poll_gap_ms: 0,
-            rp_probe: None,
         }
     }
+}
+
+/// Turns what happens on the wire into an [`Observation`].
+#[derive(Debug, Default)]
+pub struct Recorder {
+    steps_since: Option<Instant>,
+    /// Acknowledged, and not answered yet.
+    requested_at: Option<Instant>,
+    /// Last message in EPR Mode.
+    epr_at: Option<Instant>,
+}
+
+impl Recorder {
+    /// With `steps_since`, show how far the session gets, counted from there
+    /// (`pd-boot-diagnostic`).
+    pub fn new(steps_since: Option<Instant>) -> Self {
+        Self {
+            steps_since,
+            ..Self::default()
+        }
+    }
+
+    pub fn record(&mut self, observation: &mut Observation, at: Instant, trace: &Trace) {
+        let spr = observation.spr.get_or_insert_with(SprObservation::pending);
+        let mut step = 0;
+        match trace {
+            Trace::Received(message) => {
+                let header = message.header();
+                observation.rx_packets = observation.rx_packets.wrapping_add(1);
+                observation.rx_last_header = Some(header.0);
+                spr.packets_serviced = spr.packets_serviced.saturating_add(1);
+                self.epr_traffic(spr, at);
+                step = 4;
+                let since = |asked: Instant| milliseconds(at.saturating_duration_since(asked));
+                match (header.message_type(), self.requested_at) {
+                    (MessageType::Data(DataType::SourceCapabilities), _) => {
+                        observation.capabilities = Some(advertisements(message.body()));
+                        step = 5;
+                    }
+                    (MessageType::Control(ControlType::Accept), Some(asked)) => {
+                        spr.accept_seen = true;
+                        spr.elapsed_accept_ms = Some(since(asked));
+                        step = 8;
+                    }
+                    (MessageType::Control(ControlType::PsRdy), Some(asked)) => {
+                        spr.psrdy_seen = true;
+                        spr.contract_seen = true;
+                        spr.elapsed_psrdy_ms = Some(since(asked));
+                        self.requested_at = None;
+                        step = 9;
+                    }
+                    // The contract before stays in force, if there is one.
+                    (MessageType::Control(ControlType::Reject | ControlType::Wait), Some(_)) => {
+                        spr.accept_seen = spr.contract_seen;
+                        spr.psrdy_seen = spr.contract_seen;
+                        self.requested_at = None;
+                    }
+                    _ => {}
+                }
+            }
+            Trace::Sent(header, took) => {
+                spr.tx_written = true;
+                spr.tx_goodcrc = true;
+                spr.tx_sent_irq = true;
+                spr.sink_tx_cause = 0;
+                self.epr_traffic(spr, at);
+                match header.message_type() {
+                    MessageType::Data(DataType::Request | DataType::EprRequest) => {
+                        spr.request_id = Some(header.message_id());
+                        spr.elapsed_ack_ms = Some(milliseconds(*took));
+                        spr.elapsed_accept_ms = None;
+                        spr.elapsed_psrdy_ms = None;
+                        spr.accept_seen = false;
+                        spr.psrdy_seen = false;
+                        self.requested_at = Some(at);
+                        step = 7;
+                    }
+                    MessageType::Extended(ExtendedType::ExtendedControl)
+                        if spr.epr_state == EprState::Active =>
+                    {
+                        spr.epr_keep_alives = spr.epr_keep_alives.saturating_add(1);
+                    }
+                    _ => {}
+                }
+            }
+            Trace::Unacknowledged(_) => {
+                spr.tx_written = true;
+                spr.tx_goodcrc = false;
+                spr.tx_sent_irq = false;
+                step = 6;
+            }
+            Trace::Withheld(_, cause) => {
+                spr.sink_tx_cause = match cause {
+                    Cause::Refused => b'G',
+                    Cause::Busy => b'M',
+                    Cause::Overtaken => b'C',
+                };
+            }
+            Trace::Recovered(_) => self.requested_at = None,
+        }
+        if let Some(since) = self.steps_since
+            && step > observation.boot_step
+        {
+            observation.boot_step = step;
+            observation.boot_step_ms = milliseconds(at.saturating_duration_since(since)).min(9_999);
+        }
+    }
+
+    fn epr_traffic(&mut self, spr: &mut SprObservation, at: Instant) {
+        if spr.epr_state != EprState::Active {
+            self.epr_at = None;
+        } else if let Some(last) = self.epr_at.replace(at) {
+            let gap = milliseconds(at.saturating_duration_since(last));
+            spr.epr_max_silence_ms = spr.epr_max_silence_ms.max(gap);
+        }
+    }
+}
+
+fn milliseconds(duration: Duration) -> u16 {
+    duration.as_millis().min(u16::MAX.into()) as u16
+}
+
+fn advertisements(objects: &[u8]) -> Advertisements {
+    let words = objects.as_chunks::<4>().0.iter();
+    Advertisements::new(words.map(|bytes| u32::from_le_bytes(*bytes)))
 }
