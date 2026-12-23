@@ -56,6 +56,8 @@ SECTIONS
     *(.rodata.*_10pd_inspect* .rodata.*_11pd_protocol* .rodata.*_7pd_sink* .rodata.*_10pd_message* .rodata.*_6pd_phy* .rodata.*_10fusb302_pd* .rodata.*_14fusb302_driver* .rodata.*_8firmware7pd_task* .rodata.*_8microfft* .rodata.*_11qc_protocol* .rodata.*_21single_wire_protocols*);
     /* Single-wire sessions run only in the line task, after the upper check. */
     *(.text.*_8firmware17single_wire_drive*7Session*);
+    /* The PD task alone ends a session with this. */
+    *(.text.*_8firmware8pd_trial6settle*);
     /* These logger RX entry points are called only by the verified upper PD task. */
     *(.text.*_8firmware6logger9pd_packet* .text.*_8firmware6logger10pd_stopped*);
     /* Recording, page snapshots and the button task run only after the upper

@@ -255,6 +255,9 @@ BIST Carrier Mode lasts 45 ms and is only answered at fixed 5 V.
 When a session ends for any reason, the controller is reset to its power-on baseline
 and all registers are verified: Rd on, nothing acknowledged. The shared bus then stays
 open and measuring goes on. The bus is latched only if a transfer or this check fails.
+Every boot starts with the same reset, because the controller can keep its registers
+through a power loss that is long enough to restart the meter. If the check fails at
+boot, PD stays off and the bus open.
 
 Sink-initiated AMS normally requires a quiet line, empty RX FIFO and, under PD3,
 SinkTxOK. **The board explicitly retains a nonstandard stale-SinkTxNG override**

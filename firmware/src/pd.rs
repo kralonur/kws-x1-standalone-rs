@@ -15,7 +15,7 @@ use firmware_core::settings::NextBoot;
 use crate::line_adc::LineVoltages;
 use crate::ui::{self, Protocol};
 pub use fusb302_pd::observation::{Phase, SprObservation};
-pub use fusb302_pd::snapshot::{Snapshot, snapshot};
+pub use fusb302_pd::snapshot::Snapshot;
 
 #[derive(Clone, Copy)]
 pub struct Observation {
