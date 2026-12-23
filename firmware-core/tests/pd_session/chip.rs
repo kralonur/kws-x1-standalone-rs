@@ -64,6 +64,8 @@ const CONTROL3: usize = 0x09;
 const RESET: usize = 0x0c;
 const FIFO: usize = 0x43;
 const VCONN_CC2: u8 = 1 << 5;
+/// POWERROLE, bit 8 of every GoodCRC: Cable Plug on SOP'.
+const CABLE_PLUG: u8 = 1 << 7;
 /// Message type with the number of objects and the extended bit.
 const KIND: u16 = EXTENDED | 7 << 12 | 0x1f;
 const EXTENDED: u16 = 1 << 15;
@@ -106,7 +108,7 @@ pub struct Chip {
     marker_id: u16,
     marker_reply: Option<(Instant, Vec<u8>)>,
     talking: bool,
-    to_source: VecDeque<Option<(Vec<u8>, Instant)>>,
+    to_source: VecDeque<Option<(To, Vec<u8>, Instant)>>,
     /// The charger asks something before it answers Get_Source_Cap_Extended.
     pub interrupts: bool,
     /// How many of the charger's next GoodCRCs get lost.
@@ -173,7 +175,7 @@ impl Chip {
         self.events[2] |= 0x10;
     }
 
-    /// A message for the port. Returns whether it was acknowledged.
+    /// A message for the port. Returns whether it was acknowledged, as a plug on SOP'.
     fn hear(&mut self, to: To, frame: &[u8]) -> bool {
         if to != To::Port && self.registers[CONTROL1] & 1 << to as u8 == 0 {
             return false;
@@ -181,7 +183,8 @@ impl Chip {
         self.push(to, frame);
         let acknowledged = self.registers[SWITCHES1] & 7 == 5;
         self.events[1] |= u8::from(acknowledged);
-        acknowledged
+        let plug = self.registers[SWITCHES1] & CABLE_PLUG != 0;
+        acknowledged && (to == To::Port || self.vconn() || plug)
     }
 
     /// The meter's Rd acts like 2.9 kOhm. While it powers the plug, about 5.9 kOhm
@@ -293,7 +296,7 @@ impl Chip {
         }
         if to == To::Port || plug {
             self.to_source
-                .push_back(Some((frame.to_vec(), Instant::now())));
+                .push_back(Some((to, frame.to_vec(), Instant::now())));
         } else {
             self.ask_marker(header, frame);
         }
@@ -431,18 +434,26 @@ impl<'a> Source<'a> {
 
 impl Phy for Source<'_> {
     type Error = Infallible;
+    const VCONN_SWAP: bool = true;
+
+    async fn set_vconn(&mut self, _: bool) -> Result<(), TxError<Infallible>> {
+        Ok(())
+    }
 
     async fn receive(&mut self, buf: &mut [u8]) -> Result<Received, RxError<Infallible>> {
         loop {
             let next = self.chip.borrow_mut().to_source.pop_front();
             if let Some(next) = next {
-                let (frame, acknowledged_at) = next.ok_or(RxError::HardReset)?;
+                let (from, frame, acknowledged_at) = next.ok_or(RxError::HardReset)?;
                 if u16::from_le_bytes([frame[0], frame[1]]) & KIND == SOFT_RESET {
                     self.extra = 0;
                 }
                 buf[..frame.len()].copy_from_slice(&frame);
                 return Ok(Received {
-                    sop: Sop::Sop,
+                    sop: match from {
+                        To::Port => Sop::Sop,
+                        _ => Sop::SopPrime,
+                    },
                     len: frame.len(),
                     acknowledged_at,
                 });
@@ -457,9 +468,11 @@ impl Phy for Source<'_> {
         frame: &[u8],
         _: TxMode,
     ) -> Result<Instant, TxError<Infallible>> {
-        assert_eq!(sop, Sop::Sop);
         if !self.chip.borrow().to_source.is_empty() {
             return Err(TxError::Discarded);
+        }
+        if sop != Sop::Sop {
+            return self.say(To::Near, frame).await;
         }
         let header = u16::from_le_bytes([frame[0], frame[1]]);
         if header & KIND == SOFT_RESET {

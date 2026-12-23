@@ -674,7 +674,7 @@ checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 [[package]]
 name = "fusb302-driver"
 version = "0.1.0"
-source = "git+https://github.com/kralonur/fusb302-rs?rev=16d0e9bec83b83d2bccf85c96cb327d067ebcefb#16d0e9bec83b83d2bccf85c96cb327d067ebcefb"
+source = "git+https://github.com/kralonur/fusb302-rs?rev=cb1aaf6824c32e09a4b2dd0fb6a2ca6235ccb8d0#cb1aaf6824c32e09a4b2dd0fb6a2ca6235ccb8d0"
 dependencies = [
  "embedded-hal-async",
  "thiserror",
@@ -683,7 +683,7 @@ dependencies = [
 [[package]]
 name = "fusb302-pd"
 version = "0.1.0"
-source = "git+https://github.com/kralonur/fusb302-rs?rev=16d0e9bec83b83d2bccf85c96cb327d067ebcefb#16d0e9bec83b83d2bccf85c96cb327d067ebcefb"
+source = "git+https://github.com/kralonur/fusb302-rs?rev=cb1aaf6824c32e09a4b2dd0fb6a2ca6235ccb8d0#cb1aaf6824c32e09a4b2dd0fb6a2ca6235ccb8d0"
 dependencies = [
  "crc",
  "embedded-hal-async",

@@ -28,8 +28,8 @@ embedded-graphics = "0.8.2"
 embedded-hal-async = "1.0.0"
 firmware-core = { path = "firmware-core" }
 firmware-image = { path = "firmware-image" }
-fusb302-driver = { git = "https://github.com/kralonur/fusb302-rs", rev = "16d0e9bec83b83d2bccf85c96cb327d067ebcefb" }
-fusb302-wire = { package = "fusb302-pd", git = "https://github.com/kralonur/fusb302-rs", rev = "16d0e9bec83b83d2bccf85c96cb327d067ebcefb" }
+fusb302-driver = { git = "https://github.com/kralonur/fusb302-rs", rev = "cb1aaf6824c32e09a4b2dd0fb6a2ca6235ccb8d0" }
+fusb302-wire = { package = "fusb302-pd", git = "https://github.com/kralonur/fusb302-rs", rev = "cb1aaf6824c32e09a4b2dd0fb6a2ca6235ccb8d0" }
 fusb302-pd = { package = "fusb302-session", path = "fusb302-pd" }
 git-version = "0.3.9"
 hc32f460-hal = { git = "https://github.com/kralonur/hc32f460-rs", rev = "3fad3613a2d3774d34dc76448b3bbc9ce7b50f42" }
