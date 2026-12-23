@@ -11,12 +11,22 @@ test = false
 bench = false
 
 [dependencies]
+embassy-time.workspace = true
 fusb302-pd.workspace = true
 heatshrink.workspace = true
 libm.workspace = true
 microfft = { workspace = true, features = ["size-1024"] }
-pd-protocol.workspace = true
+pd-message.workspace = true
+pd-inspect.workspace = true
+pd-sink.workspace = true
 qc-protocol.workspace = true
 single-wire-protocols.workspace = true
-usbpd = { workspace = true, default-features = false, features = ["epr"] }
 
+[dev-dependencies]
+crc.workspace = true
+embassy-futures.workspace = true
+embassy-time = { workspace = true, features = ["tick-hz-1_000"] }
+embassy-time-driver.workspace = true
+embedded-hal-async.workspace = true
+pd-phy.workspace = true
+pd-source.workspace = true

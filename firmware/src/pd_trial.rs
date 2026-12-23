@@ -1,18 +1,51 @@
-//! Persistent female-port fixed-target SPR session; one bus lease per transaction.
-use crate::bus::{BUS_LATCH, bus_failed, note_bus_failure};
-use crate::{pd, pd_cc, pd_service, pd_spr_phy};
-use embedded_hal_async::i2c::{ErrorType, I2c, Operation};
+//! The charger-facing PD session: the FUSB302 as radio, the `pd-sink` engine and
+//! [`Selection`] as its policy, side by side on the interrupt executor.
+use core::{
+    cell::{Cell, RefCell},
+    convert::Infallible,
+    future::pending,
+    sync::atomic::{AtomicBool, AtomicU32, Ordering as AtomicOrdering},
+};
 
+use embassy_futures::select::{Either3, select3};
+use embassy_time::{Duration, Instant, Timer};
+use embedded_hal_async::i2c::{ErrorType, I2c, Operation};
+use firmware_core::pd_spr::{self, EprOffer, Selection};
+use fusb302_pd::{
+    config,
+    observation::{Recorder, ResetTimeout, SprObservation},
+    port::{self, GatedBus, HardReset, Port, Setup, Shared, Status, Stop},
+};
+
+use crate::bus::{BUS_LATCH, bus_failed, note_bus_failure};
+use crate::ina226;
+use crate::pd_spr_phy::{BOARD, EMARKER};
+use crate::{pd, pd_cc};
+
+/// How often the session looks at the buttons and at VBUS.
+const CONTROL_PERIOD: Duration = Duration::from_millis(10);
+/// How often the screens get news.
+const PUBLISH_PERIOD: Duration = Duration::from_millis(100);
+/// Back held this long ends the session.
+const STOP_HOLD: Duration = Duration::from_secs(1);
+/// After Hard Reset Signaling, VBUS falls below vSafe0V within tPSHardReset and
+/// tSafe0V (35 + 650 ms), or tPSSourceOff from EPR (1400 ms), and returns within
+/// tSrcRecover and tSrcTurnOn (1000 + 275 ms) (USB PD Tables 4.7, 4.9 and 7.10). Allow
+/// a margin for the sensor. The 5 V window widens the vSafe5V minimum of 4.75 V.
+const VBUS_OFF: Duration = Duration::from_millis(1_500);
+const VBUS_ON: Duration = Duration::from_millis(1_500);
+const VBUS_SAFE0_MV: u32 = 800;
+const VBUS_SAFE5_MV: core::ops::RangeInclusive<u32> = 4_500..=5_500;
+
+/// I2C3, for one transfer at a time.
+#[derive(Clone, Copy)]
 struct SharedBus;
 
 /// `pd-boot-diagnostic` (`docs/SAFETY.md`): the longest I2C3 lock wait,
-/// I2C transfer and 1 ms delay overshoot in this session, ms. A receive-poll gap
-/// (`Observation::poll_gap_ms`) is made of these plus engine CPU time.
+/// I2C transfer and overshoot of a delay in this session, ms.
 pub static LOCK_WAIT_MAX: AtomicU32 = AtomicU32::new(0);
 pub static TRANSFER_MAX: AtomicU32 = AtomicU32::new(0);
 pub static DELAY_OVER_MAX: AtomicU32 = AtomicU32::new(0);
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering as AtomicOrdering};
-
 fn note_max(max: &AtomicU32, since: embassy_time::Instant) -> embassy_time::Instant {
     let now = embassy_time::Instant::now();
     if cfg!(feature = "pd-boot-diagnostic") {
@@ -24,21 +57,6 @@ fn note_max(max: &AtomicU32, since: embassy_time::Instant) -> embassy_time::Inst
     now
 }
 
-/// `embassy_time::Delay` that records how late it wakes (diagnostic only).
-struct TimedDelay;
-impl embedded_hal_async::delay::DelayNs for TimedDelay {
-    async fn delay_ns(&mut self, ns: u32) {
-        let began = embassy_time::Instant::now();
-        embassy_time::Timer::after_nanos(u64::from(ns)).await;
-        if cfg!(feature = "pd-boot-diagnostic") {
-            let late = began
-                .elapsed()
-                .as_millis()
-                .saturating_sub(u64::from(ns) / 1_000_000);
-            DELAY_OVER_MAX.fetch_max(late as u32, AtomicOrdering::Relaxed);
-        }
-    }
-}
 impl ErrorType for SharedBus {
     type Error = hc32f460_hal::i2c::Error;
 }
@@ -48,24 +66,7 @@ impl I2c for SharedBus {
         address: u8,
         operations: &mut [Operation<'_>],
     ) -> Result<(), Self::Error> {
-        let asked = embassy_time::Instant::now();
-        let mut guard = crate::bus::I2C3.lock().await;
-        let locked = note_max(&LOCK_WAIT_MAX, asked);
-        if bus_failed() {
-            return Err(hc32f460_hal::i2c::Error::NotReady);
-        }
-        let bus = guard.as_mut().ok_or(hc32f460_hal::i2c::Error::NotReady)?;
-        // Run the transfer to completion here (see `spin`). Awaiting it costs
-        // one executor turn per byte: a 31-byte FIFO read took 14 ms on hardware
-        // and the Request missed the Source's SenderResponseTimer (at least
-        // 27 ms, Table 7.10; budget 24 ms for PD2), triggering Hard Reset. At
-        // 400 kHz a transfer takes under 1 ms; its 50 ms timeout still bounds it.
-        let result = spin(bus.transaction(address, operations));
-        note_max(&TRANSFER_MAX, locked);
-        if let Err(error) = result {
-            note_bus_failure(bus, error);
-        }
-        result
+        transfer(address, operations, None).await.map(|_| ())
     }
 }
 
@@ -83,51 +84,65 @@ fn spin<F: core::future::Future>(future: F) -> F::Output {
 }
 
 /// SinkTxOK gate (section 7.2, `docs/SAFETY.md`): one I2C3 lease and no
-/// executor turn from the STATUS0 sample to the TXON byte. At 400 kHz the two
-/// reads and a FIFO write of at most 39 bytes take about 1.3 ms; tSinkDelay is
+/// executor turn from the STATUS0 sample to the TXON byte. At 400 kHz the status
+/// read and a FIFO write of at most 39 bytes take under 1.3 ms nominal; tSinkDelay is
 /// 5 ms. Each HAL operation keeps its own 50 ms timeout as the hard ceiling.
-impl pd_spr_phy::GatedBus for SharedBus {
+impl GatedBus for SharedBus {
     async fn gated_write(
         &mut self,
         address: u8,
         status_register: u8,
-        allow: impl FnOnce(pd_spr_phy::Status) -> bool,
+        allow: impl FnOnce(Status) -> bool,
         bytes: &[u8],
     ) -> Result<bool, Self::Error> {
-        let asked = embassy_time::Instant::now();
-        let mut guard = crate::bus::I2C3.lock().await;
-        note_max(&LOCK_WAIT_MAX, asked);
-        if bus_failed() {
-            return Err(hc32f460_hal::i2c::Error::NotReady);
-        }
-        let bus = guard.as_mut().ok_or(hc32f460_hal::i2c::Error::NotReady)?;
-        let result = spin(async {
+        let mut gate = Some(allow);
+        transfer(
+            address,
+            &mut [Operation::Write(bytes)],
+            Some((status_register, &mut |status| {
+                gate.take().is_some_and(|allow| allow(status))
+            })),
+        )
+        .await
+    }
+}
+
+/// Share one lease and error path for ordinary transfers and gated writes.
+/// Awaiting each HAL byte took 14 ms for a 31-byte FIFO read on hardware,
+/// missing SenderResponseTimer. Spin under the lease (50 ms HAL timeout).
+async fn transfer(
+    address: u8,
+    operations: &mut [Operation<'_>],
+    gate: Option<(u8, &mut dyn FnMut(Status) -> bool)>,
+) -> Result<bool, hc32f460_hal::i2c::Error> {
+    let asked = embassy_time::Instant::now();
+    let mut guard = crate::bus::I2C3.lock().await;
+    let locked = note_max(&LOCK_WAIT_MAX, asked);
+    if bus_failed() {
+        return Err(hc32f460_hal::i2c::Error::NotReady);
+    }
+    let bus = guard.as_mut().ok_or(hc32f460_hal::i2c::Error::NotReady)?;
+    let result = (|| {
+        if let Some((register, allow)) = gate {
+            // Same contiguous STATUS0/1 read as Fusb302::status (DS Tables 37–38).
             let mut samples = [0; 2];
-            // STATUS1 immediately follows STATUS0 (DS Tables 37–38).
-            let registers = [status_register, status_register + 1];
-            for (sample, register) in samples.iter_mut().zip(registers) {
-                bus.transaction(
-                    address,
-                    &mut [
-                        Operation::Write(&[register]),
-                        Operation::Read(core::slice::from_mut(sample)),
-                    ],
-                )
-                .await?;
-            }
+            spin(bus.transaction(
+                address,
+                &mut [Operation::Write(&[register]), Operation::Read(&mut samples)],
+            ))?;
             let [status0, status1] = samples;
-            if !allow(pd_spr_phy::Status { status0, status1 }) {
+            if !allow(Status { status0, status1 }) {
                 return Ok(false);
             }
-            bus.transaction(address, &mut [Operation::Write(bytes)])
-                .await?;
-            Ok(true)
-        });
-        if let Err(error) = result {
-            note_bus_failure(bus, error);
         }
-        result
+        spin(bus.transaction(address, operations))?;
+        Ok(true)
+    })();
+    note_max(&TRANSFER_MAX, locked);
+    if let Err(error) = result {
+        note_bus_failure(bus, error);
     }
+    result
 }
 
 /// Latest input state from `button_task`; nothing pressed on the meter page
@@ -164,8 +179,7 @@ fn restart_requested() -> bool {
 /// `list_all` (the cable test, the full scan) asks for the EPR offer unasked.
 fn control(
     observation: &mut fusb302_pd::observation::Observation,
-    selection: &firmware_core::pd_spr::Selection,
-    store: Option<&dyn firmware_core::pd_svids::Store>,
+    selection: &Selection,
     plug_in_charger: bool,
     cable_test: bool,
     list_all: bool,
@@ -189,209 +203,100 @@ fn control(
     // charger's selectable EPR profiles need its offer: ask as soon as the
     // contract allows; a later long OK asks again.
     if (list_all || !cable_test && selection.epr_capable())
-        && selection.epr_offer() == pd_spr::EprOffer::NotAsked
+        && selection.epr_offer() == EprOffer::NotAsked
     {
         selection.request_epr_offer();
     }
     selection.resume_5v_query();
     if !plug_in_charger {
+        let store = Some(&crate::CABLE_SVID_STORE as _);
         pd::control_cable_selection(observation, selection, detail_page(), store);
     }
 }
 
-/// Back held (for the session's stop delay) or a restart ends the session.
-fn stop_requested() -> bool {
-    input().pressed & firmware_core::buttons::BACK != 0 || restart_requested()
-}
-
-use firmware_core::pd_spr;
-
-struct Clock;
-impl pd_spr_phy::Clock for Clock {
-    fn now_ms(&self) -> u64 {
-        embassy_time::Instant::now().as_millis()
-    }
-}
-impl pd_spr::Timer for Clock {
-    async fn after_millis(ms: u64) {
-        embassy_time::Timer::after_millis(ms).await;
-    }
-    async fn after_timer(timer: pd_spr::TimerType, ms: u64) {
-        use pd_spr::TimerType;
-        embassy_time::Timer::after_millis(ms).await;
-        // These Ready selects, and the answer waits whose receive keeps polling
-        // during the window, must not cancel an active native I2C receive
-        // future. A whole display frame cannot starve the interrupt executor,
-        // but a bus transaction must still finish before the timer takes control.
-        if matches!(
-            timer,
-            TimerType::SinkPPSPeriodic
-                | TimerType::SinkEPRKeepAlive
-                | TimerType::SinkEPREnter
-                | TimerType::SenderResponse
-                | TimerType::VDMResponse
-        ) {
-            pd_spr_phy::wait_for_rx_idle(&mut embassy_time::Delay).await;
-        }
+/// Back or a restart ends the session, once held or pending for [`STOP_HOLD`].
+fn end_requested() -> Option<End> {
+    if restart_requested() {
+        Some(End::Restart)
+    } else {
+        (input().pressed & firmware_core::buttons::BACK != 0).then_some(End::Stop)
     }
 }
 
+/// Why the session is over, without a fault.
+#[derive(Clone, Copy)]
+enum End {
+    Stop,
+    Restart,
+    /// A port without PD.
+    Silent,
+}
+
+enum Outcome {
+    End(End),
+    HardReset(HardReset),
+    Failed,
+}
+
+/// Error codes on the PD screen (`docs/meter-guide.md`).
+mod code {
+    pub const BUS: u8 = 0x01;
+    pub const NOT_STARTED: u8 = 0x02;
+    pub const BOUNDARY: u8 = 0x03;
+    pub const CONTROLLER: u8 = 0x05;
+    pub const UNEXPECTED_TX: u8 = 0x06;
+    pub const PEER: u8 = 0x0f;
+    pub const HARD_RESET_FAILED: u8 = 0x11;
+    pub const VBUS: u8 = 0x13;
+    pub const HARD_RESET_RECEIVED: u8 = 0x25;
+    pub const NO_OFFER: u8 = 0x28;
+    pub const ENGINE: u8 = 0x2a;
+    pub const HARD_RESET_SENT: u8 = 0x2c;
+}
+
+type BusError = hc32f460_hal::i2c::Error;
+
+/// One session from the checked startup until Back, a restart or a failure.
 pub async fn run(observation: &mut pd::Observation, report: pd_cc::Report) {
-    let selection = pd_spr::Selection::new();
     // Presses made before this session (e.g. an OK with no charger) must not
     // request anything now; a pending Restart is preserved.
     crate::PD_COMMANDS.clear_stale();
-    let mut bus = SharedBus;
-    let clock = Clock;
-    let mut delay = TimedDelay;
-    let mut error;
-    {
-        let plug_in_charger = observation.listen.is_some();
-        selection.set_plug_in_charger(plug_in_charger);
-        let cable_test = observation.cable_test;
-        let list_all = cable_test || observation.scan_pd;
-        let control = |observation: &mut fusb302_pd::observation::Observation,
-                       store: Option<&dyn firmware_core::pd_svids::Store>| {
-            control(
-                observation,
-                &selection,
-                store,
-                plug_in_charger,
-                cable_test,
-                list_all,
-            )
-        };
-        let identity_started = || selection.set_mode_cursor(None);
-        let board_observation = *observation;
-        let publish = |phy| crate::store_observation(&board_observation.with_phy(phy));
-        let config = pd_spr_phy::Config {
-            persistent: true,
-            selection: Some(&selection),
-            control: Some(&control),
-            identity_started: Some(&identity_started),
-            publish: Some(&publish),
-            trace_steps: cfg!(feature = "pd-boot-diagnostic"),
-            trace_cable: cfg!(feature = "cable-log"),
-            stop_requested: Some(stop_requested),
-            svids: Some(&crate::CABLE_SVID_STORE),
-            emarker: observation.cable_test,
-        };
-        let mut phy_observation = observation.phy;
-        phy_observation.phase = pd::Phase::Negotiating;
-        let (mut phy, started) = pd_spr_phy::Session::start(
-            &mut bus,
-            &mut delay,
-            &clock,
-            config,
-            phy_observation,
-            report,
-        )
-        .await;
-        if let Err(failure) = started {
-            error = Some(failure);
-        } else {
-            let trace = core::cell::RefCell::new(pd_spr::MaintainedTrace::default());
-            let mut trial = pd_spr::Trial::maintained();
-            let mut sent_hard_reset = false;
-            match trial
-                .run_selectable::<_, Clock>(&mut phy, &trace, &selection)
-                .await
-            {
-                Ok(()) => {
-                    phy.observation.phase = pd::Phase::Failed;
-                    phy.observation.rx_error = 43;
-                }
-                Err(failure) => {
-                    phy.observation.phase = pd::Phase::Failed;
-                    phy.observation.rx_error = match failure {
-                        pd_spr::Error::Stopped => 32,
-                        pd_spr::Error::UnsupportedPhy => 33,
-                        pd_spr::Error::UnsafeCapabilities => 34,
-                        pd_spr::Error::Peer => 35,
-                        pd_spr::Error::ReceiveDiscarded => 36,
-                        pd_spr::Error::HardResetReceived => 37,
-                        pd_spr::Error::HardResetSent => {
-                            sent_hard_reset = true;
-                            44
-                        }
-                        pd_spr::Error::Transmit(_) => 38,
-                        pd_spr::Error::Declined(_) => 39,
-                        pd_spr::Error::RecoveryBlocked => {
-                            if !phy.observation.spr.is_some_and(|spr| spr.tx_written)
-                                && phy.observation.rx_packets == 0
-                            {
-                                phy.observation.phase = pd::Phase::NoCapabilities;
-                            }
-                            40
-                        }
-                        pd_spr::Error::TransmissionBlocked => 41,
-                        pd_spr::Error::Engine(_) => 42,
-                    };
-                }
-            }
-            error = phy.take_error();
-            // The cable test's restart: from the stopped idle contract, a Hard
-            // Reset makes the charger start over as at attach (`docs/SAFETY.md`).
-            if restart_requested() && matches!(error, Some(pd_spr_phy::Error::StopRequested)) {
-                crate::logger::prepare_restart().await;
-                sent_hard_reset = true;
-                error = phy.restart().await.err();
-            }
-            // PE_SNK_Transition_to_default (`docs/SAFETY.md`) when the
-            // PHY saw Hard Reset Signaling and, for ours, the wrapper sent it.
-            if phy.hard_reset_received() || (phy.hard_reset_sent() && sent_hard_reset) {
-                phy.observation.phase = pd::Phase::Failed;
-                phy.observation.rx_error = if phy.hard_reset_sent() { 44 } else { 37 };
-                publish(phy.observation);
-                match phy.transition_to_default().await {
-                    // VBUS is back at vSafe5V and the PHY at its boot baseline
-                    // with Rd unchanged: restart like a power-up (5 V default).
-                    Ok(()) => cortex_m::peripheral::SCB::sys_reset(),
-                    Err(failure) => error = Some(failure),
-                }
-            }
-            if matches!(error, Some(pd_spr_phy::Error::StopRequested)) {
-                let contract = trace.borrow().contract.clone();
-                error = None;
-                if let Some(contract) = contract {
-                    match phy.finish(&contract).await {
-                        Ok(after) => {
-                            phy.observation.post_snapshot = Some(after);
-                            phy.observation.phase = pd::Phase::Contracted;
-                            phy.observation.rx_error = 0;
-                        }
-                        Err(failure) => error = Some(failure),
-                    }
-                } else {
-                    error = Some(pd_spr_phy::Error::Completion);
-                }
-            }
-            // A port without PD is a valid supply: put the PHY back at its
-            // checked baseline so the meter keeps the bus. Failure latches below.
-            if error.is_none() && phy.observation.phase == pd::Phase::NoCapabilities {
-                match phy.finish_unheard().await {
-                    Ok(after) => phy.observation.post_snapshot = Some(after),
-                    Err(failure) => error = Some(failure),
-                }
-            }
-            if phy.observation.phase != pd::Phase::Contracted && !phy.stopped() {
-                phy.stop();
+    observation.phase = pd::Phase::Negotiating;
+    let plug = observation.cable_test.then_some(EMARKER);
+    let Ok(setup) = start(observation, &report, plug).await else {
+        return;
+    };
+    match session(observation, setup).await {
+        Outcome::End(End::Stop) => {
+            let before = vbus_mv().await;
+            if settle(observation).await {
+                observation.phase = pd::Phase::Contracted;
+                let after = vbus_mv().await;
+                let spr = spr(observation);
+                spr.vbus_rdy_mv = before.map(millivolts);
+                spr.vbus_post_mv = after.map(millivolts);
+                spr.tx_off_verified = true;
             }
         }
-        if error.is_none() {
-            error = phy.take_error();
+        Outcome::End(End::Silent) => {
+            if settle(observation).await {
+                observation.phase = pd::Phase::NoCapabilities;
+                observation.rx_error = code::NO_OFFER;
+            }
         }
-        *observation = observation.with_phy(phy.observation);
-        observation.restore_unverified = phy.unverified();
-        observation.failed_register = phy.register().unwrap_or(0);
-    }
-    if let Some(failure) = error {
-        failure_report(observation, failure);
-    }
-    // An uncertain/changed PHY and cancelled HAL cannot safely share this bus.
-    // Nothing attempts to turn TX off, reset, restore or request again on error.
-    if observation.phase != pd::Phase::Contracted && observation.restore_unverified {
-        BUS_LATCH.fail();
+        Outcome::End(End::Restart) => restart(observation).await,
+        Outcome::HardReset(reset) => {
+            let code = match reset {
+                HardReset::Sent => code::HARD_RESET_SENT,
+                HardReset::Received => code::HARD_RESET_RECEIVED,
+            };
+            transition_to_default(observation, code).await;
+        }
+        // Every transfer has ended, so a working bus can still be handed back.
+        Outcome::Failed if bus_failed() => observation.restore_unverified = true,
+        Outcome::Failed => {
+            settle(observation).await;
+        }
     }
 }
 
@@ -402,119 +307,246 @@ pub async fn run(observation: &mut pd::Observation, report: pd_cc::Report) {
 /// first. Returns only after a failure, recorded in `observation`: `true`
 /// when VBUS was outside the start window, before anything was written.
 pub async fn restart_unheard(observation: &mut pd::Observation, report: pd_cc::Report) -> bool {
-    let mut bus = SharedBus;
-    let clock = Clock;
-    let mut delay = TimedDelay;
-    let board_observation = *observation;
-    let publish = |phy| crate::store_observation(&board_observation.with_phy(phy));
-    let config = pd_spr_phy::Config {
-        persistent: false,
-        selection: None,
-        control: None,
-        identity_started: None,
-        publish: Some(&publish),
-        trace_steps: false,
-        trace_cable: false,
-        stop_requested: None,
-        svids: None,
-        emarker: false,
-    };
-    let (mut phy, started) = pd_spr_phy::Session::start(
-        &mut bus,
-        &mut delay,
-        &clock,
-        config,
-        observation.phy,
-        report,
-    )
-    .await;
-    let mut error = started.err();
-    if error.is_none() {
-        crate::logger::prepare_restart().await;
-        error = phy.restart_unheard().await.err();
-    }
-    if error.is_none() && phy.hard_reset_sent() {
-        match phy.transition_to_default().await {
-            Ok(()) => cortex_m::peripheral::SCB::sys_reset(),
-            Err(failure) => error = Some(failure),
+    match start(observation, &report, None).await {
+        Ok(_) => {
+            restart(observation).await;
+            false
         }
+        Err(settling) => settling,
     }
-    if !phy.stopped() {
-        phy.stop();
-    }
-    *observation = observation.with_phy(phy.observation);
-    observation.restore_unverified = phy.unverified();
-    observation.failed_register = phy.register().unwrap_or(0);
-    let error = error.or_else(|| phy.take_error());
-    let settling = matches!(error, Some(pd_spr_phy::Error::InputVoltage { .. }));
-    if let Some(failure) = error {
-        failure_report(observation, failure);
-    }
-    if observation.restore_unverified {
-        BUS_LATCH.fail();
-    }
-    settling && !observation.restore_unverified
 }
 
-fn failure_report(
+/// Fails with `true` if VBUS was outside the start window and nothing else happened.
+async fn start(
     observation: &mut pd::Observation,
-    failure: pd_spr_phy::Error<hc32f460_hal::i2c::Error>,
-) {
-    use pd_spr_phy::Error;
+    report: &pd_cc::Report,
+    plug: Option<[u32; 4]>,
+) -> Result<Setup, bool> {
+    let Some(mv) = vbus_mv().await else {
+        bus_fault(observation, ina226::ADDRESS, ina226::BUS_VOLTAGE);
+        return Err(false);
+    };
+    spr(observation).vbus_pre_mv = Some(millivolts(mv));
+    let (error, written) = match port::start(SharedBus, &BOARD, report, mv, plug).await {
+        Ok(setup) => {
+            observation.selected_cc = Some(setup.pin as u8);
+            return Ok(setup);
+        }
+        Err(failure) => failure,
+    };
+    if written && !bus_failed() {
+        settle(observation).await;
+    }
     observation.phase = pd::Phase::Failed;
-    observation.rx_error = 1;
-    match failure {
-        Error::Orientation | Error::InputVoltage { .. } => {
+    match &error {
+        port::Error::Config(error) => config_fault(observation, error),
+        port::Error::Orientation | port::Error::InputVoltage { .. } => {
             observation.phase = pd::Phase::Guarded;
-            observation.rx_error = 2;
+            observation.rx_error = code::NOT_STARTED;
         }
-        Error::Config(pd_cc::Error::Bus { register, .. })
-        | Error::Rx(pd_service::Error::Bus { register, .. }) => {
-            observation.failed_register = register;
+        port::Error::Boundary { status } => {
+            observation.failed_register = fusb302_pd::register::STATUS1;
+            observation.failed_value = Some(*status);
+            observation.rx_error = code::BOUNDARY;
+        }
+        port::Error::Flags => observation.rx_error = code::UNEXPECTED_TX,
+    }
+    Err(matches!(error, port::Error::InputVoltage { .. }))
+}
+
+/// The engine, its radio and the board's controls side by side. The radio ends
+/// last, after its transfer in progress.
+async fn session(observation: &mut pd::Observation, setup: Setup) -> Outcome {
+    let shared = Shared::new(&BOARD);
+    let selection = Selection::new(&shared);
+    let plug_in_charger = observation.listen.is_some();
+    selection.set_plug_in_charger(plug_in_charger);
+    let cable_test = observation.cable_test;
+    let list_all = cable_test || observation.scan_pd;
+    let board = *observation;
+    let phy = RefCell::new(observation.phy);
+    let steps = cfg!(feature = "pd-boot-diagnostic").then(Instant::now);
+    let mut recorder = Recorder::new(steps);
+    let failure = Cell::new(None);
+    let end = Cell::new(None);
+
+    let watch = |at, trace| recorder.record(&mut phy.borrow_mut(), at, &trace);
+    let store = Some(&crate::CABLE_SVID_STORE as _);
+    let radio = port::drive(&shared, &BOARD, setup, SharedBus, store, watch);
+    let engine = async {
+        let Err(error) = pd_sink::run(&mut Port(&shared), &mut &selection, pd_spr::config()).await;
+        failure.set(Some(error));
+        shared.stop();
+        pending::<Infallible>().await
+    };
+    let controls = async {
+        let (mut held_since, mut ending) = (None, None);
+        let mut published = Instant::now();
+        loop {
+            let asleep = Instant::now();
+            Timer::after(CONTROL_PERIOD).await;
+            let now = note_max(&DELAY_OVER_MAX, asleep + CONTROL_PERIOD);
+            let vbus = vbus_mv().await;
+            if vbus.is_none() || shared.hard_reset().is_some() {
+                shared.stop();
+                continue;
+            }
+            let mut phy = phy.borrow_mut();
+            selection.show(&mut phy);
+            control(&mut phy, &selection, plug_in_charger, cable_test, list_all);
+            if let Some(spr) = &mut phy.spr {
+                shared.show_mode(spr.cable_modes.mode);
+                spr.vbus_live_mv = vbus.filter(|_| spr.contract_seen).map(millivolts);
+            }
+            if let Some(mv) = vbus {
+                shared.set_vbus(mv);
+            }
+            if selection.is_silent() && phy.rx_packets == 0 {
+                end.set(Some(End::Silent));
+                shared.stop();
+            }
+            match end_requested() {
+                None => held_since = None,
+                wanted if now >= *held_since.get_or_insert(now) + STOP_HOLD => ending = wanted,
+                Some(_) => {}
+            }
+            // From here on the button does not matter: leaving EPR takes a while.
+            if ending.is_some() && selection.is_idle() && shared.is_quiet() {
+                end.set(ending);
+                shared.stop();
+            } else if ending.is_some() {
+                selection.request_epr_exit();
+            }
+            if now >= published + PUBLISH_PERIOD {
+                published = now;
+                crate::store_observation(&board.with_phy(*phy));
+            }
+        }
+    };
+    let Either3::First(stop) = select3(radio, engine, controls).await;
+
+    let mut phy = phy.into_inner();
+    selection.show(&mut phy);
+    *observation = observation.with_phy(phy);
+    if let Some(reset) = shared.hard_reset() {
+        return Outcome::HardReset(reset);
+    }
+    if let Some(end) = end.get() {
+        return Outcome::End(end);
+    }
+    observation.phase = pd::Phase::Failed;
+    observation.rx_error = match (stop, failure.take()) {
+        _ if bus_failed() => code::BUS,
+        (Stop::Unstable(_), _) => code::CONTROLLER,
+        (_, Some(pd_sink::Error::DataRoleConflict)) => code::PEER,
+        (_, Some(pd_sink::Error::HardResetFailed)) => code::HARD_RESET_FAILED,
+        (_, Some(pd_sink::Error::VbusTimeout)) => code::VBUS,
+        (_, Some(pd_sink::Error::NoResponse)) => code::NO_OFFER,
+        _ => code::ENGINE,
+    };
+    Outcome::Failed
+}
+
+/// Hard Reset Signaling makes the charger start over as at attach
+/// (`docs/SAFETY.md`), and the meter with it.
+async fn restart(observation: &mut pd::Observation) {
+    crate::logger::prepare_restart().await;
+    match port::send_hard_reset(SharedBus).await {
+        Ok(()) => transition_to_default(observation, code::HARD_RESET_SENT).await,
+        Err(error) => config_fault(observation, &error),
+    }
+}
+
+/// PE_SNK_Transition_to_default (USB PD section 9.2.4.9), without changing Rd: see
+/// VBUS fall to vSafe0V and return, then restart like a power-up. On VBUS power the
+/// meter loses power during the wait instead. Returns only after a failure.
+async fn transition_to_default(observation: &mut pd::Observation, code: u8) {
+    observation.phase = pd::Phase::Failed;
+    observation.rx_error = code;
+    crate::store_observation(observation);
+    if !settle(observation).await {
+        return;
+    }
+    let began = Instant::now();
+    let mut lowest_mv = u16::MAX;
+    let mut off_at = None;
+    while let Some(mv) = vbus_mv().await {
+        lowest_mv = lowest_mv.min(millivolts(mv));
+        let timeout = match off_at {
+            None if mv < VBUS_SAFE0_MV => {
+                off_at = Some(Instant::now());
+                None
+            }
+            None => (began.elapsed() >= VBUS_OFF).then_some(ResetTimeout::NoDrop { lowest_mv }),
+            Some(_) if VBUS_SAFE5_MV.contains(&mv) => cortex_m::peripheral::SCB::sys_reset(),
+            Some(at) => (at.elapsed() >= VBUS_ON).then_some(ResetTimeout::NoReturn {
+                last_mv: millivolts(mv),
+            }),
+        };
+        if timeout.is_some() {
+            spr(observation).reset_timeout = timeout;
+            observation.rx_error = code::VBUS;
+            return;
+        }
+        Timer::after(CONTROL_PERIOD).await;
+    }
+    bus_fault(observation, ina226::ADDRESS, ina226::BUS_VOLTAGE);
+}
+
+/// Put the controller back to its checked power-on baseline: Rd on, nothing
+/// acknowledged. Only then may others keep using the bus.
+async fn settle(observation: &mut pd::Observation) -> bool {
+    match port::restore(SharedBus, &BOARD).await {
+        Ok(after) => {
+            observation.post_snapshot = Some(after);
+            true
+        }
+        Err(error) => {
+            config_fault(observation, &error);
+            observation.restore_unverified = true;
             BUS_LATCH.fail();
+            false
         }
-        Error::Bus {
-            address, register, ..
-        } => {
-            observation
-                .spr
-                .get_or_insert_with(pd::SprObservation::pending)
-                .failed_address = address;
-            observation.failed_register = register;
-            BUS_LATCH.fail();
+    }
+}
+
+fn config_fault(observation: &mut pd::Observation, error: &config::Error<BusError>) {
+    match *error {
+        config::Error::Bus { register, .. } => {
+            bus_fault(observation, fusb302_pd::snapshot::ADDRESS, register);
         }
-        Error::Config(pd_cc::Error::Baseline { register, value })
-        | Error::Config(pd_cc::Error::Verify { register, value }) => {
+        config::Error::Baseline { register, value } | config::Error::Verify { register, value } => {
             observation.phase = pd::Phase::Verify;
+            observation.rx_error = code::BUS;
             observation.failed_register = register;
             observation.failed_value = Some(value);
         }
-        Error::Boundary { status } => {
-            observation.failed_register = 0x41;
-            observation.failed_value = Some(status);
-            observation.rx_error = 3;
-        }
-        Error::Rx(pd_service::Error::HardReset) => observation.rx_error = 4,
-        Error::Rx(pd_service::Error::PhyFault) => observation.rx_error = 5,
-        Error::Rx(
-            pd_service::Error::TransmissionFault | pd_service::Error::UnexpectedTransmission,
-        ) => observation.rx_error = 6,
-        Error::Rx(pd_service::Error::RxFull) => observation.rx_error = 7,
-        Error::Rx(pd_service::Error::Fifo(_) | pd_service::Error::Frame(_)) => {
-            observation.rx_error = 8
-        }
-        Error::UnexpectedAck => observation.rx_error = 9,
-        Error::Request => observation.rx_error = 10,
-        Error::QueueFull => observation.rx_error = 11,
-        Error::Budget => observation.rx_error = 12,
-        Error::TxTimeout => observation.rx_error = 13,
-        Error::Completion => observation.rx_error = 14,
-        Error::PpsDeadline => observation.rx_error = 16,
-        Error::HardResetNeeded => observation.rx_error = 17,
-        Error::HardResetVbus => observation.rx_error = 19,
-        Error::BistCarrierVbus => observation.rx_error = 20,
-        Error::NotAcknowledged => observation.rx_error = 18,
-        Error::Peer => observation.rx_error = 15,
-        _ => {}
     }
+}
+
+fn bus_fault(observation: &mut pd::Observation, address: u8, register: u8) {
+    observation.phase = pd::Phase::Failed;
+    observation.rx_error = code::BUS;
+    observation.failed_register = register;
+    spr(observation).failed_address = address;
+    BUS_LATCH.fail();
+}
+
+fn spr(observation: &mut pd::Observation) -> &mut SprObservation {
+    observation.spr.get_or_insert_with(SprObservation::pending)
+}
+
+fn millivolts(mv: u32) -> u16 {
+    mv.min(u16::MAX.into()) as u16
+}
+
+/// The meter's own reading, an average over about 141 ms (`ina226::INIT`).
+async fn vbus_mv() -> Option<u32> {
+    let mut raw = [0; 2];
+    SharedBus
+        .write_read(ina226::ADDRESS, &[ina226::BUS_VOLTAGE], &mut raw)
+        .await
+        .ok()?;
+    // 1.25 mV for each bit (INA Table 7-7).
+    Some(u32::from(u16::from_be_bytes(raw)) * 5 / 4)
 }

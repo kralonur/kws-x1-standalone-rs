@@ -565,6 +565,7 @@ dependencies = [
  "cortex-m",
  "cortex-m-rt",
  "embassy-executor",
+ "embassy-futures",
  "embassy-sync",
  "embassy-time",
  "embedded-graphics",
@@ -577,25 +578,34 @@ dependencies = [
  "hc32f460-pac",
  "meter-ui",
  "panic-halt",
+ "pd-message",
+ "pd-sink",
  "qc-protocol",
  "single-wire-protocols",
  "u8g2-fonts",
  "usb-device",
- "usbpd",
 ]
 
 [[package]]
 name = "firmware-core"
 version = "0.1.0"
 dependencies = [
+ "crc",
+ "embassy-futures",
+ "embassy-time",
+ "embassy-time-driver",
+ "embedded-hal-async",
  "fusb302-session",
  "heatshrink",
  "libm",
  "microfft",
- "pd-protocol",
+ "pd-inspect",
+ "pd-message",
+ "pd-phy",
+ "pd-sink",
+ "pd-source",
  "qc-protocol",
  "single-wire-protocols",
- "usbpd",
 ]
 
 [[package]]
@@ -664,7 +674,7 @@ checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 [[package]]
 name = "fusb302-driver"
 version = "0.1.0"
-source = "git+https://github.com/kralonur/fusb302-rs?rev=80ad80c0506f1ed6a4988435ca8cf64b1cd8453f#80ad80c0506f1ed6a4988435ca8cf64b1cd8453f"
+source = "git+https://github.com/kralonur/fusb302-rs?rev=16d0e9bec83b83d2bccf85c96cb327d067ebcefb#16d0e9bec83b83d2bccf85c96cb327d067ebcefb"
 dependencies = [
  "embedded-hal-async",
  "thiserror",
@@ -673,24 +683,29 @@ dependencies = [
 [[package]]
 name = "fusb302-pd"
 version = "0.1.0"
-source = "git+https://github.com/kralonur/fusb302-rs?rev=80ad80c0506f1ed6a4988435ca8cf64b1cd8453f#80ad80c0506f1ed6a4988435ca8cf64b1cd8453f"
+source = "git+https://github.com/kralonur/fusb302-rs?rev=16d0e9bec83b83d2bccf85c96cb327d067ebcefb#16d0e9bec83b83d2bccf85c96cb327d067ebcefb"
 dependencies = [
  "crc",
  "embedded-hal-async",
  "fusb302-driver",
+ "pd-phy",
+ "pin-project-lite",
  "thiserror",
- "usbpd-traits",
 ]
 
 [[package]]
 name = "fusb302-session"
 version = "0.1.0"
 dependencies = [
+ "embassy-futures",
+ "embassy-sync",
+ "embassy-time",
  "embedded-hal-async",
  "fusb302-driver",
  "fusb302-pd",
- "pd-protocol",
- "usbpd-traits",
+ "pd-inspect",
+ "pd-message",
+ "pd-phy",
 ]
 
 [[package]]
@@ -941,13 +956,13 @@ dependencies = [
  "git-version",
  "image-webp",
  "meter-ui",
- "pd-protocol",
+ "pd-inspect",
+ "pd-message",
  "qc-protocol",
  "serde",
  "serde_json",
  "single-wire-protocols",
  "u8g2-fonts",
- "usbpd",
 ]
 
 [[package]]
@@ -1074,25 +1089,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "num-integer"
-version = "0.1.47"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b"
-dependencies = [
- "num-traits",
-]
-
-[[package]]
-name = "num-rational"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f83d14da390562dca69fc84082e73e548e1ad308d24accdedd2720017cb37824"
-dependencies = [
- "num-integer",
- "num-traits",
-]
-
-[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1131,12 +1127,66 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a513e167849a384b7f9b746e517604398518590a9142f4846a32e3c2a4de7b11"
 
 [[package]]
+name = "pd-inspect"
+version = "0.1.0"
+source = "git+https://github.com/kralonur/embedded-charging-protocols-rs?rev=0a3d012da008a30fdcb140a61e34e0d9bf4de67e#0a3d012da008a30fdcb140a61e34e0d9bf4de67e"
+dependencies = [
+ "pd-message",
+]
+
+[[package]]
+name = "pd-message"
+version = "0.1.0"
+source = "git+https://github.com/kralonur/pd-stack-rs?rev=22249645f967d7de43a4f338c81746d88b43fa1a#22249645f967d7de43a4f338c81746d88b43fa1a"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
+name = "pd-phy"
+version = "0.1.0"
+source = "git+https://github.com/kralonur/pd-stack-rs?rev=22249645f967d7de43a4f338c81746d88b43fa1a#22249645f967d7de43a4f338c81746d88b43fa1a"
+dependencies = [
+ "embassy-time",
+ "pd-message",
+ "thiserror",
+]
+
+[[package]]
 name = "pd-protocol"
 version = "0.1.0"
-source = "git+https://github.com/kralonur/embedded-charging-protocols-rs?rev=2b5226fc5f4e729a23afe86cf91feb1145851498#2b5226fc5f4e729a23afe86cf91feb1145851498"
+source = "git+https://github.com/kralonur/pd-stack-rs?rev=22249645f967d7de43a4f338c81746d88b43fa1a#22249645f967d7de43a4f338c81746d88b43fa1a"
 dependencies = [
- "usbpd",
- "usbpd-traits",
+ "embassy-futures",
+ "embassy-time",
+ "pd-message",
+ "pd-phy",
+]
+
+[[package]]
+name = "pd-sink"
+version = "0.1.0"
+source = "git+https://github.com/kralonur/pd-stack-rs?rev=22249645f967d7de43a4f338c81746d88b43fa1a#22249645f967d7de43a4f338c81746d88b43fa1a"
+dependencies = [
+ "embassy-futures",
+ "embassy-time",
+ "pd-message",
+ "pd-phy",
+ "pd-protocol",
+ "thiserror",
+]
+
+[[package]]
+name = "pd-source"
+version = "0.1.0"
+source = "git+https://github.com/kralonur/pd-stack-rs?rev=22249645f967d7de43a4f338c81746d88b43fa1a#22249645f967d7de43a4f338c81746d88b43fa1a"
+dependencies = [
+ "embassy-futures",
+ "embassy-time",
+ "pd-message",
+ "pd-phy",
+ "pd-protocol",
+ "thiserror",
 ]
 
 [[package]]
@@ -1158,27 +1208,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
 
 [[package]]
-name = "proc-bitfield"
-version = "0.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb5041a3f8b230c2078ab917516d352f40625245d4c953472eacbe075051c4b7"
-dependencies = [
- "proc-bitfield-macros",
- "static_assertions",
-]
-
-[[package]]
-name = "proc-bitfield-macros"
-version = "0.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b34b74711e53c2ff9c879e7a22c6c8dbac847ef2b11c2d69296a890e12a243a"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1190,7 +1219,7 @@ dependencies = [
 [[package]]
 name = "qc-protocol"
 version = "0.1.0"
-source = "git+https://github.com/kralonur/embedded-charging-protocols-rs?rev=2b5226fc5f4e729a23afe86cf91feb1145851498#2b5226fc5f4e729a23afe86cf91feb1145851498"
+source = "git+https://github.com/kralonur/embedded-charging-protocols-rs?rev=0a3d012da008a30fdcb140a61e34e0d9bf4de67e#0a3d012da008a30fdcb140a61e34e0d9bf4de67e"
 
 [[package]]
 name = "quick-error"
@@ -1377,7 +1406,7 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 [[package]]
 name = "single-wire-protocols"
 version = "0.1.0"
-source = "git+https://github.com/kralonur/embedded-charging-protocols-rs?rev=2b5226fc5f4e729a23afe86cf91feb1145851498#2b5226fc5f4e729a23afe86cf91feb1145851498"
+source = "git+https://github.com/kralonur/embedded-charging-protocols-rs?rev=0a3d012da008a30fdcb140a61e34e0d9bf4de67e#0a3d012da008a30fdcb140a61e34e0d9bf4de67e"
 dependencies = [
  "crc",
  "thiserror",
@@ -1566,17 +1595,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
-name = "uom-ng"
-version = "0.39.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89827adcb6aecdf6f0aac496a3fbe938e59d1bf3477156c5652524e93bbcac3e"
-dependencies = [
- "num-rational",
- "num-traits",
- "typenum",
-]
-
-[[package]]
 name = "usb-device"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1584,28 +1602,6 @@ checksum = "933ddfe67aeea136ba2f65e202de8a5944c3da53639ffc301aabbca2e8b4f06b"
 dependencies = [
  "heapless",
  "portable-atomic",
-]
-
-[[package]]
-name = "usbpd"
-version = "4.0.0"
-source = "git+https://github.com/kralonur/usbpd?rev=599547121e8ca0eee1ba776de86ede92dcee4a4f#599547121e8ca0eee1ba776de86ede92dcee4a4f"
-dependencies = [
- "byteorder",
- "embassy-futures",
- "heapless",
- "proc-bitfield",
- "thiserror",
- "uom-ng",
- "usbpd-traits",
-]
-
-[[package]]
-name = "usbpd-traits"
-version = "3.0.0"
-source = "git+https://github.com/kralonur/usbpd?rev=599547121e8ca0eee1ba776de86ede92dcee4a4f#599547121e8ca0eee1ba776de86ede92dcee4a4f"
-dependencies = [
- "thiserror",
 ]
 
 [[package]]

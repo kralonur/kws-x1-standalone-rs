@@ -142,7 +142,6 @@ pub fn start() {
         },
         step3_ms: reached[0],
         step5_ms: reached[1],
-        poll_gap_ms: if fatal { 0 } else { (w[2] >> 16) as u8 },
         lock_wait_ms: if fatal { 0 } else { (w[2] >> 24) as u8 },
         transfer_ms: if fatal { 0 } else { w[3] as u8 },
         delay_over_ms: if fatal { 0 } else { (w[3] >> 8) as u8 },
@@ -214,11 +213,10 @@ pub fn save(observation: &pd::Observation) {
             | u32::from(key.2.min(255)) << 8
             | u32::from(observation.rx_last_header.unwrap_or(0)) << 16;
         let ms = embassy_time::Instant::now().as_millis().min(0xffff) as u32;
-        let w2 = ms | u32::from(observation.poll_gap_ms) << 16;
         let max = |m: &core::sync::atomic::AtomicU32| {
             m.load(core::sync::atomic::Ordering::Relaxed).min(255)
         };
-        let w2 = w2 | max(&crate::pd_trial::LOCK_WAIT_MAX) << 24;
+        let w2 = ms | max(&crate::pd_trial::LOCK_WAIT_MAX) << 24;
         let w3 = max(&crate::pd_trial::TRANSFER_MAX) | max(&crate::pd_trial::DELAY_OVER_MAX) << 8;
         let mut words = [w0, w1, w2, w3, 0, 0, 0, 0];
         words[7] = !words[..7].iter().fold(0, |a, w| a ^ w);

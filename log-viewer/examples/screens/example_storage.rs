@@ -9,23 +9,22 @@ use firmware_core::charging_log as log;
 use firmware_core::settings::{AfcFindings, FcpFindings, QcFindings, ScpFindings, Settings};
 use firmware_core::snapshot::{self, Snapshot};
 use log_viewer::storage::FIRMWARE_VERSION;
-use pd_protocol::pd_cable::{self, Response};
-use pd_protocol::pd_cable_modes::{Discovery, Extended, Status as DiscoveryStatus};
-use pd_protocol::pd_partner::{Answer, PartnerInfo, Revision, SourceExtended, Status};
-use pd_protocol::pd_svids::{Store, Svids};
+use pd_inspect::pd_cable::{self, Response};
+use pd_inspect::pd_cable_modes::{Discovery, Extended, Status as DiscoveryStatus};
+use pd_inspect::pd_partner::{Answer, PartnerInfo, Revision, SourceExtended, Status};
+use pd_inspect::pd_svids::{Store, Svids};
+use pd_message::header::{ControlType, DataType};
+use pd_message::rdo::{ObjectPosition, Rdo, RequestFlags};
+use pd_message::units::Milliamps;
+use pd_message::{DataRole, Header, MAX_DATA_OBJECTS, MessageType, PowerRole, SpecRevision};
 use qc_protocol::detect::Report;
 use serde::Deserialize;
 use single_wire_protocols::scp::Capabilities;
-use usbpd::protocol_layer::message::data::request::FixedVariableSupply;
-use usbpd::protocol_layer::message::header::{
-    ControlMessageType, DataMessageType, Header, SpecificationRevision,
-};
-use usbpd::{DataRole, PowerRole};
 
 use super::{
-    CableReport, CableStatus, Canvas, Detail, EPR_CAPABLE, Entry, FIXED_MA_UNIT, Level,
-    MAX_OBJECTS, Observation, Reading, Rp, SPR_OBJECTS, SniffObservation, Supply, cable_sections,
-    charger_scan, charger_sections, detail, fixed, overview_page, pd_detail, pps, session,
+    CableReport, CableStatus, Canvas, Detail, EPR_CAPABLE, Entry, Level, Observation, Reading, Rp,
+    SPR_OBJECTS, SniffObservation, Supply, cable_sections, charger_scan, charger_sections, detail,
+    fixed, overview_page, pd_detail, pps, session,
 };
 
 /// The demo contains a single charging session.
@@ -144,10 +143,7 @@ pub(super) fn write(path: &Path) -> Result<()> {
     if let Some([min, max, ma]) = charger.pps_min_max_mv_ma {
         pdos.push(pps(min, max, ma));
     }
-    ensure!(
-        pdos.len() <= SPR_OBJECTS.min(MAX_OBJECTS),
-        "too many SPR profiles"
-    );
+    ensure!(pdos.len() <= SPR_OBJECTS, "too many SPR profiles");
     if charger.epr_fixed_mv_ma.is_some() {
         pdos[0] |= EPR_CAPABLE;
     }
@@ -201,29 +197,36 @@ fn vi_sector(demo: &ChargingSession) -> Result<Vec<u8>> {
 }
 
 fn pd_sector(demo: &ChargingSession, pdos: &[u32]) -> Result<(Vec<u8>, Observation)> {
-    let source = Header::new_template(
-        DataRole::Dfp,
-        PowerRole::Source,
-        SpecificationRevision::R3_X,
+    let source = |kind, id| {
+        Header::new(
+            kind,
+            id,
+            PowerRole::Source,
+            DataRole::Dfp,
+            SpecRevision::Rev3,
+        )
+    };
+    let caps =
+        source(MessageType::Data(DataType::SourceCapabilities), 0).with_object_count(pdos.len());
+    let request = Header::new(
+        MessageType::Data(DataType::Request),
+        0,
+        PowerRole::Sink,
+        DataRole::Ufp,
+        SpecRevision::Rev3,
+    )
+    .with_object_count(1);
+    let position = usize::from(demo.request_position)
+        .checked_sub(1)
+        .and_then(ObjectPosition::from_index)
+        .context("request_position must be a PDO position")?;
+    let rdo = Rdo::fixed(
+        position,
+        Milliamps(demo.request_ma.into()),
+        RequestFlags::default(),
     );
-    let sink = Header::new_template(DataRole::Ufp, PowerRole::Sink, SpecificationRevision::R3_X);
-    let caps = source
-        .with_message_type_raw(DataMessageType::SourceCapabilities as u8)
-        .with_num_objects(pdos.len() as u8);
-    let request = sink
-        .with_message_type_raw(DataMessageType::Request as u8)
-        .with_num_objects(1);
-    let request_ma = demo.request_ma / FIXED_MA_UNIT as u16;
-    let rdo = FixedVariableSupply(0)
-        .with_object_position(demo.request_position)
-        .with_raw_operating_current(request_ma)
-        .with_raw_max_operating_current(request_ma);
-    let accept = source
-        .with_message_type_raw(ControlMessageType::Accept as u8)
-        .with_message_id(1);
-    let ready = source
-        .with_message_type_raw(ControlMessageType::PsRdy as u8)
-        .with_message_id(2);
+    let accept = source(MessageType::Control(ControlType::Accept), 1);
+    let ready = source(MessageType::Control(ControlType::PsRdy), 2);
     let packets: [(Header, &[u32]); 4] = [
         (caps, pdos),
         (request, &[rdo.0]),
@@ -305,9 +308,12 @@ fn draw_charger(canvas: &mut Canvas, charger: &Charger, pdos: &[u32]) -> Result<
     Ok(())
 }
 
-fn decode_vdos(words: &[String]) -> Result<[u32; MAX_OBJECTS]> {
-    ensure!(words.len() <= MAX_OBJECTS, "too many VDOs in one message");
-    let mut decoded = [0; MAX_OBJECTS];
+fn decode_vdos(words: &[String]) -> Result<[u32; MAX_DATA_OBJECTS]> {
+    ensure!(
+        words.len() <= MAX_DATA_OBJECTS,
+        "too many VDOs in one message"
+    );
+    let mut decoded = [0; MAX_DATA_OBJECTS];
     for (word, out) in words.iter().zip(&mut decoded) {
         *out = u32::from_str_radix(word, 16).with_context(|| format!("invalid VDO: {word}"))?;
     }
@@ -331,8 +337,6 @@ fn draw_cable(canvas: &mut Canvas, cable: &Cable, pdos: &[u32]) -> Result<()> {
         objects,
         count: count as u8,
         revision: cable.pd_revision_code,
-        next_tx_id: 0,
-        last_rx_id: None,
     });
 
     let svids = RefCell::new(Svids::EMPTY);

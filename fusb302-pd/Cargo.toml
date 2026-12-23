@@ -12,8 +12,12 @@ test = false
 bench = false
 
 [dependencies]
+embassy-futures.workspace = true
+embassy-sync.workspace = true
+embassy-time.workspace = true
 embedded-hal-async.workspace = true
 fusb302-driver.workspace = true
 fusb302-wire.workspace = true
-pd-protocol.workspace = true
-usbpd-traits.workspace = true
+pd-message.workspace = true
+pd-phy.workspace = true
+pd-inspect.workspace = true

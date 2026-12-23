@@ -29,12 +29,18 @@ pub struct Packet {
     length: usize,
 }
 impl Packet {
+    /// A frame that the FIFO reader has already checked, with its token and CRC.
+    pub(crate) fn new(frame: &[u8]) -> Option<Self> {
+        pd_rx::decode_with(frame, true, true).ok()?;
+        let mut bytes = [0; MAX_FRAME_BYTES];
+        bytes.get_mut(..frame.len())?.copy_from_slice(frame);
+        Some(Self {
+            bytes,
+            length: frame.len(),
+        })
+    }
     pub fn bytes(&self) -> &[u8] {
         &self.bytes[..self.length]
-    }
-    /// PD header and body without the FIFO's SOP token or four-byte CRC.
-    pub(crate) fn message(&self) -> &[u8] {
-        &self.bytes[1..self.length - 4]
     }
     /// Invariant: a `Packet` is only built after its bytes decoded. Admitting
     /// extended frames on every address cannot reject them again: the flags
