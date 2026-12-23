@@ -1310,6 +1310,11 @@ fn charger_sections(
     findings: Settings,
 ) -> Vec<[[u8; ui::WIDE_COLUMNS]; 8]> {
     let partner = pd::partner_sections(&observation);
+    if cfg!(feature = "pd-only") {
+        return (0..partner)
+            .map(|section| pd::partner_lines(&observation, section))
+            .collect();
+    }
     let offer = partner.min(pd::CAPABILITY_SECTIONS);
     let qc = findings.qc_findings;
     (0..offer)
@@ -1710,6 +1715,19 @@ fn main() -> Result<()> {
         }
     }
     for &(name, draw) in pages {
+        if cfg!(feature = "pd-only")
+            && matches!(
+                name,
+                "qc2_screen"
+                    | "qc3_screen"
+                    | "scp_screen"
+                    | "charger_scp_screen"
+                    | "fcp_screen"
+                    | "afc_screen"
+            )
+        {
+            continue;
+        }
         if logs
             && matches!(
                 name,
@@ -3223,6 +3241,13 @@ mod tests {
             ("calibration zero", calibration_zero),
         ];
         for &(name, draw) in pages {
+            if cfg!(feature = "pd-only")
+                && ["probe", "qc", "scp", "fcp", "afc"]
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix))
+            {
+                continue;
+            }
             let mut shown = Canvas::new();
             let mut snapshot = Box::new(Snapshot::EMPTY);
             let passthrough = name == "passthrough overview" || name == "recording overview";
@@ -3242,6 +3267,7 @@ mod tests {
     }
 
     // Older snapshots used row 2 for OFF, not for 12 V.
+    #[cfg(not(feature = "pd-only"))]
     #[test]
     fn snapshot_afc_keeps_the_old_off_row() {
         use firmware_core::snapshot::{LEVEL_SHIFT, Values};
@@ -3752,8 +3778,27 @@ mod tests {
         assert_eq!(pd::partner_sections(&five_volt_session()), 5);
     }
 
+    #[cfg(feature = "pd-only")]
+    #[test]
+    fn pd_only_charger_skips_wire_sections_and_preserves_epr() {
+        let session = five_volt_session();
+        let sections = charger_sections(session, Settings::default());
+        let text = String::from_utf8(sections.into_iter().flatten().flatten().collect()).unwrap();
+        assert!(text.contains("HOLD OK: PD SCAN"), "{text}");
+        assert!(!text.contains("QC/"));
+        let scan = charger_scan(&CHARGER, Some(EPR_28V));
+        let sections = charger_sections(scan, Settings::default());
+        assert_eq!(sections.len(), pd::partner_sections(&scan) as usize);
+        let text = String::from_utf8(sections.into_iter().flatten().flatten().collect()).unwrap();
+        assert!(text.contains("28V"), "{text}");
+        for label in ["QC 2.0", "QC 3.0", "SCP", "FCP", "AFC"] {
+            assert!(!text.contains(label), "{label}: {text}");
+        }
+    }
+
     // A successful exchange is not an applied output: the overview must
     // not display an AFC contract until the trigger verifies measured VBUS.
+    #[cfg(not(feature = "pd-only"))]
     #[test]
     fn afc_badge_requires_verified_output_and_charger_info_only_claims_detection() {
         let observation = Observation::new();
@@ -3830,6 +3875,7 @@ mod tests {
         assert!(!text.contains("AFC DETECTED"));
     }
 
+    #[cfg(not(feature = "pd-only"))]
     #[test]
     fn scp_display_distinguishes_evidence_from_an_output_contract() {
         for (findings, expected) in [

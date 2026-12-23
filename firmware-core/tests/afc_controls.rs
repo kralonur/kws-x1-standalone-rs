@@ -1,3 +1,5 @@
+#![cfg(not(feature = "pd-only"))]
+
 //! AFC voltage changes require explicit confirmation; cached findings and
 //! stale completions must never authorize a voltage request on their own.
 use firmware_core::buttons::{

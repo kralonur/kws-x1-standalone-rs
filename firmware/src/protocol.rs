@@ -40,6 +40,20 @@ const PD_UNHEARD_MIN_MV: u16 = 6_000;
 pub fn identify(sources: &Sources<'_>) -> Protocol {
     let observation = sources.observation;
     let type_c = pd::type_c_current(observation, sources.lines);
+    if cfg!(feature = "pd-only") {
+        // Voltage alone cannot distinguish a missed PD exchange from a
+        // legacy contract between the charger and the attached device.
+        return pd::protocol(observation)
+            .or(type_c.filter(|protocol| *protocol != Protocol::TypeC { ma: 0 }))
+            .or_else(|| {
+                sources
+                    .lines
+                    .and_then(|lines| dcp::read(lines.dp_mv, lines.dm_mv))
+                    .map(Protocol::Dcp)
+            })
+            .or(type_c)
+            .unwrap_or_default();
+    }
     // With this meter's trigger off, the lines show the port and any device.
     let lines = sources.lines.filter(|_| sources.qc == Status::Off);
     own_quick_charge(sources.qc)

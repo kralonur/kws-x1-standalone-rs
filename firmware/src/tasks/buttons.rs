@@ -79,7 +79,11 @@ pub async fn button_task(
         navigation.set_selectable(observation.spr.is_some() && observation.capabilities.is_some());
         navigation.set_passthrough(observation.pc13_high == Some(true));
         navigation.set_cable_test(observation.listen.is_some(), observation.cable_test);
-        let status = QC_STATUS.try_get();
+        let status = if cfg!(feature = "pd-only") {
+            None
+        } else {
+            QC_STATUS.try_get()
+        };
         // Keep the request across the charger's PD retries. Once D− entry
         // succeeds, a new attachment must not repeat this standalone probe.
         let reading = matches!(
@@ -210,7 +214,7 @@ pub async fn button_task(
             *current = Some(input);
             changed
         });
-        if restart {
+        if restart && !cfg!(feature = "pd-only") {
             // Discard any status from before withdrawing the trigger, even
             // one sent while saving settings. A cached Off may be stale.
             release.try_get();
@@ -221,7 +225,9 @@ pub async fn button_task(
             if store.status() != settings_store::Status::Saved {
                 restart_pending = false;
                 None
-            } else if release.try_changed() != Some(qc_drive::Status::Off) {
+            } else if !cfg!(feature = "pd-only")
+                && release.try_changed() != Some(qc_drive::Status::Off)
+            {
                 None
             } else {
                 restart_pending = false;

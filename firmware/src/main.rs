@@ -487,7 +487,13 @@ fn INT004() {
 /// PB0 / EIRQ0: timestamp and decode a D− edge; see [`dm_sniff`].
 #[cortex_m_rt::interrupt]
 fn INT001() {
-    dm_sniff::on_interrupt(interrupt::INT001);
+    // Keep the vector layout used by the installer. In PD-only the
+    // external route is never registered; mask any stray IRQ defensively.
+    if cfg!(feature = "pd-only") {
+        cortex_m::peripheral::NVIC::mask(interrupt::INT001);
+    } else {
+        dm_sniff::on_interrupt(interrupt::INT001);
+    }
 }
 
 /// PB13 external interrupt: the async driver clears the flag and wakes
@@ -894,6 +900,7 @@ async fn main(spawner: Spawner) {
     // the flash write masks interrupts, which must not happen in the PD
     // session's start window, when the charger asks the cable question.
     let (mut store, mut settings) = settings_store::Store::open_for_boot();
+    settings.prepare_protocols();
     let requested = settings.next_boot;
     let resume = settings.resume;
     // A normal new attachment must not inherit another charger's results.
@@ -935,6 +942,7 @@ async fn main(spawner: Spawner) {
     let backlight_pwm;
     let line_adc;
     let mut ripple_adc;
+    #[cfg(not(feature = "pd-only"))]
     let qc_trigger;
     let tilt_input;
     unsafe {
@@ -953,7 +961,14 @@ async fn main(spawner: Spawner) {
         ripple_adc = ripple::new().await.ok();
         // PB3, PB4, PB8 and PB9 (free after the JTAG release) drive D+/D−
         // only for the Quick Charge page.
-        qc_trigger = qc_drive::Trigger::new();
+        #[cfg(not(feature = "pd-only"))]
+        {
+            qc_trigger = qc_drive::Trigger::new();
+        }
+        // Initialize all four pins with output disabled as on a full boot.
+        // No driver handle survives in the passive variant.
+        #[cfg(feature = "pd-only")]
+        let _ = qc_drive::Trigger::new();
 
         // INTC validation (vendor-documented sequence, RM 10.4.2 + Errata
         // 2.4.1/2.4.2):
@@ -1075,6 +1090,9 @@ async fn main(spawner: Spawner) {
     }
     spawner.spawn(tasks::pulse_task().expect(ONE_SPAWN));
     spawner.spawn(tasks::tilt_task(tilt_input).expect(ONE_SPAWN));
+    #[cfg(feature = "pd-only")]
+    spawner.spawn(tasks::lines::passive_line_task(line_adc).expect(ONE_SPAWN));
+    #[cfg(not(feature = "pd-only"))]
     spawner.spawn(tasks::lines::line_task(line_adc, qc_trigger).expect(ONE_SPAWN));
     spawner.spawn(ripple::run(ripple_adc, clocks.pclk[2]).expect(ONE_SPAWN));
     spawner.spawn(

@@ -1,5 +1,9 @@
 # kws-x1-standalone-rs
 
+**PD-only test branch.** Build with `cargo fw-pd --locked` for Fixed, PPS
+and AVS controls plus passive D+/D− measurements. The original `cargo fw --locked`
+still builds the full set of protocols. See [the build and test notes](LEEME-LARGE.md#pd-only).
+
 Open Rust firmware for the **KOWSI KWS-X1** USB-C power meter. Replaces the
 meter’s application while keeping the factory USB bootloader intact. Not
 affiliated with or endorsed by KOWSI.

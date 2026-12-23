@@ -1,3 +1,5 @@
+#![cfg(not(feature = "pd-only"))]
+
 //! Read-only detection must exclude PD/passthrough, ignore stale completions,
 //! preserve QC evidence across restarts and release the trigger on completion.
 use firmware_core::buttons::{

@@ -11,6 +11,7 @@ test = false
 bench = false
 
 [features]
+pd-only = ["firmware-core/pd-only"]
 charging-logs = ["firmware-core/charging-logs"]
 
 [dependencies]

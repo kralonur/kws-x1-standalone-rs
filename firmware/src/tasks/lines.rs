@@ -10,6 +10,58 @@ use crate::{
     qc_drive, single_wire_drive,
 };
 
+// ADC2 is independent of the protocol build. Keep the same cadence and
+// gating for D+/D-, temperature and RIPPLE's voltage reference.
+async fn scan(
+    adc: &mut line_adc::LineAdc,
+    input: Option<button_logic::Input>,
+    requested: bool,
+) -> Option<line_adc::LineVoltages> {
+    let lines_sender = LINE_VOLTAGES.sender();
+    let reference_sender = ADC_REFERENCE.sender();
+    let temperature_sender = TEMPERATURE.sender();
+    let show_temperature = input.is_some_and(|input| {
+        matches!(
+            input.page.view(),
+            View::Detail {
+                page: Detail::System,
+                ..
+            }
+        )
+    });
+    // The trigger watches D− during its handshake. Ripple also needs a
+    // current ADC2 reference, but it never takes ownership of that ADC.
+    let scan = if requested
+        || show_temperature
+        || input.is_some_and(|input| {
+            let view = input.page.view();
+            view.shows_lines() || view == View::Ripple
+        }) {
+        adc.read(show_temperature).await
+    } else {
+        None
+    };
+    let lines = scan.map(|(lines, _, _)| lines);
+    lines_sender.send(lines);
+    reference_sender.send(scan.map(|(_, reference, _)| reference));
+    temperature_sender.send(
+        scan.and_then(|(_, _, count)| count)
+            .and_then(firmware_core::temperature::estimate_c),
+    );
+    lines
+}
+
+// A separate future keeps the handshake states (including await points
+// inside I2C transactions) out of both the task pool and the binary.
+#[cfg(feature = "pd-only")]
+#[embassy_executor::task]
+pub async fn passive_line_task(mut adc: line_adc::LineAdc) {
+    loop {
+        scan(&mut adc, BUTTON_STATE.try_get(), false).await;
+        Timer::after(METER_READ_PERIOD).await;
+    }
+}
+
 /// Scan the line voltages, reference and experimental thermistor estimate at
 /// the meter's read pace while the overview, lines, ripple, System or a Quick
 /// Charge tab is shown or the trigger runs, ADC2 idle otherwise, and step the
@@ -17,11 +69,9 @@ use crate::{
 /// The thermistor channel is included only for a System-page scan; every
 /// other scan publishes `None` for temperature. Without a request it releases
 /// D+/D−.
-#[embassy_executor::task]
+#[cfg_attr(not(feature = "pd-only"), embassy_executor::task)]
+#[cfg_attr(feature = "pd-only", allow(dead_code))]
 pub async fn line_task(mut adc: line_adc::LineAdc, mut trigger: qc_drive::Trigger) {
-    let lines_sender = LINE_VOLTAGES.sender();
-    let reference_sender = ADC_REFERENCE.sender();
-    let temperature_sender = TEMPERATURE.sender();
     let status_sender = QC_STATUS.sender();
     let mut status = qc_drive::Status::Off;
     // After an edge storm, D− is not watched again before this.
@@ -36,34 +86,7 @@ pub async fn line_task(mut adc: line_adc::LineAdc, mut trigger: qc_drive::Trigge
         adc.listen(
             request.is_none() && status == qc_drive::Status::Off && Instant::now() >= listen_after,
         );
-        let show_temperature = input.is_some_and(|input| {
-            matches!(
-                input.page.view(),
-                View::Detail {
-                    page: Detail::System,
-                    ..
-                }
-            )
-        });
-        // The trigger watches D− during its handshake. Ripple also needs a
-        // current ADC2 reference, but it never takes ownership of that ADC.
-        let scan = if request.is_some()
-            || show_temperature
-            || input.is_some_and(|input| {
-                let view = input.page.view();
-                view.shows_lines() || view == View::Ripple
-            }) {
-            adc.read(show_temperature).await
-        } else {
-            None
-        };
-        let lines = scan.map(|(lines, _, _)| lines);
-        lines_sender.send(lines);
-        reference_sender.send(scan.map(|(_, reference, _)| reference));
-        temperature_sender.send(
-            scan.and_then(|(_, _, count)| count)
-                .and_then(firmware_core::temperature::estimate_c),
-        );
+        let lines = scan(&mut adc, input, request.is_some()).await;
         // The trigger judges requests by the output, read here rather than
         // at the meter page's frame pace.
         let vbus_mv = match request.is_some() || trigger.single_wire_active() {

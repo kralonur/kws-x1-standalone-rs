@@ -408,7 +408,11 @@ fn capability_rows(observation: &Observation) -> [[u8; SINK_PDO_COLUMNS]; 16] {
     } else if let Some(notice) = super::epr_notice(spr.epr_state) {
         notice.as_bytes()
     } else if !scanned {
-        b"HOLD OK: FULL RESCAN"
+        if cfg!(feature = "pd-only") {
+            b"HOLD OK: PD SCAN"
+        } else {
+            b"HOLD OK: FULL RESCAN"
+        }
     } else if !epr_capable(live[0].raw) || spr.peer_revision != Some(3) {
         b""
     } else {
@@ -426,7 +430,9 @@ fn capability_rows(observation: &Observation) -> [[u8; SINK_PDO_COLUMNS]; 16] {
         (_, true) => b"BACK ENDS 5A CABLE TEST",
         (true, false) if observation.cable_test_skipped => b"HOLD OK TO TRY AGAIN",
         _ if scanned => b"",
+        (true, false) if cfg!(feature = "pd-only") => b"PD + 5A TEST; RESTARTS",
         (true, false) => b"ALL + 5A TEST; RESTARTS",
+        (false, false) if cfg!(feature = "pd-only") => b"PD + EPR; RESTARTS",
         (false, false) => b"QC/SCP/FCP/AFC; RESTARTS",
     };
     let follow_row = next + usize::from(!note.is_empty());

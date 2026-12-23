@@ -11,6 +11,7 @@ test = false
 bench = false
 
 [features]
+pd-only = []
 charging-logs = []
 
 [dependencies]

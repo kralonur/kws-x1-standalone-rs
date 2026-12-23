@@ -1,3 +1,5 @@
+#![cfg(not(feature = "pd-only"))]
+
 use firmware_core::buttons::{DEFAULT_THRESHOLD, Navigation, OK, Page, Tab};
 use firmware_core::qc::{FixedCheck, Status};
 use firmware_core::settings::Settings;

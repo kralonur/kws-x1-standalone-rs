@@ -78,7 +78,7 @@ pub async fn run(mut input: hc32f460_hal::exti::ExtiInput, pc13: InputPin, early
     observation.cable_test = boot == NextBoot::CableTest;
     observation.scan_pd = boot == NextBoot::ScanPd;
     observation.cable_test_skipped = cable_test_skipped;
-    observation.quick_charge = sink_mode && boot.silent();
+    observation.quick_charge = !cfg!(feature = "pd-only") && sink_mode && boot.silent();
     if sink_mode && !observation.quick_charge {
         let mut spr = pd::SprObservation::pending();
         spr.target_mv = 5_000;

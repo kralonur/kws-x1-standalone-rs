@@ -297,7 +297,14 @@ fn shortcuts<D: Target>(target: &mut D, page: ShortcutPage) {
             "INFO   HOLD OK 0.5s",
             [
                 ("ON / SINK", "No load"),
-                ("Charger", "Scan voltages"),
+                (
+                    "Charger",
+                    if cfg!(feature = "pd-only") {
+                        "Scan USB PD"
+                    } else {
+                        "Scan voltages"
+                    },
+                ),
                 ("Cable", "Read e-marker"),
                 ("PD session", "Port check"),
             ],

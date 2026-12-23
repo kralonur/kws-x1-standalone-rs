@@ -556,6 +556,22 @@ const LEGACY_RECORD_TAG: u32 = 0x5e;
 const LEGACY_SCREEN_MAX: u32 = 13;
 
 impl Settings {
+    /// Keep record IDs compatible across builds. Never resume a D+/D-
+    /// probe or a PD-silent boot when installing the PD-only variant.
+    pub fn prepare_protocols(&mut self) {
+        if cfg!(feature = "pd-only") {
+            if self.next_boot.silent() {
+                self.set_next_boot(NextBoot::Normal, None);
+            } else if matches!(
+                self.resume,
+                Some(Screen::Qc2 | Screen::Qc3 | Screen::Scp | Screen::Fcp | Screen::Afc)
+            ) {
+                self.resume = None;
+            }
+            self.clear_findings();
+        }
+    }
+
     /// Restart into `boot`, opening on `resume`.
     pub fn set_next_boot(&mut self, boot: NextBoot, resume: Option<Screen>) {
         self.next_boot = boot;

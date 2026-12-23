@@ -590,6 +590,7 @@ fn standalone_results_do_not_consume_flash_records() {
     assert_eq!(Store::open().1, Some(current));
 }
 
+#[cfg(not(feature = "pd-only"))]
 #[test]
 fn wire_probe_survives_pd_restarts_but_not_unplug_after_entry() {
     use firmware_core::buttons::{Navigation, Page};

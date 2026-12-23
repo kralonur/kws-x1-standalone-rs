@@ -118,7 +118,7 @@ impl LineAdc {
     /// Watch D−'s edges for another device's FCP/SCP traffic, or stop.
     /// Scans and [`Self::dm_input`] stop watching while they run.
     pub fn listen(&mut self, on: bool) {
-        if on == self.edges.is_some() {
+        if cfg!(feature = "pd-only") || on == self.edges.is_some() {
             return;
         }
         // Without a decoder, nothing would catch an edge storm.
@@ -205,11 +205,11 @@ impl LineAdc {
             // SAFETY: only the configured thermistor channel's bit changes.
             unsafe { w.chsela().bits(mask) }
         });
-        let listening = self.edges.is_some();
+        let listening = !cfg!(feature = "pd-only") && self.edges.is_some();
         if listening {
             // Pausing mid-transaction would lose it: wait for a gap.
             for _ in 0..QUIET_POLLS {
-                if dm_sniff::quiet() {
+                if cfg!(feature = "pd-only") || dm_sniff::quiet() {
                     break;
                 }
                 Timer::after(QUIET_POLL).await;
@@ -253,7 +253,9 @@ fn dm_analog() {
         w.inte().clear_bit();
         w.ddis().set_bit()
     });
-    dm_sniff::stop();
+    if !cfg!(feature = "pd-only") {
+        dm_sniff::stop();
+    }
 }
 
 /// GPIO write-protect key (RM 9.4.10, `PWPR.WP`); `PWPR.WE` set unlocks.

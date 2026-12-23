@@ -2,6 +2,34 @@
 
 Versión experimental para el KOWSI KWS-X1, basada en el proyecto de [kralonur](https://github.com/kralonur/kws-x1-standalone-rs) con los cambios del fork de Chrislna. No se ha probado en hardware. Conserva una versión que ya te funcione y su flasher.
 
+## PD-only
+
+La imagen PD-only se compila con `cargo fw-pd --locked`. Para compilar la versión
+con todos los protocolos sigue disponible `cargo fw --locked`. Si compilas los
+dos instaladores por separado, añade `--features pd-only` al normal y
+`--features pd-only,usb-install` al instalador USB. El empaquetador elige el
+formato que cabe en la imagen. Consulta [la guía de instalación](docs/flashing.md).
+
+En ON/SINK y con la salida libre, TRIGGER recorre PD PROFILES, PPS y AVS.
+CHARGER muestra los perfiles y sus vatios. Con una oferta PD recibida,
+mantén OK para reiniciar directamente en la fase PD del escaneo. Se mantienen
+la consulta EPR y la prueba con cable de 5 A cuando corresponde. OFF/PASS
+conserva la escucha PD y bloquea los disparadores.
+
+Se omiten las pruebas y la identificación de QC 2.0, QC 3.0, SCP, FCP y AFC.
+LINES sigue midiendo D+, D−, CC1 y CC2. Se conservan las indicaciones básicas
+de USB-C y de divisores resistivos. Si el medidor se perdió la negociación,
+la tensión por sí sola ya no se etiqueta como PD. La carga conectada puede
+seguir negociando por su cuenta. Al arrancar se ignoran los modos QC y
+resultados antiguos sin cambiar el formato de los ajustes.
+
+Pruebas específicas de esta variante
+
+```powershell
+cargo test --locked -p firmware-core --features pd-only --lib --tests
+cargo test --locked -p log-viewer --features pd-only --lib --example screens
+```
+
 ## Versiones
 
 La versión predeterminada es Lite. Mantiene las gráficas de tres horas, ENERGY MEMORY,

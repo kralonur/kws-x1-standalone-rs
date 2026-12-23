@@ -190,13 +190,13 @@ pub async fn meter_task(
     let mut ripple_reference = None;
     #[cfg(not(feature = "charging-logs"))]
     let mut digits = ui::Digits::default();
-    let mut qc_updates = QC_STATUS.anon_receiver();
+    let mut qc_updates = (!cfg!(feature = "pd-only")).then(|| QC_STATUS.anon_receiver());
     let mut qc_status = qc_drive::Status::Off;
-    let mut scp_updates = SCP_RESULT.anon_receiver();
+    let mut scp_updates = (!cfg!(feature = "pd-only")).then(|| SCP_RESULT.anon_receiver());
     let mut scp_status = None;
-    let mut fcp_updates = FCP_RESULT.anon_receiver();
+    let mut fcp_updates = (!cfg!(feature = "pd-only")).then(|| FCP_RESULT.anon_receiver());
     let mut fcp_status = None;
-    let mut afc_updates = AFC_RESULT.anon_receiver();
+    let mut afc_updates = (!cfg!(feature = "pd-only")).then(|| AFC_RESULT.anon_receiver());
     let mut afc_status = None;
     // Peaks follow the meter page's reads; a reset hold on the overview
     // clears them.
@@ -514,8 +514,10 @@ pub async fn meter_task(
             dirty |= view == View::Energy;
         }
 
-        while let Ok(transaction) = dm_sniff::TRANSACTIONS.try_receive() {
-            passive_lines.decoded(&transaction);
+        if !cfg!(feature = "pd-only") {
+            while let Ok(transaction) = dm_sniff::TRANSACTIONS.try_receive() {
+                passive_lines.decoded(&transaction);
+            }
         }
         let mut line_scanned = false;
         if let Some(update) = line_updates.try_changed() {
@@ -541,49 +543,51 @@ pub async fn meter_task(
             ripple_reading = update;
             changed |= view == View::Ripple;
         }
-        if let Some(update) = scp_updates.try_changed() {
-            scp_status = Some(update);
-            dirty = true;
-        }
-        if let Some(update) = fcp_updates.try_changed() {
-            fcp_status = Some(update);
-            dirty |= matches!(view, View::Fcp { .. });
-        }
-        if let Some(update) = afc_updates.try_changed() {
-            afc_status = Some(update);
-            dirty |= matches!(view, View::Afc { .. });
-        }
-        if let Some(update) = qc_updates.try_changed() {
-            qc_status = update;
-            qc_findings = match update {
-                qc_drive::Status::Detected(report) => Some(QcFindings::Detected(report)),
-                qc_drive::Status::Failed(failure) => Some(QcFindings::Failed(failure)),
-                _ => qc_findings,
-            };
-            changed |= view.quick_charge();
-        }
-        if qc_status != qc_drive::Status::Off {
-            passive_lines.reset();
-            if driven.take().is_some() {
-                dirty |= view == View::Overview;
+        if !cfg!(feature = "pd-only") {
+            if let Some(update) = scp_updates.as_mut().and_then(|rx| rx.try_changed()) {
+                scp_status = Some(update);
+                dirty = true;
             }
-        } else if line_scanned {
-            let vbus_mv = reading(last_raw_v, last_raw_i, input.settings.calibration).map(|r| r.mv);
-            let next = match lines {
-                Some(lines) => {
-                    passive_lines.update(now.as_millis(), lines.dp_mv, lines.dm_mv, vbus_mv)
+            if let Some(update) = fcp_updates.as_mut().and_then(|rx| rx.try_changed()) {
+                fcp_status = Some(update);
+                dirty |= matches!(view, View::Fcp { .. });
+            }
+            if let Some(update) = afc_updates.as_mut().and_then(|rx| rx.try_changed()) {
+                afc_status = Some(update);
+                dirty |= matches!(view, View::Afc { .. });
+            }
+            if let Some(update) = qc_updates.as_mut().and_then(|rx| rx.try_changed()) {
+                qc_status = update;
+                qc_findings = match update {
+                    qc_drive::Status::Detected(report) => Some(QcFindings::Detected(report)),
+                    qc_drive::Status::Failed(failure) => Some(QcFindings::Failed(failure)),
+                    _ => qc_findings,
+                };
+                changed |= view.quick_charge();
+            }
+            if qc_status != qc_drive::Status::Off {
+                passive_lines.reset();
+                if driven.take().is_some() {
+                    dirty |= view == View::Overview;
                 }
-                None => {
-                    passive_lines.idle();
-                    None
+            } else if line_scanned {
+                let vbus_mv =
+                    reading(last_raw_v, last_raw_i, input.settings.calibration).map(|r| r.mv);
+                let next = match lines {
+                    Some(lines) => {
+                        passive_lines.update(now.as_millis(), lines.dp_mv, lines.dm_mv, vbus_mv)
+                    }
+                    None => {
+                        passive_lines.idle();
+                        None
+                    }
+                };
+                if next != driven {
+                    driven = next;
+                    dirty |= view == View::Overview;
                 }
-            };
-            if next != driven {
-                driven = next;
-                dirty |= view == View::Overview;
             }
         }
-
         let secs = now.as_secs() as u32;
         let pulses = PULSES.load(Ordering::Relaxed);
         // A latched bus turns the heartbeat dot red on the meter page.
@@ -873,6 +877,16 @@ fn draw_view(
             );
             None
         }
+        View::Scp { .. }
+        | View::Fcp { .. }
+        | View::Afc { .. }
+        | View::Qc2(_)
+        | View::Probe
+        | View::Qc3 { .. }
+            if cfg!(feature = "pd-only") =>
+        {
+            None
+        }
         View::Scp { probing } => {
             let result = scp_status
                 .filter(|(attempt, _)| *attempt == input.scp_attempt)
@@ -1062,6 +1076,15 @@ fn draw_view(
                             (0..pd::port_sections(&observation))
                                 .map(|section| pd::port_lines(&observation, section)),
                         ),
+                    top,
+                    scrolling,
+                ),
+                Detail::Charger if cfg!(feature = "pd-only") => ui::draw_detail(
+                    canvas,
+                    header,
+                    detail,
+                    &mut (0..pd::partner_sections(&observation))
+                        .map(|section| pd::partner_lines(&observation, section)),
                     top,
                     scrolling,
                 ),

@@ -136,7 +136,11 @@ impl Default for Page {
 impl Page {
     /// A PD-silent restart resumes the requested probe. Otherwise show the saved tab.
     pub fn resume(screen: Screen, silent: bool) -> Self {
-        match Tab::from(screen) {
+        let tab = Tab::from(screen);
+        if !tab.available(false) {
+            return Self::default();
+        }
+        match tab {
             Tab::Qc2 if silent => Self::Open(Open::Probe(QcPage::Qc2)),
             Tab::Qc3 if silent => Self::Open(Open::Probe(QcPage::Qc3)),
             Tab::Scp if silent => Self::Open(Open::Scp),
@@ -192,6 +196,9 @@ impl Group {
             Tab::Ripple,
             Tab::Spectrum,
         ];
+        #[cfg(feature = "pd-only")]
+        const TRIGGER: [Tab; 3] = [Tab::Fixed, Tab::Pps, Tab::Avs];
+        #[cfg(not(feature = "pd-only"))]
         const TRIGGER: [Tab; MAX_TABS] = [
             Tab::Fixed,
             Tab::Pps,
@@ -361,6 +368,14 @@ impl Tab {
     /// listens, so the selectors and the charger and cable lists, which need
     /// a sink session, are left out.
     pub fn available(self, passthrough: bool) -> bool {
+        if cfg!(feature = "pd-only")
+            && matches!(
+                self,
+                Self::Qc2 | Self::Qc3 | Self::Scp | Self::Fcp | Self::Afc
+            )
+        {
+            return false;
+        }
         !passthrough
             || matches!(
                 self,
@@ -896,6 +911,13 @@ fn next_group(last: &[Tab; Group::ALL.len()], tab: Tab, forward: bool, passthrou
 }
 
 impl Page {
+    // A legacy probe can also use the Charger tab, which is itself valid.
+    fn disabled_in_build(self) -> bool {
+        cfg!(feature = "pd-only")
+            && (matches!(self, Self::Open(Open::Probe(_)))
+                || self.tab().is_some_and(|tab| !tab.available(false)))
+    }
+
     /// The shown tab; `None` for the settings.
     pub const fn tab(self) -> Option<Tab> {
         match self {
@@ -1104,7 +1126,7 @@ impl Input {
     /// What the Quick Charge trigger asks of the charger now: the active scan
     /// stage, the standalone probe while shown, else the request in force.
     pub fn qc_request(self) -> Option<QcTarget> {
-        if self.passthrough || self.pd_active {
+        if cfg!(feature = "pd-only") || self.passthrough || self.pd_active {
             return None;
         }
         if let Some(target) = self.scan.qc_request() {
@@ -1216,7 +1238,11 @@ impl<const LOGS: bool> Navigation<LOGS> {
     /// Match the settings page and the shortcuts to the compiled firmware.
     pub fn for_build(page: Page, settings: Settings) -> Self {
         let mut navigation = Self::default();
+        let mut settings = settings;
+        settings.prepare_protocols();
         let page = match page {
+            // Also covers callers constructing a legacy page directly.
+            page if page.disabled_in_build() => Page::default(),
             Page::Settings(SettingsFocus::Row(Item::ChargingLogs) | SettingsFocus::Logs(_))
                 if !LOGS =>
             {
@@ -1226,7 +1252,9 @@ impl<const LOGS: bool> Navigation<LOGS> {
         };
         navigation.input.page = page;
         navigation.input.settings = settings;
-        navigation.input.scan = ChargerScan::from_boot(page, settings);
+        if !cfg!(feature = "pd-only") {
+            navigation.input.scan = ChargerScan::from_boot(page, settings);
+        }
         navigation
     }
 
@@ -1303,7 +1331,7 @@ impl<const LOGS: bool> Navigation<LOGS> {
     /// saved only to outlast the charger's own restarts until then, so a
     /// later plug-in starts with PD again.
     pub fn set_silent(&mut self, silent: bool, settled: bool) {
-        self.silent = silent;
+        self.silent = silent && !cfg!(feature = "pd-only");
         if settled && self.input.settings.next_boot == NextBoot::QuickCharge {
             self.input.settings.set_next_boot(NextBoot::Normal, None);
         }
@@ -1669,6 +1697,8 @@ impl<const LOGS: bool> Navigation<LOGS> {
         if rising & BACK != 0 {
             if self.cable_test && self.input.page.is_charger() {
                 command = Some(PdCommand::Restart);
+            } else if cfg!(feature = "pd-only") {
+                self.back();
             } else {
                 match self
                     .input
@@ -1699,7 +1729,9 @@ impl<const LOGS: bool> Navigation<LOGS> {
             command = command.filter(|c| matches!(c, PdCommand::QueryEpr | PdCommand::Restart));
         }
         // An active Charger scan locks its stage's probe on screen.
-        if let Some(scan_page) = self.input.scan.page() {
+        if !cfg!(feature = "pd-only")
+            && let Some(scan_page) = self.input.scan.page()
+        {
             self.input.page = scan_page;
         }
         if let Some(tab) = self.input.page.tab() {
@@ -1815,47 +1847,58 @@ impl<const LOGS: bool> Navigation<LOGS> {
             wizard.hold_ok(self.mean);
             return Some(None);
         }
-        // Hold OK stops a running SCP output, else rescans the adapter.
-        if self.input.page == Page::Tabs(Tab::Scp)
-            && matches!(self.input.trigger, Some(QcTarget::ScpOutput { .. }))
-        {
-            self.input.trigger = None;
-            return Some(None);
-        }
-        if self.input.page == Page::Tabs(Tab::Scp) && !self.selectable && !self.input.passthrough {
-            self.input.trigger = None;
-            self.input.scp_selection = None;
-            self.input.scp_attempt = self.input.scp_attempt.wrapping_add(1);
-            self.input.page = Page::Open(Open::Scp);
-            return Some(None);
-        }
-        // The same for FCP.
-        if self.input.page == Page::Tabs(Tab::Fcp)
-            && matches!(self.input.trigger, Some(QcTarget::FcpOutput { .. }))
-        {
-            self.input.trigger = None;
-            return Some(None);
-        }
-        if self.input.page == Page::Tabs(Tab::Fcp) && !self.selectable && !self.input.passthrough {
-            self.input.trigger = None;
-            self.input.fcp_adapter = None;
-            self.input.fcp_attempt = self.input.fcp_attempt.wrapping_add(1);
-            self.input.page = Page::Open(Open::Fcp);
-            return Some(None);
-        }
-        // And for AFC.
-        if self.input.page == Page::Tabs(Tab::Afc)
-            && matches!(self.input.trigger, Some(QcTarget::AfcOutput { .. }))
-        {
-            self.input.trigger = None;
-            return Some(None);
-        }
-        if self.input.page == Page::Tabs(Tab::Afc) && !self.selectable && !self.input.passthrough {
-            self.input.trigger = None;
-            self.input.afc_adapter = None;
-            self.input.afc_attempt = self.input.afc_attempt.wrapping_add(1);
-            self.input.page = Page::Open(Open::Afc);
-            return Some(None);
+        if !cfg!(feature = "pd-only") {
+            // Hold OK stops a running SCP output, else rescans the adapter.
+            if self.input.page == Page::Tabs(Tab::Scp)
+                && matches!(self.input.trigger, Some(QcTarget::ScpOutput { .. }))
+            {
+                self.input.trigger = None;
+                return Some(None);
+            }
+            if self.input.page == Page::Tabs(Tab::Scp)
+                && !self.selectable
+                && !self.input.passthrough
+            {
+                self.input.trigger = None;
+                self.input.scp_selection = None;
+                self.input.scp_attempt = self.input.scp_attempt.wrapping_add(1);
+                self.input.page = Page::Open(Open::Scp);
+                return Some(None);
+            }
+            // The same for FCP.
+            if self.input.page == Page::Tabs(Tab::Fcp)
+                && matches!(self.input.trigger, Some(QcTarget::FcpOutput { .. }))
+            {
+                self.input.trigger = None;
+                return Some(None);
+            }
+            if self.input.page == Page::Tabs(Tab::Fcp)
+                && !self.selectable
+                && !self.input.passthrough
+            {
+                self.input.trigger = None;
+                self.input.fcp_adapter = None;
+                self.input.fcp_attempt = self.input.fcp_attempt.wrapping_add(1);
+                self.input.page = Page::Open(Open::Fcp);
+                return Some(None);
+            }
+            // And for AFC.
+            if self.input.page == Page::Tabs(Tab::Afc)
+                && matches!(self.input.trigger, Some(QcTarget::AfcOutput { .. }))
+            {
+                self.input.trigger = None;
+                return Some(None);
+            }
+            if self.input.page == Page::Tabs(Tab::Afc)
+                && !self.selectable
+                && !self.input.passthrough
+            {
+                self.input.trigger = None;
+                self.input.afc_adapter = None;
+                self.input.afc_attempt = self.input.afc_attempt.wrapping_add(1);
+                self.input.page = Page::Open(Open::Afc);
+                return Some(None);
+            }
         }
         let Some(Tab::Detail { page, .. }) = self.input.page.tab() else {
             return None;
@@ -1865,7 +1908,24 @@ impl<const LOGS: bool> Navigation<LOGS> {
                 Some(Some(PdCommand::QueryPort))
             }
             Detail::Cable => Some(Some(PdCommand::QueryCable)),
+            Detail::Charger if self.input.passthrough => Some(None),
             Detail::Charger if self.cable_test => Some(Some(PdCommand::QueryEpr)),
+            Detail::Charger if cfg!(feature = "pd-only") => {
+                if !self.selectable {
+                    return Some(None);
+                }
+                // Same one-shot PD continuation and 5 A guards as the final
+                // phase of a full scan, with no silent restart or wire probes.
+                let boot = if self.plug_in_charger {
+                    NextBoot::CableTest
+                } else {
+                    NextBoot::ScanPd
+                };
+                self.input
+                    .settings
+                    .set_next_boot(boot, Some(Screen::Charger));
+                Some(Some(PdCommand::Restart))
+            }
             // The full scan: Quick Charge first, with PD silent (a charger
             // ignores it under a PD contract), then PD again with its EPR
             // offer, ending here.
@@ -1889,6 +1949,7 @@ impl<const LOGS: bool> Navigation<LOGS> {
             Page::Groups(_) | Page::Settings(SettingsFocus::Row(_)) => Page::default(),
             Page::Settings(focus) => Page::Settings(SettingsFocus::Row(focus.row())),
             Page::Tabs(tab) => Page::Groups(tab),
+            page if page.disabled_in_build() => Page::default(),
             Page::Open(Open::Scp) => {
                 self.input.trigger = None;
                 self.clear_quick_charge_boot();
@@ -1958,6 +2019,7 @@ impl<const LOGS: bool> Navigation<LOGS> {
                 };
             }
             Page::Open(Open::Fixed) => return Some(PdCommand::StepFixed(sign as i8)),
+            page if page.disabled_in_build() => {}
             Page::Open(Open::Qc2(preview)) => {
                 let all = Qc2Choice::ALL;
                 let index = all.iter().position(|row| row == preview).unwrap_or(0);
@@ -2173,6 +2235,7 @@ impl<const LOGS: bool> Navigation<LOGS> {
                 Some(PdCommand::PpsVoltage(0)),
             ),
             Page::Tabs(Tab::Avs) => (Page::Open(Open::Avs), Some(PdCommand::AvsVoltage(0))),
+            page if page.disabled_in_build() => (Page::default(), None),
             Page::Tabs(Tab::Qc2) if !self.selectable => (QcPage::Qc2.open(input), None),
             Page::Tabs(Tab::Qc3) if !self.selectable => (QcPage::Qc3.open(input), None),
             Page::Tabs(Tab::Scp) if !self.selectable => {

@@ -1,3 +1,5 @@
+#![cfg(not(feature = "pd-only"))]
+
 //! Regression: a Charger-page test on a non-PD source must return to Charger
 //! info on success or failure, not open the QC trigger's voltage selector.
 use firmware_core::afc::{ScanReport, VoltageCheck};
