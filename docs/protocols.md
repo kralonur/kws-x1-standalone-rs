@@ -27,11 +27,11 @@ the next step rechecks VBUS, D+ and D− and sends the first ping at about
 60 ms. Each subsequent detection step that transmits repeats these checks,
 but D+ may be below 2.6 V once the charger has answered a register read.
 
-Initial discovery can send up to six unanswered pings
+Initial discovery can send up to 15 unanswered pings
 ([draft Appendix B](https://qxb-img-osscache.qixin.com/standards/cffee4628ca228767edbc6482c25ca32.pdf),
-Table B.4, `Nretry`). If the first three time out without any D− high
-sample, the meter yields, checks VBUS and both lines again, then tries
-one more group. Even a partial reply prevents that extra group. This does
+Figure B.3). If three time out without any D− high sample, the meter yields,
+checks VBUS and both lines again after about 40 ms, then tries the next
+group, up to five. Even a partial reply prevents another group. This does
 not add retries to register commands or AFC.
 
 ### Output control

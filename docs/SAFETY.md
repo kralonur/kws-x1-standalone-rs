@@ -147,9 +147,9 @@ A ping alone is not identification. For SCP and FCP the meter verifies
 D+ at 2.6–3.0 V and D− idle low on each detection step that transmits.
 Once the charger has answered a register read, D+ may be below 2.6 V:
 2.56 V was measured in a working SCP session. The other checks stay.
-Only a timeout without a single D− high sample on the first step permits
-another group of three discovery pings. The meter yields between groups,
-so cancellation and the electrical checks still apply. The opposite D+
+Only a timeout without a single D− high sample permits another group of three
+discovery pings, five groups at most. The meter yields between groups and
+lets D+ settle again, so cancellation and the electrical checks still apply. The opposite D+
 resistor-pair encoding is not assumed correct: the ADC gate must validate
 it each attempt.
 

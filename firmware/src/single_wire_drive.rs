@@ -32,6 +32,9 @@ const SETTLE_MS: u64 = 1_000;
 /// nominal 60 ms. Allow a rising D+ the full 80 ms. AFC keeps its old delay.
 const DP_SETTLE_MIN_MS: u64 = 40;
 const DP_SETTLE_MAX_MS: u64 = 80;
+/// Discovery groups of three pings, each after its own D+ settling wait: the 15
+/// pings of Figure B.3 (three rounds of five).
+const PING_GROUPS: u8 = 5;
 /// D+ detection-source level in mV, `VDP_SRC_SCP` (Table B.2).
 const SCP_DP_MV: RangeInclusive<u16> = 2_600..=3_000;
 /// D+ level in mV AFC keeps after entry: BC1.2 `VDP_SRC`, 0.5–0.7 V (USB
@@ -86,7 +89,7 @@ impl Detection {
         }
     }
 
-    fn poll(&mut self, phy: &mut Phy<'_>, first: bool) -> Result<Option<Adapter>, Failure> {
+    fn poll(&mut self, phy: &mut Phy<'_>) -> Result<Option<Adapter>, Failure> {
         let result = match self {
             Self::Scp(detection) => detection.poll(phy).map(|a| a.map(Adapter::Scp)),
             Self::Fcp(detection) => detection.poll(phy).map(|a| a.map(Adapter::Fcp)),
@@ -100,11 +103,6 @@ impl Detection {
             Err(Failure::Wire(Error::Timeout))
         } else if matches!(self, Self::Afc(_)) || phy.saw_high {
             Err(Failure::Silent)
-        } else if first {
-            // Table B.4 Nretry: five retries on initial discovery. A silent
-            // poll sends three pings. Yield before one more group; no D−
-            // high means no register command could have been sent yet.
-            Ok(None)
         } else {
             Err(Failure::NoPing)
         }
@@ -215,11 +213,12 @@ struct Run {
 enum State {
     Releasing(u64),
     Entering(Handshake),
-    Promoting(u64),
+    /// D+ settles before a group of pings; how many groups are left.
+    Promoting(u64, u8),
     /// Identification and ratings, one register read per step.
     Detecting {
         detection: Detection,
-        first: bool,
+        groups: u8,
     },
     Checking(Adapter),
     Detected(Adapter),
@@ -369,41 +368,40 @@ impl Run {
                     }),
                     Progress::Ready(_) => {
                         drive.wire(dp, None);
-                        State::Promoting(now_ms)
+                        State::Promoting(now_ms, PING_GROUPS)
                     }
                 },
             },
-            State::Promoting(since) if now_ms.saturating_sub(since) < settle_ms => {
-                State::Promoting(since)
+            State::Promoting(since, groups) if now_ms.saturating_sub(since) < settle_ms => {
+                State::Promoting(since, groups)
             }
             // The line task yields between steps. Check the measurements from
             // the step that actually transmits, not just the end of promotion.
-            State::Promoting(_) | State::Detecting { .. } if !at_default => {
+            State::Promoting(..) | State::Detecting { .. } if !at_default => {
                 State::Failed(Failure::Vbus)
             }
-            State::Promoting(_) | State::Detecting { .. } if let Some(fault) = line_fault => {
+            State::Promoting(..) | State::Detecting { .. } if let Some(fault) = line_fault => {
                 State::Failed(if answered {
                     Failure::LineAfterReply(fault)
                 } else {
                     Failure::Line(fault)
                 })
             }
-            State::Promoting(_) => State::Detecting {
+            State::Promoting(_, groups) => State::Detecting {
                 detection: Detection::new(self.protocol),
-                first: true,
+                groups: groups - 1,
             },
             State::Detecting {
                 mut detection,
-                first,
+                groups,
             } => {
                 let result = Phy::new(drive, adc.dm_input(), dp)
                     .ok_or(Failure::Clock)
-                    .and_then(|mut phy| detection.poll(&mut phy, first));
+                    .and_then(|mut phy| detection.poll(&mut phy));
                 match result {
-                    Ok(None) => State::Detecting {
-                        detection,
-                        first: false,
-                    },
+                    Ok(None) => State::Detecting { detection, groups },
+                    // No D− high means no register command could have been sent yet.
+                    Err(Failure::NoPing) if groups > 0 => State::Promoting(now_ms, groups),
                     Ok(Some(adapter)) => {
                         // Identification alone releases the lines. An output
                         // request keeps D+ asserted into the session.
@@ -521,8 +519,8 @@ impl Run {
             State::Failed(error) => State::Failed(error),
         };
         match self.state {
-            State::Releasing(_) | State::Entering(_) | State::Promoting(_) => Status::Entering,
-            State::Detecting { .. } | State::Checking(_) => Status::Reading,
+            State::Releasing(_) | State::Entering(_) => Status::Entering,
+            State::Promoting(..) | State::Detecting { .. } | State::Checking(_) => Status::Reading,
             State::Detected(adapter) => Status::Detected(adapter),
             State::Output {
                 ref session,
