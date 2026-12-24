@@ -25,6 +25,9 @@ fn main() -> std::io::Result<()> {
     // Marker consumed by memory.x and firmware-pack; not a flash payload.
     println!("cargo:rustc-link-arg-bins=--defsym=__logger_image=1");
     println!("cargo:rustc-link-arg-bins=-Tlink.x");
+    // Keep one of each identical functions, which frees over 1 KB. The linker does this
+    // only within an output section, so nothing moves from main to upper flash.
+    println!("cargo:rustc-link-arg-bin=firmware=--icf=all");
     println!("cargo:rerun-if-changed=build.rs");
     Ok(())
 }
