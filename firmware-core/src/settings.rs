@@ -4,6 +4,7 @@
 
 use crate::afc::{ScanReport, VoltageCheck};
 use crate::calibration::Calibration;
+use crate::charger_scan::SILENT_STARTS;
 use crate::single_wire::{Failure as WireFailure, Protocol};
 use qc_protocol::detect::Report;
 use qc_protocol::qc2::Failure;
@@ -284,6 +285,9 @@ impl QcFindings {
     }
 }
 
+/// Findings value bit marking [`Settings::silent_starts`] in the lower bits instead.
+const FINDINGS_STARTS: u32 = 1 << 3;
+const _: () = assert!((SILENT_STARTS as u32) < FINDINGS_STARTS);
 /// Findings value bit marking a probe report.
 const FINDINGS_DETECTED: u32 = 1 << 4;
 /// Record fields beside the tag: the next boot's position in
@@ -534,6 +538,9 @@ pub struct Settings {
     /// The full scan's Quick Charge result, for its PD part to show; that
     /// boot clears it.
     pub qc_findings: Option<QcFindings>,
+    /// How often `next_boot` has started in a silent mode ([`SILENT_STARTS`]). Saved in
+    /// the place of the findings while there are none.
+    pub silent_starts: u8,
     /// Read-only SCP adapter identification, carried into the PD/cable boot.
     pub scp_findings: Option<ScpFindings>,
     /// Reported SCP ratings for display only, kept beside the settings word.
@@ -563,6 +570,7 @@ impl Default for Settings {
             timer_mode: TimerMode::Elapsed,
             next_boot: NextBoot::Normal,
             qc_findings: None,
+            silent_starts: 0,
             scp_findings: None,
             scp_ratings: None,
             fcp_findings: None,
@@ -590,6 +598,7 @@ impl Settings {
     pub fn set_next_boot(&mut self, boot: NextBoot, resume: Option<Screen>) {
         self.next_boot = boot;
         self.resume = resume;
+        self.silent_starts = 0;
     }
 
     /// Standalone and local results belong to this attachment's UI. Only
@@ -688,8 +697,12 @@ impl Settings {
         } else {
             tag
         };
+        let findings = match (self.qc_findings, self.silent_starts) {
+            (None, starts @ 1..) => FINDINGS_STARTS | u32::from(starts),
+            (findings, _) => QcFindings::encode(findings),
+        };
         tag << 24
-            | QcFindings::encode(self.qc_findings) << FINDINGS_SHIFT
+            | findings << FINDINGS_SHIFT
             | next_boot << NEXT_BOOT_SHIFT
             | Screen::encode(self.resume) << RESUME_SHIFT
             | rotation << ROTATION_SHIFT
@@ -713,7 +726,11 @@ impl Settings {
             *EnergyMemory::ALL.get((word >> ENERGY_MEMORY_SHIFT & ENERGY_MEMORY_MASK) as usize)?;
         let rotation = *Rotation::ALL.get((word >> ROTATION_SHIFT & ROTATION_MASK) as usize)?;
         let next_boot = *NextBoot::ALL.get((word >> NEXT_BOOT_SHIFT & NEXT_BOOT_MASK) as usize)?;
-        let qc_findings = QcFindings::decode(word >> FINDINGS_SHIFT & FINDINGS_MASK)?;
+        let findings = word >> FINDINGS_SHIFT & FINDINGS_MASK;
+        let (qc_findings, silent_starts) = match findings ^ FINDINGS_STARTS {
+            starts @ 1..FINDINGS_STARTS => (None, starts as u8),
+            _ => (QcFindings::decode(findings)?, 0),
+        };
         let scp_findings = ScpFindings::decode(word >> SCP_SHIFT & SCP_MASK)?;
         let resume = Screen::decode(word >> RESUME_SHIFT & RESUME_MASK)?;
         (usize::from(brightness) < BRIGHTNESS_PERCENT.len()).then_some(Self {
@@ -723,6 +740,7 @@ impl Settings {
             timer_mode: TimerMode::default(),
             next_boot,
             qc_findings,
+            silent_starts,
             scp_findings,
             scp_ratings: None,
             fcp_findings: None,

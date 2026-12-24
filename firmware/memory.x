@@ -63,7 +63,7 @@ SECTIONS
     /* Recording, page snapshots and the button task run only after the upper
      * check; the export boot only decompresses. */
     *(.text.*_13firmware_core8snapshot* .text.*_8firmware6logger8snapshot* .text.*_8meter_ui6logger10draw_toast* .text.*_8meter_ui6record* .text.*_8meter_ui6values*);
-    *(.text.*_13firmware_core12charging_log4seal* .text.*_13firmware_core12charging_log10block_tail* .text.*_13firmware_core12charging_log13snapshot_tail* .text.*_10heatshrink7encoder* .text.*_13firmware_core7buttons*10Navigation5chord* .text.*_13firmware_core7buttons*10Navigation4step* .text.*_13firmware_core7buttons*10Navigation10finish_afc* .text.*_13firmware_core7buttons*10Navigation10finish_scp*);
+    *(.text.*_13firmware_core12charging_log4seal* .text.*_13firmware_core12charging_log10block_tail* .text.*_13firmware_core12charging_log13snapshot_tail* .text.*_10heatshrink7encoder* .text.*_13firmware_core7buttons*10Navigation5chord* .text.*_13firmware_core7buttons*10Navigation4step* .text.*_13firmware_core7buttons*10Navigation10finish_afc* .text.*_13firmware_core7buttons*10Navigation10finish_scp* .text.*_13firmware_core7buttons*10Navigation11finish_scan* .text.*_13firmware_core7buttons*10Navigation10skip_to_pd*);
     . = ALIGN(4);
     __eupper = .;
     /* Logger builds reserve the erase sectors starting at LOGGER_UPPER_END. */

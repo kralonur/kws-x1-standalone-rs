@@ -5,9 +5,12 @@ use firmware_core::buttons::{
     BACK, DEFAULT_THRESHOLD, Detail, Input, Navigation, OK, Open, POLL_MS, Page, PdCommand, QcPage,
     QcTarget, Tab,
 };
+use firmware_core::charger_scan::SILENT_STARTS;
+use firmware_core::qc::Status;
 use firmware_core::settings::{
     AfcFindings, FcpFindings, NextBoot, QcFindings, ScpFindings, Screen, Settings,
 };
+use firmware_core::single_wire::{Failure as WireFailure, Status as Wire};
 use qc_protocol::detect::Report;
 use qc_protocol::qc2::Failure;
 
@@ -150,96 +153,312 @@ fn cancelled_rescan_discards_the_previous_afc_adapter() {
     assert_eq!(input.qc_request(), None);
 }
 
-fn silent_scan() -> Navigation {
-    let mut nav = Navigation::new(CHARGER, Settings::default());
-    nav.set_selectable(true);
-    nav.set_cable_test(true, false);
-    let saved = hold_ok(&mut nav).0.settings;
-    let mut nav = Navigation::new(Page::resume(saved.resume.unwrap(), true), saved);
-    nav.set_silent(true, false);
+/// Deliver a line status as the firmware's button task does.
+fn deliver(nav: &mut Navigation, status: Status) -> Input {
+    if !nav.wait_for_pd_end(status) {
+        match status {
+            Status::Failed(failure) => {
+                nav.fail_probe();
+                nav.finish_scan(QcFindings::Failed(failure));
+            }
+            Status::Detected(report) => {
+                nav.finish_probe(report);
+                nav.finish_scan(QcFindings::Detected(report));
+            }
+            Status::Scp(attempt, Wire::Failed(failure)) => {
+                nav.fail_scp_output(attempt);
+                nav.finish_scp(attempt, ScpFindings::failed(failure));
+            }
+            Status::Fcp(attempt, Wire::Failed(failure)) => {
+                nav.fail_fcp_output(attempt);
+                nav.finish_fcp(attempt, FcpFindings::failed(failure), None);
+            }
+            Status::Afc(attempt, Wire::Failed(_)) => {
+                nav.fail_afc_output(attempt);
+                nav.finish_afc(attempt, AfcFindings::Absent);
+            }
+            _ => {}
+        }
+    }
+    nav.update(0).0
+}
+
+/// D− stays high in the probe that `target` runs.
+fn miss(target: QcTarget) -> Status {
+    let failed = Wire::Failed(WireFailure::NoRelease);
+    match target {
+        QcTarget::Detect => Status::Failed(Failure::NoEntry),
+        QcTarget::Scp(attempt) => Status::Scp(attempt, failed),
+        QcTarget::Fcp(attempt) => Status::Fcp(attempt, failed),
+        QcTarget::Afc(attempt) | QcTarget::AfcScan(attempt) => Status::Afc(attempt, failed),
+        other => panic!("{other:?} is no probe"),
+    }
+}
+
+fn entering(target: QcTarget) -> Status {
+    match miss(target) {
+        Status::Scp(attempt, _) => Status::Scp(attempt, Wire::Entering),
+        Status::Fcp(attempt, _) => Status::Fcp(attempt, Wire::Entering),
+        Status::Afc(attempt, _) => Status::Afc(attempt, Wire::Entering),
+        _ => Status::Entering,
+    }
+}
+
+fn boot(saved: Settings) -> Navigation {
+    let silent = saved.next_boot.silent();
+    let page = saved
+        .resume
+        .map_or(Page::default(), |screen| Page::resume(screen, silent));
+    let mut nav = Navigation::new(page, saved);
+    // The PD task has not reported its mode yet.
+    nav.set_silent(false, false);
+    nav.set_silent(silent, false);
     nav
 }
 
-// An early D− timeout must not permanently skip QC while the source can
-// still be offering PD. No voltage request is authorized during the wait.
-#[test]
-fn early_no_entry_in_a_silent_scan_releases_the_lines_before_one_retry() {
-    let mut nav = silent_scan();
-    // Neither a missing initial short nor a late timeout warrants a retry.
-    for (settled, failure) in [(false, Failure::NotDcp), (true, Failure::NoEntry)] {
-        let mut other = nav;
-        other.set_silent(true, settled);
-        other.finish_scan(QcFindings::Failed(failure));
-        assert!(matches!(
-            other.update(0).0.qc_request(),
-            Some(QcTarget::Scp(_))
-        ));
-    }
-
-    let missed = QcFindings::Failed(Failure::NoEntry);
-    nav.finish_scan(missed);
-    let waiting = nav.update(0).0;
-    assert_eq!(waiting.qc_request(), None);
-    assert_eq!(waiting.page, Page::resume(Screen::Qc2, true));
-    assert_eq!(waiting.settings.resume, Some(Screen::Qc2));
-    assert_eq!(waiting.settings.qc_findings, Some(missed));
-
-    // The old failed status can be sampled again. Neither it nor an
-    // early Off can rearm QC or start SCP.
-    nav.finish_scan(missed);
-    nav.qc_released();
-    assert_eq!(nav.update(0).0.qc_request(), None);
-    let mut cancelled = nav;
-    for _ in 0..DEFAULT_THRESHOLD {
-        cancelled.update(BACK);
-    }
-    let stopped = cancelled.update(0).0;
-    assert_eq!(stopped.settings.next_boot, NextBoot::Normal);
-    assert_eq!(stopped.qc_request(), None);
-
-    nav.set_silent(true, true);
-    nav.finish_scan(missed);
-    assert_eq!(nav.update(0).0.qc_request(), None);
-    nav.qc_released();
-    let retry = nav.update(0).0;
-    assert_eq!(retry.qc_request(), Some(QcTarget::Detect));
-    assert_eq!(retry.settings.resume, Some(Screen::Scp));
-    nav.finish_probe(REPORT);
-    nav.finish_scan(QcFindings::Detected(REPORT));
-    let scp = nav.update(0).0;
-    assert_eq!(scp.settings.qc_findings, Some(QcFindings::Detected(REPORT)));
-    assert!(matches!(scp.qc_request(), Some(QcTarget::Scp(_))));
+fn after_power_loss(nav: &mut Navigation) -> Navigation {
+    let input = nav.update(0).0;
+    // Settings are saved only outside of an editor.
+    assert!(!input.page.editing());
+    let saved = input.settings.persistent();
+    boot(Settings {
+        // These have flash records of their own.
+        scp_findings: saved.scp_findings,
+        fcp_findings: saved.fcp_findings,
+        afc_findings: saved.afc_findings,
+        ..Settings::decode(saved.encode()).unwrap()
+    })
 }
 
-// A source restart must not spend the retry during another PD offer.
-// A second restart must not trap the meter in the countdown.
-#[test]
-fn power_loss_can_resume_the_qc_wait_only_once() {
-    let mut nav = silent_scan();
-    let missed = QcFindings::Failed(Failure::NoEntry);
-    nav.finish_scan(missed);
-    let waiting = nav.update(0).0;
-    let saved = Settings::decode(waiting.settings.persistent().encode()).unwrap();
-    let mut rebooted = Navigation::new(Page::resume(saved.resume.unwrap(), true), saved);
-    rebooted.set_silent(true, false);
-    rebooted.qc_released();
-    let resumed = rebooted.update(0).0;
-    assert_eq!(resumed.qc_request(), None);
-    assert_eq!(resumed.page, waiting.page);
-    assert_eq!(resumed.settings.resume, Some(Screen::Scp));
-    let mut interrupted = Navigation::new(Page::resume(Screen::Scp, true), resumed.settings);
-    assert!(matches!(
-        interrupted.update(0).0.qc_request(),
-        Some(QcTarget::Scp(_))
-    ));
+fn silent_boot(next_boot: NextBoot, screen: Screen) -> Navigation {
+    let mut settings = Settings::default();
+    settings.set_next_boot(next_boot, Some(screen));
+    boot(settings)
+}
 
-    rebooted.set_silent(true, true);
-    rebooted.qc_released();
-    assert_eq!(rebooted.update(0).0.qc_request(), Some(QcTarget::Detect));
-    rebooted.finish_scan(missed);
-    let failed = rebooted.update(0).0;
-    assert_eq!(failed.settings.qc_findings, Some(missed));
-    assert!(matches!(failed.qc_request(), Some(QcTarget::Scp(_))));
+const SCAN: NextBoot = NextBoot::ScanQuickCharge {
+    then_cable_test: false,
+};
+
+// While the source can still be offering PD, D− staying high says nothing about the
+// protocol. The probe then runs again, once, when those offers are over.
+#[test]
+fn an_early_entry_miss_releases_the_lines_before_one_retry() {
+    for (next_boot, screen) in [
+        (SCAN, Screen::Qc2),
+        (SCAN, Screen::Scp),
+        (SCAN, Screen::Fcp),
+        (SCAN, Screen::Afc),
+        (NextBoot::QuickCharge, Screen::Qc2),
+        (NextBoot::QuickCharge, Screen::Qc3),
+        (NextBoot::QuickCharge, Screen::Scp),
+        (NextBoot::QuickCharge, Screen::Fcp),
+        (NextBoot::QuickCharge, Screen::Afc),
+    ] {
+        let mut nav = silent_boot(next_boot, screen);
+        let first = nav.update(0).0;
+        let target = first.qc_request().unwrap();
+        let missed = miss(target);
+        // The failure stays readable until the driver is idle, before the wait is over
+        // and after it. Neither that nor an early release starts the probe.
+        for (settled, status) in [(false, missed), (false, Status::Off), (true, missed)] {
+            nav.set_silent(true, settled);
+            let waiting = deliver(&mut nav, status);
+            assert!(waiting.waiting);
+            assert_eq!(waiting.qc_request(), None);
+            assert_eq!(waiting.page, first.page);
+        }
+        let mut cancelled = nav;
+        for _ in 0..DEFAULT_THRESHOLD {
+            cancelled.update(BACK);
+        }
+        let stopped = deliver(&mut cancelled, Status::Off);
+        assert_eq!(stopped.settings.next_boot, NextBoot::Normal);
+        // Only AFC in the scan still has to see 5 V first.
+        assert_eq!(
+            stopped.qc_request().is_some(),
+            next_boot == SCAN && screen == Screen::Afc
+        );
+
+        assert_eq!(deliver(&mut nav, Status::Off).qc_request(), Some(target));
+        let failed = deliver(&mut nav, missed);
+        assert!(!failed.waiting);
+        if (next_boot, screen) == (SCAN, Screen::Qc2) {
+            // The other stages start with the same handshake.
+            assert_goes_on_with_pd(failed, true);
+        } else {
+            assert!(failed.page != first.page || matches!(target, QcTarget::Detect));
+        }
+    }
+}
+
+// Whoever knows that the charger has no legacy protocol need not wait for its retries.
+#[test]
+fn ok_skips_the_legacy_stages_while_the_charger_is_not_ready() {
+    fn ok(nav: &mut Navigation) -> (Input, Option<PdCommand>) {
+        for _ in 0..DEFAULT_THRESHOLD {
+            nav.update(OK);
+        }
+        let mut commands = (0..DEFAULT_THRESHOLD).filter_map(|_| nav.update(0).1);
+        let command = commands.next();
+        (nav.update(0).0, command)
+    }
+
+    // In the first handshake OK does nothing.
+    let mut nav = silent_boot(SCAN, Screen::Qc2);
+    deliver(&mut nav, Status::Entering);
+    let (input, command) = ok(&mut nav);
+    assert_eq!(
+        (input.qc_request(), command),
+        (Some(QcTarget::Detect), None)
+    );
+
+    let mut waiting = nav;
+    deliver(&mut waiting, Status::Failed(Failure::NoEntry));
+    let mut restarted = after_power_loss(&mut nav);
+    deliver(&mut restarted, Status::Entering);
+    let mut last = silent_boot(SCAN, Screen::Qc2);
+    for _ in 1..SILENT_STARTS {
+        last = after_power_loss(&mut last);
+    }
+    deliver(&mut last, Status::Entering);
+    for mut nav in [waiting, restarted, last] {
+        let (input, command) = ok(&mut nav);
+        assert_eq!(command, Some(PdCommand::Restart));
+        assert_goes_on_with_pd(input, false);
+        // A cached failure changes nothing.
+        assert_goes_on_with_pd(deliver(&mut nav, Status::Failed(Failure::NoEntry)), false);
+    }
+
+    // A standalone probe has nothing to skip to.
+    let mut nav = silent_boot(NextBoot::QuickCharge, Screen::Qc2);
+    assert!(deliver(&mut nav, Status::Failed(Failure::NoEntry)).waiting);
+    let (input, command) = ok(&mut nav);
+    assert!(input.waiting && command.is_none());
+}
+
+/// The scan's legacy part is over, with a `missed` handshake as the result of each stage
+/// or with none.
+fn assert_goes_on_with_pd(input: Input, missed: bool) {
+    let settings = input.settings;
+    assert_eq!(settings.next_boot, NextBoot::ScanPd);
+    assert_eq!(settings.resume, Some(Screen::Charger));
+    let qc = missed.then_some(QcFindings::Failed(Failure::NoEntry));
+    assert_eq!(settings.qc_findings, qc);
+    let failure = WireFailure::NoRelease;
+    let scp = missed.then_some(ScpFindings::failed(failure));
+    assert_eq!(settings.scp_findings, scp);
+    let fcp = missed.then_some(FcpFindings::failed(failure));
+    assert_eq!(settings.fcp_findings, fcp);
+    let afc = missed.then_some(AfcFindings::Absent);
+    assert_eq!(settings.afc_findings, afc);
+    assert_eq!(input.qc_request(), None);
+}
+
+// PD-only chargers do not short D+ and D−. They must not slow a scan down.
+#[test]
+fn a_port_without_the_short_is_not_waited_for() {
+    let mut nav = silent_boot(SCAN, Screen::Qc2);
+    let input = deliver(&mut nav, Status::Failed(Failure::NotDcp));
+    assert!(matches!(input.qc_request(), Some(QcTarget::Scp(_))));
+    let input = deliver(
+        &mut nav,
+        Status::Scp(input.scp_attempt, Wire::Failed(WireFailure::NoShort)),
+    );
+    assert!(matches!(input.qc_request(), Some(QcTarget::Fcp(_))));
+}
+
+// A source that gets no answer to its PD offers cuts VBUS several times before it takes
+// legacy requests. That must not use up a probe, nor trap the meter in it.
+#[test]
+fn power_losses_repeat_a_probe_a_limited_number_of_times() {
+    for (next_boot, screen) in [
+        (SCAN, Screen::Qc2),
+        (NextBoot::QuickCharge, Screen::Qc2),
+        (NextBoot::QuickCharge, Screen::Qc3),
+        (NextBoot::QuickCharge, Screen::Scp),
+        (NextBoot::QuickCharge, Screen::Fcp),
+        (NextBoot::QuickCharge, Screen::Afc),
+    ] {
+        let mut nav = silent_boot(next_boot, screen);
+        let target = nav.update(0).0.qc_request().unwrap();
+        for start in 1..=SILENT_STARTS {
+            // The first handshake looks like any other, later ones show the number.
+            let number = Some(start).filter(|start| *start > 1);
+            for (status, number) in [
+                (Status::Off, number),
+                (entering(target), number),
+                (Status::Detecting(qc_protocol::detect::Stage::Back), None),
+            ] {
+                let input = deliver(&mut nav, status);
+                assert_eq!(input.qc_request(), Some(target));
+                assert_eq!(input.not_ready, number);
+            }
+            // The source is ready now.
+            if target == QcTarget::Detect {
+                let input = deliver(&mut nav.clone(), Status::Detected(REPORT));
+                assert_ne!(input.settings.next_boot, NextBoot::QuickCharge);
+                assert_eq!(input.settings.qc_findings.is_some(), next_boot == SCAN);
+                if next_boot == SCAN {
+                    // The other stages follow, also in the last start.
+                    assert_eq!(input.settings.next_boot, SCAN);
+                    assert_eq!(input.settings.resume, Some(Screen::Scp));
+                }
+            }
+            // It is not: VBUS goes away in the probe, or in the wait after it.
+            if start % 2 == 0 {
+                let input = deliver(&mut nav, miss(target));
+                assert!(input.waiting);
+                assert_eq!(input.not_ready, Some(start));
+                // PD is over: this handshake decides.
+                let mut last = nav;
+                last.set_silent(true, true);
+                assert_eq!(deliver(&mut last, Status::Off).not_ready, None);
+            }
+            nav = after_power_loss(&mut nav);
+        }
+        let input = nav.update(0).0;
+        if next_boot == SCAN {
+            assert_goes_on_with_pd(input, true);
+        } else {
+            // PD again, on the tab that asked for the probe.
+            assert_eq!(input.settings.next_boot, NextBoot::Normal);
+            assert_eq!(input.qc_request(), None);
+            assert_eq!(input.page, Page::resume(screen, false));
+        }
+    }
+}
+
+// Whatever cuts VBUS, and wherever: the scan reaches its PD part.
+#[test]
+fn every_scan_ends_despite_power_losses() {
+    for screen in [Screen::Qc2, Screen::Scp, Screen::Fcp, Screen::Afc] {
+        for misses in [false, true] {
+            let mut nav = silent_boot(SCAN, screen);
+            let mut starts = 1;
+            while let Some(target) = nav.update(0).0.qc_request() {
+                assert!(starts < 15, "{screen:?} never ends");
+                if misses {
+                    // Only the Quick Charge stage counts its starts.
+                    let number = deliver(&mut nav, miss(target)).not_ready;
+                    assert_eq!(number == Some(0), target != QcTarget::Detect);
+                }
+                nav = after_power_loss(&mut nav);
+                starts += 1;
+            }
+            let settings = nav.update(0).0.settings;
+            assert_eq!(settings.next_boot, NextBoot::ScanPd);
+            assert_eq!(settings.resume, Some(Screen::Charger));
+        }
+    }
+}
+
+// An output is never requested again by itself.
+#[test]
+fn a_failed_output_does_not_wait() {
+    let mut nav = silent_boot(NextBoot::QuickCharge, Screen::Overview);
+    let failed = Status::Scp(0, Wire::Failed(WireFailure::NoRelease));
+    assert!(!nav.wait_for_pd_end(failed));
 }
 
 #[test]

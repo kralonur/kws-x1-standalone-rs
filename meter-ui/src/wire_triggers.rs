@@ -3,6 +3,7 @@ use super::overview::{line_volts, volts_or_blank};
 use super::pd_triggers::{output_card, range_card, selector_row, value_box};
 use super::*;
 use firmware_core::buttons::{PpsFocus, Qc2Choice, QcOffer};
+use firmware_core::charger_scan::SILENT_STARTS;
 use firmware_core::lines::LineVoltages;
 use firmware_core::qc::Status;
 use firmware_core::settings::ScpFindings;
@@ -45,7 +46,7 @@ fn qc2_pill(status: Status, request: Voltage) -> Option<(Voltage, &'static str, 
         Status::Active(voltage, None) => (voltage, "SENT", ORANGE),
         Status::AtTarget(voltage) => (voltage, "IN RANGE", CYAN),
         Status::Off
-        | Status::RetryIn(_)
+        | Status::NotReady { .. }
         | Status::Stepping(_)
         | Status::Detecting(_)
         | Status::Detected(_)
@@ -529,12 +530,17 @@ pub fn draw_probe<D: Target>(target: &mut D, header: &Header<'_>, status: Status
             ("NO CHARGING PORT", "D+ and D- are not shorted", MAGENTA)
         }
         Status::Failed(Failure::NoEntry) => ("NO QUICK CHARGE", "D- stayed high", MAGENTA),
-        Status::RetryIn(seconds) => {
+        Status::NotReady { number: 0, .. } => {
+            ("CHARGER NOT READY", "Please wait, may restart", ORANGE)
+        }
+        Status::NotReady { number, .. } => {
             step = Label::new()
-                .push(b"Retrying QC in ")
-                .fixed(u32::from(seconds), 0)
-                .push(b"s");
-            ("D- STAYED HIGH", step.as_str(), ORANGE)
+                .push(b"Try ")
+                .fixed(u32::from(number), 0)
+                .push(b" of max ")
+                .fixed(u32::from(SILENT_STARTS), 0)
+                .push(b", may restart");
+            ("CHARGER NOT READY", step.as_str(), ORANGE)
         }
         Status::Detecting(stage) => (
             "TESTING THE CHARGER",
@@ -563,10 +569,10 @@ pub fn draw_probe<D: Target>(target: &mut D, header: &Header<'_>, status: Status
     hint(
         target,
         header,
-        if matches!(status, Status::Failed(_)) {
-            "BACK"
-        } else {
-            "BACK stop  up to 20V on the output"
+        match status {
+            Status::Failed(_) => "BACK",
+            Status::NotReady { skip: true, .. } => "OK skip  BACK stop  up to 20V",
+            _ => "BACK stop  up to 20V on the output",
         },
     );
 }

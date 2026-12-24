@@ -282,7 +282,10 @@ pub async fn meter_task(
             dirty = true;
         }
         let page = input.page;
-        let view = page.view();
+        let view = match input.not_ready {
+            Some(_) => View::Probe,
+            None => page.view(),
+        };
         let mut save_energy = false;
         // Previewing intervals must not write checkpoints on every arrow tap.
         if !matches!(
@@ -541,11 +544,12 @@ pub async fn meter_task(
                     ripple_reading: ripple_reading.as_ref(),
                     ripple_reference,
                     ripple_clock_hz,
-                    qc_status: if input.scan.waiting_for_qc_retry() {
-                        let wait = crate::pd_task::SILENT_SETTLED.as_secs();
-                        qc_drive::Status::RetryIn(wait.saturating_sub(now.as_secs()) as u8)
-                    } else {
-                        qc_status
+                    qc_status: match input.not_ready {
+                        Some(number) => qc_drive::Status::NotReady {
+                            number,
+                            skip: input.scan.can_skip(),
+                        },
+                        None => qc_status,
                     },
                     qc_findings,
                     carried_scp: &carried_scp,

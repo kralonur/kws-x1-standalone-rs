@@ -1459,7 +1459,10 @@ mod tests {
         ui::draw_probe(
             canvas,
             &tabs(Tab::Qc2, Level::Tabs, false, &mut strip),
-            QcStatus::RetryIn(8),
+            QcStatus::NotReady {
+                number: 2,
+                skip: true,
+            },
         );
         Ok(())
     }

@@ -17,8 +17,11 @@ use crate::settings::{
     AfcFindings, FcpFindings, NextBoot, QcFindings, ScpFindings, Screen, Settings,
 };
 
-/// With the QC resume screen, this finding marks a pending entry retry.
-const EARLY_MISS: QcFindings = QcFindings::Failed(qc_protocol::qc2::Failure::NoEntry);
+/// How often in a row the scan's QC stage or a standalone probe may start in a PD-silent
+/// boot. A source that gets no answer to its PD offers cuts VBUS about every 5 s, which
+/// restarts the meter, and takes legacy requests only after its last try: four cuts seen.
+/// The stages after QC need fewer, as those cuts are over by then.
+pub const SILENT_STARTS: u8 = 6;
 
 /// Whether the scan stays in this boot or persists across a PD-silent reboot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,8 +38,6 @@ pub enum ScanMode {
 pub enum ScanStage {
     /// Probing Quick Charge 2.0 / 3.0 on D+/D−.
     Qc,
-    /// Both lines released until the source has had time to give up on PD.
-    WaitForQcRetry,
     /// Probing Huawei SCP on D+/D−.
     Scp { attempt: u8 },
     /// Probing Huawei FCP on D+/D−.
@@ -83,22 +84,60 @@ pub enum ChargerScan {
     },
 }
 
+/// The boot for the scan's PD part, after its last legacy stage.
+fn pd_stage(then_cable_test: bool) -> NextBoot {
+    if then_cable_test {
+        NextBoot::CableTest
+    } else {
+        NextBoot::ScanPd
+    }
+}
+
+/// Save the PD part as the scan's next boot, without its legacy stages. If D− `missed`
+/// its release, that is the result of each: they all start with the same handshake.
+fn skip_legacy(settings: &mut Settings, then_cable_test: bool, missed: bool) {
+    settings.clear_findings();
+    if missed {
+        let failure = crate::single_wire::Failure::NoRelease;
+        settings.qc_findings = Some(QcFindings::Failed(qc_protocol::qc2::Failure::NoEntry));
+        settings.scp_findings = Some(ScpFindings::failed(failure));
+        settings.fcp_findings = Some(FcpFindings::failed(failure));
+        settings.afc_findings = Some(AfcFindings::Absent);
+    }
+    settings.set_next_boot(pd_stage(then_cable_test), Some(Screen::Charger));
+}
+
 impl ChargerScan {
     /// Restore a persisted scan from boot settings (or a local Charger probe
     /// when constructed directly on its page), else start idle.
     pub fn from_boot(page: Page, settings: &mut Settings) -> Self {
+        settings.silent_starts += u8::from(settings.next_boot.silent());
+        let last = settings.silent_starts == SILENT_STARTS;
+        if last && settings.next_boot == NextBoot::QuickCharge {
+            settings.set_next_boot(NextBoot::Normal, settings.resume);
+        }
         if let NextBoot::ScanQuickCharge { then_cable_test } = settings.next_boot {
+            // A power loss repeats the stage it hit. Each branch saves in advance where
+            // to go on after the last repetition, so that every scan ends.
             let stage = match settings.resume {
-                Some(Screen::Qc2) if settings.qc_findings == Some(EARLY_MISS) => {
-                    // Resume the wait once. If the source cycles power again
-                    // before it settles, keep the first result and move on.
-                    settings.resume = Some(Screen::Scp);
-                    ScanStage::WaitForQcRetry
+                Some(Screen::Scp) => {
+                    settings.resume = Some(Screen::Fcp);
+                    ScanStage::Scp { attempt: 0 }
                 }
-                Some(Screen::Scp) => ScanStage::Scp { attempt: 0 },
-                Some(Screen::Fcp) => ScanStage::Fcp { attempt: 0 },
-                Some(Screen::Afc) => ScanStage::Afc { attempt: 0 },
-                _ => ScanStage::Qc,
+                Some(Screen::Fcp) => {
+                    settings.resume = Some(Screen::Afc);
+                    ScanStage::Fcp { attempt: 0 }
+                }
+                Some(Screen::Afc) => {
+                    settings.set_next_boot(pd_stage(then_cable_test), Some(Screen::Charger));
+                    ScanStage::Afc { attempt: 0 }
+                }
+                _ => {
+                    if last {
+                        skip_legacy(settings, then_cable_test, true);
+                    }
+                    ScanStage::Qc
+                }
             };
             return Self::Running {
                 mode: ScanMode::Persisted { then_cable_test },
@@ -117,6 +156,11 @@ impl ChargerScan {
     /// True while any scan stage (including AFC cancellation) is active.
     pub fn is_running(self) -> bool {
         !matches!(self, Self::Idle)
+    }
+
+    /// True in a scan's stages after Quick Charge, which do not count their starts.
+    pub(crate) fn is_past_qc(self) -> bool {
+        matches!(self, Self::Running { stage, .. } if stage != ScanStage::Qc)
     }
 
     /// True while a persisted (PD-silent) scan is active.
@@ -162,7 +206,7 @@ impl ChargerScan {
             return None;
         };
         Some(match stage {
-            ScanStage::Qc | ScanStage::WaitForQcRetry => match mode {
+            ScanStage::Qc => match mode {
                 ScanMode::Local => Page::Open(Open::Probe(QcPage::Charger)),
                 ScanMode::Persisted { .. } => Page::Open(Open::Probe(QcPage::Qc2)),
             },
@@ -179,33 +223,11 @@ impl ChargerScan {
         };
         Some(match stage {
             ScanStage::Qc => QcTarget::Detect,
-            ScanStage::WaitForQcRetry => return None,
             ScanStage::Scp { attempt } => QcTarget::Scp(attempt),
             ScanStage::Fcp { attempt } => QcTarget::Fcp(attempt),
             ScanStage::Afc { attempt } => QcTarget::AfcScan(attempt),
             ScanStage::CancellingAfc { attempt, .. } => QcTarget::AfcCancel(attempt),
         })
-    }
-
-    pub fn waiting_for_qc_retry(self) -> bool {
-        matches!(
-            self,
-            Self::Running {
-                stage: ScanStage::WaitForQcRetry,
-                ..
-            }
-        )
-    }
-
-    /// The silent wait elapsed and the line driver acknowledged release.
-    pub(crate) fn retry_qc(&mut self, settings: &mut Settings) {
-        if let Self::Running { stage, .. } = self
-            && *stage == ScanStage::WaitForQcRetry
-        {
-            // A reset during the second handshake must not start a third.
-            settings.resume = Some(Screen::Scp);
-            *stage = ScanStage::Qc;
-        }
     }
 
     /// Begin a local (non-PD) Charger scan in RAM.
@@ -226,12 +248,31 @@ impl ChargerScan {
         );
     }
 
+    /// Whether [`Self::skip_to_pd`] applies.
+    pub fn can_skip(self) -> bool {
+        self.is_persisted() && !self.is_past_qc()
+    }
+
+    /// End a persisted scan's legacy part in its Quick Charge stage ([`skip_legacy`]).
+    /// Returns whether there was one, and the PD part has to be started.
+    pub fn skip_to_pd(&mut self, settings: &mut Settings, missed: bool) -> bool {
+        let Self::Running {
+            mode: ScanMode::Persisted { then_cable_test },
+            stage: ScanStage::Qc,
+        } = *self
+        else {
+            return false;
+        };
+        skip_legacy(settings, then_cable_test, missed);
+        *self = Self::Idle;
+        true
+    }
+
     /// Returns true only when the QC stage advances to SCP.
     pub fn finish_qc(
         &mut self,
         settings: &mut Settings,
         findings: QcFindings,
-        pd_settling: bool,
         next_scp_attempt: u8,
     ) -> bool {
         let Self::Running {
@@ -241,24 +282,12 @@ impl ChargerScan {
         else {
             return false;
         };
-        // The first QC entry window can end during the source's PD retries.
-        // Save the miss without advancing past QC until the retry starts.
-        if pd_settling
-            && matches!(mode, ScanMode::Persisted { .. })
-            && findings == EARLY_MISS
-            && settings.qc_findings.is_none()
-        {
-            settings.qc_findings = Some(findings);
-            *self = Self::Running {
-                mode,
-                stage: ScanStage::WaitForQcRetry,
-            };
-            return false;
-        }
         settings.clear_findings();
         settings.qc_findings = Some(findings);
-        if matches!(mode, ScanMode::Persisted { .. }) {
-            settings.resume = Some(Screen::Scp);
+        if let ScanMode::Persisted { then_cable_test } = mode {
+            // Not only the screen: the last start has saved the PD part already.
+            let boot = NextBoot::ScanQuickCharge { then_cable_test };
+            settings.set_next_boot(boot, Some(Screen::Scp));
         }
         *self = Self::Running {
             mode,
@@ -387,12 +416,7 @@ impl ChargerScan {
                 *self = Self::Idle;
                 match mode {
                     ScanMode::Persisted { then_cable_test } if silent => {
-                        let boot = if then_cable_test {
-                            NextBoot::CableTest
-                        } else {
-                            NextBoot::ScanPd
-                        };
-                        settings.set_next_boot(boot, Some(Screen::Charger));
+                        settings.set_next_boot(pd_stage(then_cable_test), Some(Screen::Charger));
                         AfcOutcome::Finished {
                             keep_adapter,
                             restart: true,

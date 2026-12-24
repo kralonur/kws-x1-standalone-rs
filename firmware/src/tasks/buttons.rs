@@ -97,12 +97,9 @@ pub async fn button_task(
             navigation.set_list_end(view.end);
         }
         navigation.set_mean(METER_MEAN.try_get().flatten());
+        let status = status.filter(|status| !navigation.wait_for_pd_end(*status));
         // The scan's Quick Charge part ends with the probe's result.
         let scan_end = match status {
-            Some(qc_drive::Status::Off) => {
-                navigation.qc_released();
-                None
-            }
             Some(qc_drive::Status::Detected(report)) => {
                 navigation.finish_probe(report);
                 navigation.finish_scan(QcFindings::Detected(report))

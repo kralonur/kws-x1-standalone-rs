@@ -98,9 +98,9 @@ a source that hears nothing within NoResponseTimer (4.5-5.5 s) may send up to
 nHardResetCount (2) more (USB PD section 7.31.5.4, Tables 7.10 and 7.12).
 Some sources then recover by detaching. Each reset costs the VBUS-powered
 meter a boot. A Quick Charge boot clears the saved silent mode
-when its probe finishes or is cancelled, or after 10 s if still pending. This
-leaves the current boot silent but prevents a later plug-in from running an
-old probe.
+when its probe finishes or is cancelled, in its sixth start in a row, or after
+10 s if still pending. This leaves the current boot silent but prevents a later
+plug-in from running an old probe.
 
 A silent boot is left by a user action (OK on the PD profiles, PPS or AVS page,
 or the scan's end). After saving the restart request and withdrawing the
@@ -124,15 +124,18 @@ of asking for a replug. A steady VBUS without messages still stops. So do the
 restart into the 5 A cable test, which needs the power cycle, and a normal boot,
 where a charger's own Hard Resets could repeat this without end.
 
-Only the saved full scan retries an early Quick Charge entry failure. If
-the initial short was seen but D− did not stay low, the meter releases both
-lines. It waits for the line driver to report idle and for 10 s of silent
+The saved full scan and the standalone Quick Charge, SCP, FCP and AFC tests retry an
+early entry failure. If the initial short was seen but D− did not stay low, the meter
+releases both lines. It waits for the line driver to report idle and for 10 s of silent
 boot uptime (nCapsCount × maximum tTypeCSendSourceCap). This is not proof
 that PD offers have stopped. The retry requires a new default VBUS reading
 and the complete handshake; no D+/D− threshold or drive interval changes.
-The wait can resume after one power cycle. Before retrying or resuming the
-wait, the meter schedules SCP with the first failure so another restart
-cannot repeat the wait.
+A second failure in the same boot is final. Output requests are never retried.
+
+A power loss before the result repeats the test in the next boot. The scan's Quick
+Charge stage and a standalone test start at most six times in a row. The sixth start
+saves the boot that follows it in advance, so another power loss ends them. The scan's
+SCP, FCP and AFC stages are repeated once.
 
 The full scan retains QC, then runs read-only SCP and FCP identification
 and checks AFC at 5 V, 9 V and 12 V. It saves the current stage and completed results
