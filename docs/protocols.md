@@ -6,10 +6,19 @@
 - [Quick Charge](#quick-charge)
 - [Full charger offer and 5 A without a cable](#full-charger-offer-and-5-a-without-a-cable)
 
-Standalone SCP, FCP and AFC tests resume across charger restarts while
+Standalone Quick Charge, SCP, FCP and AFC tests resume across charger restarts while
 leaving PD. Once the handshake succeeds, the meter clears the saved restart
 without waiting for identification to finish. Standalone results stay in RAM.
 Full scans save their stage and findings across required restarts.
+
+**`CHARGER NOT READY`** (`Try 2 of max 6, may restart`): a charger that gets no
+answer to its PD offers may still be trying PD, and D− staying high then says nothing
+about the protocol. The meter releases both lines and tests once more at 10 s after its
+start. Such a charger may cut the power several times first, about every 5 s, which
+restarts the meter and the test. The number counts these starts: a charger that keeps
+the power on stays at 1. If it also cuts the sixth, a standalone test returns to PD and
+a full scan goes on with its PD part. A charger that does not connect D+ to D−, like
+most PD-only chargers, is not waited for. Back cancels.
 
 ## SCP
 
@@ -232,15 +241,15 @@ Without sufficient evidence the row shows `SENT`.
 charger ignores Quick Charge under a PD contract, so the meter:
 
 1. Restarts the charger with a Hard Reset into a boot with PD silent, and
-   runs the Quick Charge test on the QC 2.0 screen. If D− follows D+ but
-   fails to go low while the charger may still be trying PD, the meter
-   releases both lines and retries entry once at 10 s into the silent boot.
-   A power cycle can resume the wait once. Another interruption, or a reset
-   during the retry, carries the first failure into step 2. Back cancels.
+   runs the Quick Charge test on the QC 2.0 screen. It comes first, so it is the test
+   that may show `CHARGER NOT READY` (above), with `OK skip` for step 3 at once. If D−
+   still stays high in the end, the scan skips step 2 too: SCP, FCP and AFC start with
+   the same handshake, so they get the same result. Back cancels.
 2. Keeps the QC result, reads the SCP type and rating registers and the FCP
    voltage list and rated power, then detects AFC at 5 V and tests 9 V and
    12 V. It releases the data lines and verifies default VBUS after each
-   AFC voltage request. Source restarts resume the stage they interrupt.
+   AFC voltage request. A source restart repeats the stage it interrupts, the second
+   one in a row moves on to the next.
 3. Saves the results, restarts the charger into PD, asks for the EPR offer by
    itself, and opens the Charger screen with the offer, the EPR offer, the
    QC, SCP, FCP and AFC sections and the charger's answers. With the plug in the charger

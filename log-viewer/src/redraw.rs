@@ -343,7 +343,10 @@ mod values {
             7 => QcStatus::Detecting(Stage::Back),
             8 => QcStatus::Detecting(Stage::Fixed(voltage(x)?)),
             9 => QcStatus::AtTarget(voltage(x)?),
-            10 => QcStatus::RetryIn(x),
+            10 => QcStatus::NotReady {
+                number: x,
+                skip: mv != 0,
+            },
             _ => return None,
         })
     }

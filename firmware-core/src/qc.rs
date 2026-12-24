@@ -14,8 +14,14 @@ pub enum Status {
     Off,
     /// D+ held at 0.6 V, waiting for the charger to release D−.
     Entering,
-    /// Full scan only: lines released, seconds left before another handshake.
-    RetryIn(u8),
+    /// Shown instead of the handshake while the source may still be retrying PD.
+    NotReady {
+        /// Which of the up to [`crate::charger_scan::SILENT_STARTS`] tries this is, 0 if
+        /// not counted.
+        number: u8,
+        /// OK skips the scan's legacy tests.
+        skip: bool,
+    },
     Failed(Failure),
     /// Fixed request and its transition evidence, if available.
     Active(Voltage, Option<Outcome>),

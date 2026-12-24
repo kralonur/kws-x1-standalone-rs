@@ -8,6 +8,7 @@
 use crate::calibration::{Calibration, Mean, Wizard};
 use crate::charger_scan::{AfcOutcome, CancelOutcome, ChargerScan};
 use crate::power_history::{GraphTrace, GraphWindow};
+use crate::qc;
 use crate::ripple::{Scale as RippleScale, Timebase as RippleTimebase};
 use crate::settings::{
     AfcFindings, FcpFindings, Item, NextBoot, QcFindings, ScpFindings, Screen, Settings,
@@ -916,6 +917,14 @@ impl Page {
         }
     }
 
+    /// A protocol is being detected here, by the scan or alone.
+    fn probes(self) -> bool {
+        matches!(
+            self,
+            Self::Open(Open::Probe(_) | Open::Scp | Open::Fcp | Open::Afc)
+        )
+    }
+
     /// A persisted setting is being edited: Left/Right steps through values
     /// that are saved only once the editor closes.
     pub fn editing(self) -> bool {
@@ -1008,16 +1017,20 @@ pub struct Input {
     pub ripple_scale: RippleScale,
     /// Explicit state of a Charger-page multi-protocol scan.
     pub scan: ChargerScan,
+    /// A probe's request is withdrawn until the charger has given PD up
+    /// ([`Navigation::wait_for_pd_end`]).
+    pub waiting: bool,
+    /// The number for [`qc::Status::NotReady`], while that is shown instead of the probe.
+    pub not_ready: Option<u8>,
 }
 
 impl Input {
     /// What the Quick Charge trigger asks of the charger now: the active scan
     /// stage, the standalone probe while shown, else the request in force.
     pub fn qc_request(self) -> Option<QcTarget> {
-        if self.passthrough || self.pd_active {
+        if self.passthrough || self.pd_active || self.waiting {
             return None;
         }
-        // A paused scan owns the probe page but deliberately drives nothing.
         if self.scan.is_running() {
             return self.scan.qc_request();
         }
@@ -1078,6 +1091,8 @@ pub struct Navigation {
     silent: bool,
     /// The silent boot is still inside the source's PD retry window.
     pd_settling: bool,
+    /// Which start in a silent mode this is, until the source has given PD up.
+    silent_start: u8,
     /// Last row the shown detail list can start at, as the renderer laid it
     /// out.
     list_end: u16,
@@ -1094,6 +1109,8 @@ impl Navigation {
         let mut navigation = Self::default();
         navigation.input.page = page;
         navigation.input.settings = settings;
+        // Read first: the last start already saves what comes after it.
+        navigation.silent_start = settings.silent_starts + 1;
         navigation.input.scan = ChargerScan::from_boot(page, &mut navigation.input.settings);
         navigation
     }
@@ -1173,6 +1190,9 @@ impl Navigation {
     pub fn set_silent(&mut self, silent: bool, settled: bool) {
         self.silent = silent;
         self.pd_settling = silent && !settled;
+        if settled {
+            self.silent_start = 0;
+        }
         if settled && self.input.settings.next_boot == NextBoot::QuickCharge {
             self.input.settings.set_next_boot(NextBoot::Normal, None);
         }
@@ -1210,23 +1230,71 @@ impl Navigation {
         }
     }
 
-    /// Only a fresh idle driver can start another handshake. In particular,
-    /// a cached failure from before the wait must not end the retry.
-    pub fn qc_released(&mut self) {
-        if self.silent && !self.pd_settling {
-            self.input.scan.retry_qc(&mut self.input.settings);
+    /// Whether to ignore `status`, because a probe has to be repeated. While the source
+    /// may still be retrying PD, D− staying high says nothing about the protocol. The
+    /// lines are then released until those retries are over, and the probe runs once
+    /// more. If the source cuts VBUS first, the saved boot repeats it.
+    ///
+    /// This is for every probe but not for outputs: those never start by themselves. A
+    /// port that does not short D+ and D− is not waited for, on purpose: PD-only chargers
+    /// look like that, and waiting would add up to 30 s to each of their scans.
+    pub fn wait_for_pd_end(&mut self, status: qc::Status) -> bool {
+        use crate::single_wire::Failure::NoRelease;
+        use crate::single_wire::Status::{Entering, Failed};
+        use qc::Status;
+        let missed = matches!(
+            status,
+            Status::Failed(qc_protocol::qc2::Failure::NoEntry)
+                | Status::Scp(_, Failed(NoRelease))
+                | Status::Fcp(_, Failed(NoRelease))
+                | Status::Afc(_, Failed(NoRelease))
+        );
+        if !self.input.page.probes()
+            || self.input.scan.is_cancelling_afc()
+            // Only an idle driver can start again: a cached failure is not the next one's.
+            || !self.pd_settling && status == Status::Off
+        {
+            self.input.waiting = false;
+        } else if self.pd_settling && missed {
+            self.input.waiting = true;
         }
+        // After a power loss, show the number already in the handshake, so that it can
+        // be followed across the restarts.
+        let handshake = matches!(
+            status,
+            Status::Off
+                | Status::Entering
+                | Status::Scp(_, Entering)
+                | Status::Fcp(_, Entering)
+                | Status::Afc(_, Entering)
+        );
+        let shown =
+            self.input.waiting || self.silent_start > 1 && handshake && self.input.page.probes();
+        let number = if self.input.scan.is_past_qc() {
+            0
+        } else {
+            self.silent_start
+        };
+        self.input.not_ready = shown.then_some(number);
+        self.input.waiting
     }
 
     /// Finish a Charger-page test's QC stage or defer one early entry miss.
     pub fn finish_scan(&mut self, findings: QcFindings) -> Option<PdCommand> {
+        // In a silent boot this was the second try, after the source had given PD up.
+        // SCP, FCP and AFC would only repeat the same handshake.
+        if self.silent
+            && findings == QcFindings::Failed(qc_protocol::qc2::Failure::NoEntry)
+            && let Some(restart) = self.skip_to_pd(true)
+        {
+            return Some(restart);
+        }
         let next_scp = self.input.scp_attempt.wrapping_add(1);
-        if !self.input.scan.finish_qc(
-            &mut self.input.settings,
-            findings,
-            self.pd_settling,
-            next_scp,
-        ) {
+        if !self
+            .input
+            .scan
+            .finish_qc(&mut self.input.settings, findings, next_scp)
+        {
             return None;
         }
         if !self.input.scan.is_persisted() {
@@ -1239,6 +1307,16 @@ impl Navigation {
         self.input.trigger = None;
         self.input.page = Page::Open(Open::Scp);
         None
+    }
+
+    /// Go on with a scan's PD part without its legacy stages.
+    fn skip_to_pd(&mut self, missed: bool) -> Option<PdCommand> {
+        if !self.input.scan.skip_to_pd(&mut self.input.settings, missed) {
+            return None;
+        }
+        self.input.trigger = None;
+        self.input.page = Page::Tabs(Tab::detail(Detail::Charger));
+        Some(PdCommand::Restart)
     }
 
     /// Accept ratings only from the current explicit detection attempt.
@@ -1863,6 +1941,9 @@ impl Navigation {
     }
 
     fn ok(&mut self) -> Option<PdCommand> {
+        if self.input.not_ready.is_some() && self.input.scan.can_skip() {
+            return self.skip_to_pd(false);
+        }
         let input = &mut self.input;
         let (page, command) = match input.page {
             Page::Groups(tab) => (Page::Tabs(tab), None),
