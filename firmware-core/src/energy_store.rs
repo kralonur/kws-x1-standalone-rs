@@ -120,12 +120,20 @@ fn record(
     data_words: usize,
 ) -> Option<(u32, Totals)> {
     let word = |i: usize| flash.read(sector, offset + i * 4);
-    if word(data_words * 2) != COMMIT || (0..data_words).any(|i| word(i + data_words) != !word(i)) {
+    if word(data_words * 2) != COMMIT {
         return None;
     }
-    let wide = |i: usize| u64::from(word(i)) | u64::from(word(i + 1)) << 32;
+    // Decode the same words we checked, without a second pass over flash.
+    let mut data = [0; DATA_WORDS];
+    for (i, value) in data[..data_words].iter_mut().enumerate() {
+        *value = word(i);
+        if word(i + data_words) != !*value {
+            return None;
+        }
+    }
+    let wide = |i: usize| u64::from(data[i]) | u64::from(data[i + 1]) << 32;
     Some((
-        word(0),
+        data[0],
         Totals {
             ma_ms: wide(1),
             uw_ms: wide(3),
@@ -299,10 +307,14 @@ impl<F: Storage> Store<F> {
                 continue;
             }
             for offset in (HEADER_BYTES..=SECTOR_BYTES - RECORD_BYTES).step_by(RECORD_BYTES) {
-                if (0..RECORD_WORDS).any(|i| flash.read(sector, offset + i * 4) != u32::MAX) {
+                let found = record(&flash, sector, offset, DATA_WORDS);
+                // Valid records are occupied; a torn slot must also be skipped.
+                if found.is_some()
+                    || (0..RECORD_WORDS).any(|i| flash.read(sector, offset + i * 4) != u32::MAX)
+                {
                     next[sector] = offset + RECORD_BYTES;
                 }
-                if let Some((sequence, totals)) = record(&flash, sector, offset, DATA_WORDS)
+                if let Some((sequence, totals)) = found
                     && newest.is_none_or(|(last, _)| later(sequence, last))
                 {
                     newest = Some((sequence, totals));

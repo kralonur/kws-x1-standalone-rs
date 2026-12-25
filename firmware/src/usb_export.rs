@@ -1,6 +1,6 @@
 //! USB Mass Storage Bulk-Only Transport, with a single read-only SCSI disk.
 
-use firmware_core::charging_log::{BLOCK_BYTES, BLOCKS, Disk};
+use firmware_core::charging_log::{BLOCK_BYTES, BLOCKS, Disk, DiskReader};
 use usb_device::{UsbError, class_prelude::*, device::UsbRev, prelude::*};
 
 use crate::usb_bus::Bus;
@@ -31,7 +31,7 @@ struct Storage<'a, B: UsbBus> {
     interface: InterfaceNumber,
     input: EndpointIn<'a, B>,
     output: EndpointOut<'a, B>,
-    disk: Disk<'a>,
+    reader: DiskReader<'a>,
     data: [u8; BLOCK_BYTES],
     cached: Option<u32>,
     phase: Phase,
@@ -42,12 +42,12 @@ struct Storage<'a, B: UsbBus> {
 }
 
 impl<'a, B: UsbBus> Storage<'a, B> {
-    fn new(usb: &'a UsbBusAllocator<B>, disk: Disk<'a>) -> usb_device::Result<Self> {
+    fn new(usb: &'a UsbBusAllocator<B>, disk: &'a Disk<'a>) -> usb_device::Result<Self> {
         Ok(Self {
             interface: usb.interface(),
             input: usb.alloc(None, EndpointType::Bulk, PACKET as u16, 0)?,
             output: usb.alloc(None, EndpointType::Bulk, PACKET as u16, 0)?,
-            disk,
+            reader: disk.reader(),
             data: [0; BLOCK_BYTES],
             cached: None,
             phase: Phase::Command,
@@ -215,7 +215,7 @@ impl<'a, B: UsbBus> Storage<'a, B> {
                 let offset = if let Some(first) = lba {
                     let sector = first + sent / BLOCK_BYTES as u32;
                     if self.cached != Some(sector) {
-                        self.disk.read(sector, &mut self.data);
+                        self.reader.read(sector, &mut self.data);
                         self.cached = Some(sector);
                     }
                     sent as usize % BLOCK_BYTES
@@ -332,11 +332,11 @@ pub unsafe fn run(hclk: u32, disk: Disk<'_>) {
     let Some(bus) = (unsafe { Bus::start(hclk) }) else {
         return;
     };
-    serve(bus, disk);
+    serve(bus, &disk);
     crate::usb_bus::detach();
 }
 
-fn serve(bus: Bus, disk: Disk<'_>) -> Option<()> {
+fn serve(bus: Bus, disk: &Disk<'_>) -> Option<()> {
     // Milliamps advertised by the tested bus-powered export.
     const MAX_POWER_MA: usize = 100;
     let allocator = UsbBusAllocator::new(bus);
