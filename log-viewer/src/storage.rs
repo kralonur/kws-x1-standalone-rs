@@ -1,7 +1,7 @@
 //! Parse a meter's `STORAGE.BIN` into structured storage status, charging log
 //! sessions (VI extrema + PD events), and redrawn page snapshots.
 
-use std::sync::OnceLock;
+use std::{str::FromStr, sync::OnceLock};
 
 use anyhow::{Context, Result, bail};
 use firmware_core::charging_log as log;
@@ -568,8 +568,14 @@ fn read_disk_files(disk: &log::Disk<'_>) -> impl Iterator<Item = (String, String
     })
 }
 
+// The meter emits unpadded or zero-padded numbers. Only pay for trimming
+// on the fallback path for CSVs with whitespace around a field.
+fn csv_number<T: FromStr>(field: &str) -> Option<T> {
+    field.parse().or_else(|_| field.trim().parse()).ok()
+}
+
 fn parse_session_from_csv(csv: &str) -> Option<u32> {
-    csv.lines().nth(1)?.split(',').next()?.trim().parse().ok()
+    csv_number(csv.lines().nth(1)?.split(',').next()?)
 }
 
 fn parse_session_from_filename(name: &str) -> Option<u32> {
@@ -590,12 +596,12 @@ pub fn parse_vi_csv(csv: &str) -> Vec<ViRow> {
         ) else {
             continue;
         };
-        if let (Ok(elapsed_ms), Ok(avg_mv), Ok(avg_ma), Ok(min_mv), Ok(peak_ma)) = (
-            at.trim().parse(),
-            avg_mv.trim().parse(),
-            avg_ma.trim().parse(),
-            min_mv.trim().parse(),
-            peak_ma.trim().parse(),
+        if let (Some(elapsed_ms), Some(avg_mv), Some(avg_ma), Some(min_mv), Some(peak_ma)) = (
+            csv_number(at),
+            csv_number(avg_mv),
+            csv_number(avg_ma),
+            csv_number(min_mv),
+            csv_number(peak_ma),
         ) {
             rows.push(ViRow {
                 elapsed_ms,
@@ -618,8 +624,8 @@ pub fn parse_pd_csv(csv: &str) -> Vec<PdRow> {
         else {
             continue;
         };
-        if let (Ok(elapsed_ms), Ok(tag), Ok(raw_u32)) =
-            (at.trim().parse(), tag.trim().parse(), raw.trim().parse())
+        if let (Some(elapsed_ms), Some(tag), Some(raw_u32)) =
+            (csv_number(at), csv_number(tag), csv_number(raw))
         {
             rows.push(PdRow {
                 elapsed_ms,

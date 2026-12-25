@@ -790,19 +790,10 @@ impl<'a> Disk<'a> {
         }
         None
     }
-    fn row<'b>(
-        &self,
-        cursor: &mut Cursor,
-        i: usize,
-        index: usize,
-        out: &'b mut [u8; MAX_ROW],
-    ) -> &'b [u8] {
+    /// The columns between the session prefix and CRLF.
+    fn row_fields(&self, cursor: &mut Cursor, i: usize, index: usize, fields: &mut [u8]) {
         let f = self.files[i];
         let found = self.lookup(cursor, i, index).unwrap_or_default();
-        let row = &mut out[..f.row_len()];
-        decimal(&mut row[..10], f.session);
-        row[10] = b',';
-        let fields = &mut row[11..];
         decimal(&mut fields[..10], found[0]);
         fields[10] = b',';
         if f.stream == Stream::Extrema {
@@ -820,9 +811,6 @@ impl<'a> Disk<'a> {
             fields[21] = b',';
             decimal(&mut fields[22..33], found[2]);
         }
-        let end = row.len();
-        row[end - 2..].copy_from_slice(b"\r\n");
-        row
     }
     /// Create a reader to retain CSV progress across logical block reads.
     pub fn reader(&self) -> DiskReader<'_> {
@@ -941,7 +929,13 @@ impl<'a> Disk<'a> {
                     let end = (start + BLOCK_BYTES).min(self.len(i));
                     let mut at = start;
                     let row_len = self.files[i].row_len();
+                    // A logical block belongs to one file. Format its ten-digit
+                    // session prefix and line ending once, even across split rows.
                     let mut row_buf = [0; MAX_ROW];
+                    let row = &mut row_buf[..row_len];
+                    decimal(&mut row[..10], self.files[i].session);
+                    row[10] = b',';
+                    row[row_len - 2..].copy_from_slice(b"\r\n");
                     while at < end {
                         if at < self.csv_header(i).len() {
                             let n = (self.csv_header(i).len() - at).min(end - at);
@@ -950,7 +944,7 @@ impl<'a> Disk<'a> {
                             at += n;
                         } else {
                             let offset = at - self.csv_header(i).len();
-                            let row = self.row(cursor, i, offset / row_len, &mut row_buf);
+                            self.row_fields(cursor, i, offset / row_len, &mut row[11..row_len - 2]);
                             let within = offset % row_len;
                             let n = (row_len - within).min(end - at);
                             block[at - start..at - start + n]
