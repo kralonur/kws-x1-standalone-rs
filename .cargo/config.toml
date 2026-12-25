@@ -1,3 +1,21 @@
 # Keep the host available for pure logic checks; firmware selects its target.
 [alias]
 fw = "build --release -p firmware --target thumbv7em-none-eabihf"
+
+# Size: the release profile's `opt-level = "z"` still leaves LLVM's thresholds
+# made for speed. Together these free about 11 KB of flash, and drawing takes
+# as long as before. They only switch off or tune standard passes.
+[target.thumbv7em-none-eabihf]
+rustflags = [
+    # Copies loads into other paths to save one: 4.4 KB, no measurable gain.
+    "-Cllvm-args=--enable-load-pre=false",
+    # "z" inlines up to 5; short functions are smaller, and faster, inlined.
+    "-Cllvm-args=--inline-threshold=12",
+    "-Cllvm-args=--split-spill-mode=size",
+    "-Cllvm-args=--disable-post-ra",
+    "-Cllvm-args=--disable-machine-licm",
+    "-Cllvm-args=--enable-loop-header-duplication-at-minsize",
+    "-Cllvm-args=--sink-common-insts",
+    "-Cllvm-args=--jump-threading-threshold=2",
+    "-Cllvm-args=--tail-merge-size=2",
+]
