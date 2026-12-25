@@ -19,15 +19,15 @@ use crate::{
 /// D+/D−.
 #[embassy_executor::task]
 pub async fn line_task(mut adc: line_adc::LineAdc, mut trigger: qc_drive::Trigger) {
-    let lines_sender = LINE_VOLTAGES.sender();
-    let reference_sender = ADC_REFERENCE.sender();
-    let temperature_sender = TEMPERATURE.sender();
-    let status_sender = QC_STATUS.sender();
+    let lines_sender = &LINE_VOLTAGES;
+    let reference_sender = &ADC_REFERENCE;
+    let temperature_sender = &TEMPERATURE;
+    let status_sender = &QC_STATUS;
     let mut status = qc_drive::Status::Off;
     // After an edge storm, D− is not watched again before this.
     let mut listen_after = Instant::now();
     loop {
-        let input = BUTTON_STATE.try_get();
+        let input = BUTTON_STATE.get();
         let request = input.and_then(button_logic::Input::qc_request);
         if dm_sniff::take_storm() {
             listen_after = Instant::now() + STORM_BACKOFF;
@@ -81,21 +81,13 @@ pub async fn line_task(mut adc: line_adc::LineAdc, mut trigger: qc_drive::Trigge
             | single_wire_drive::Status::Failed(_)),
         ) = status
         {
-            SCP_RESULT.sender().send((attempt, terminal));
+            SCP_RESULT.send((attempt, terminal));
         }
         if let qc_drive::Status::Fcp(attempt, fcp) = status {
-            FCP_RESULT.sender().send_if_modified(|current| {
-                let changed = *current != Some((attempt, fcp));
-                *current = Some((attempt, fcp));
-                changed
-            });
+            FCP_RESULT.send_changed((attempt, fcp));
         }
         if let qc_drive::Status::Afc(attempt, afc) = status {
-            AFC_RESULT.sender().send_if_modified(|current| {
-                let changed = *current != Some((attempt, afc));
-                *current = Some((attempt, afc));
-                changed
-            });
+            AFC_RESULT.send_changed((attempt, afc));
         }
         status_sender.send(status);
         Timer::after(if trigger.single_wire_busy() {

@@ -28,14 +28,28 @@ struct Spi {
     _mosi: AlternatePin,
     _sck: AlternatePin,
     _backlight_pin: AlternatePin,
-    /// [`row_hash`] of each row the panel holds, or `None` when the panel's
-    /// contents are unknown and the next flush sends every row.
-    shown: Option<[u32; HEIGHT]>,
+}
+/// What the panel holds.
+struct Shown {
+    /// Cleared when the contents are unknown: the next flush sends every row.
+    known: bool,
+    /// [`row_hash`] of each row.
+    hashes: [u32; HEIGHT],
 }
 static DISPLAY: embassy_sync::mutex::Mutex<
     embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex,
     Option<Spi>,
 > = embassy_sync::mutex::Mutex::new(None);
+
+/// Used by whoever holds [`DISPLAY`]; apart from it, this is all zeros and
+/// takes no flash.
+static SHOWN: embassy_sync::mutex::Mutex<
+    embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex,
+    Shown,
+> = embassy_sync::mutex::Mutex::new(Shown {
+    known: false,
+    hashes: [0; HEIGHT],
+});
 
 /// Prevent a new display DMA while a journal erase masks interrupts.
 pub async fn pause() -> impl Drop {
@@ -177,7 +191,6 @@ pub async unsafe fn init(mut backlight_pin: AlternatePin) -> bool {
             _mosi: mosi,
             _sck: sck,
             _backlight_pin: backlight_pin,
-            shown: None,
         };
         hard_reset(&mut bus).await;
         if !sequence(&mut bus, delay).await {
@@ -270,47 +283,43 @@ async fn send_rows(bus: &mut impl Bus, first_row: u16, rows: &[u8]) -> bool {
 
 /// Send the rows whose [`row_hash`] differs from `shown`, in runs of
 /// adjacent changed rows, and leave `shown` holding the frame's hashes.
-/// Every row goes out while `shown` is `None`, and a failed transfer leaves
-/// it `None`.
+/// Every row goes out while they are not known, which is also how a failed
+/// transfer leaves them.
 ///
 /// # Safety
 /// `frame` must point to [`panel::PIXELS`] readable RGB565 wire-swapped
 /// halfwords that nothing modifies during the transfer.
 async unsafe fn stream(
-    bus: &mut impl Bus,
+    bus: &mut Spi,
+    shown: &mut Shown,
     frame: *const u16,
     orientation: Orientation,
-    shown: &mut Option<[u32; HEIGHT]>,
 ) -> bool {
     // SAFETY: the caller guarantees `frame` holds PIXELS halfwords that stay
     // unmodified for this transfer. They are already in wire byte order, so
     // their memory bytes go out unchanged.
     let wire = unsafe { core::slice::from_raw_parts(frame.cast::<u8>(), panel::PIXELS * 2) };
-    let previous = shown.take();
-    let mut hashes = [0; HEIGHT];
-    for (hash, row) in hashes.iter_mut().zip(wire.chunks(ROW_BYTES)) {
-        *hash = row_hash(row);
-    }
-    let changed = |row: usize| previous.is_none_or(|previous| previous[row] != hashes[row]);
-    let mut row = 0;
-    while row < HEIGHT {
-        if !changed(row) {
-            row += 1;
-            continue;
+    // Unknown until everything is sent, also if this future is dropped.
+    let known = core::mem::take(&mut shown.known);
+    let mut start = 0;
+    for (row, bytes) in wire.chunks(ROW_BYTES).enumerate() {
+        let hash = row_hash(bytes);
+        let changed = !known | (core::mem::replace(&mut shown.hashes[row], hash) != hash);
+        let end = if changed { row + 1 } else { row };
+        if start < end && (!changed || end == HEIGHT) {
+            let first_row = orientation.first_row() + start as u16;
+            if !send_rows(bus, first_row, &wire[start * ROW_BYTES..end * ROW_BYTES]).await {
+                return false;
+            }
         }
-        let start = row;
-        while row < HEIGHT && changed(row) {
-            row += 1;
-        }
-        let first_row = orientation.first_row() + start as u16;
-        if !send_rows(bus, first_row, &wire[start * ROW_BYTES..row * ROW_BYTES]).await {
-            return false;
+        if !changed {
+            start = row + 1;
         }
     }
     if !bus.idle().await {
         return false;
     }
-    *shown = Some(hashes);
+    shown.known = true;
     true
 }
 
@@ -321,7 +330,7 @@ pub async unsafe fn set_orientation(orientation: Orientation) -> bool {
         return false;
     };
     // The new orientation shows the old contents flipped: send every row.
-    bus.shown = None;
+    SHOWN.lock().await.known = false;
     command(
         bus,
         panel::CMD_MEMORY_ACCESS_CONTROL,
@@ -339,10 +348,10 @@ pub async unsafe fn flush(frame: *const u16, orientation: Orientation) -> bool {
     let Some(bus) = owner.as_mut() else {
         return false;
     };
-    let mut shown = bus.shown.take();
-    let sent = unsafe { stream(bus, frame, orientation, &mut shown).await };
-    bus.shown = shown;
+    let shown = &mut *SHOWN.lock().await;
+    let sent = unsafe { stream(bus, shown, frame, orientation).await };
     if !sent {
+        shown.known = false;
         restart(bus, orientation).await;
     }
     sent
@@ -350,9 +359,8 @@ pub async unsafe fn flush(frame: *const u16, orientation: Orientation) -> bool {
 
 /// Bring the panel back after a failed transfer, so the next flush draws
 /// again: clear the SPI fault, then reset and re-initialize the panel, which
-/// may hold a partial byte or command. Leaves `shown` unknown.
+/// may hold a partial byte or command.
 async fn restart(bus: &mut Spi, orientation: Orientation) -> bool {
-    bus.shown = None;
     if bus.driver.recover().await.is_err() {
         return false;
     }

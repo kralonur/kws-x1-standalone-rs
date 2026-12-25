@@ -15,8 +15,8 @@ use crate::panel::Orientation;
 use crate::tasks::screen_orientation;
 use crate::{
     BUTTON_GAP_MS, BUTTON_STATE, CABLE_ASKED, DETAIL_VIEW, METER_MEAN, ORIENTATION, PD_COMMANDS,
-    QC_STATUS, SETTINGS_SAVE, WindowPeak, latest_observation, qc_drive, settings_store,
-    single_wire_drive,
+    QC_STATUS, SETTINGS_SAVE, WindowPeak, qc_drive, settings_store, single_wire_drive,
+    with_observation,
 };
 
 /// Navigation is retained even when a press and release both finish during
@@ -48,9 +48,9 @@ pub async fn button_task(
     } else {
         button_logic::Navigation::new(Page::default(), saved)
     };
-    let input_sender = BUTTON_STATE.sender();
-    let mut release = QC_STATUS.anon_receiver();
-    let mut orientation_updates = ORIENTATION.anon_receiver();
+    let input_sender = &BUTTON_STATE;
+    let mut release = QC_STATUS.updates();
+    let mut orientation_updates = ORIENTATION.updates();
     let mut sensed_rotation = Orientation::Normal;
     let mut rotation = saved.rotation;
     // A PD restart must not race a legacy transaction or line shutdown.
@@ -62,7 +62,7 @@ pub async fn button_task(
         let now = Instant::now();
         gap.add(now, now.duration_since(previous).as_millis() as u32);
         previous = now;
-        if let Some(tilted) = orientation_updates.try_changed() {
+        if let Some(tilted) = orientation_updates.next() {
             sensed_rotation = tilted;
         }
         let mut raw = inputs.iter().enumerate().fold(0u8, |mask, (index, pin)| {
@@ -74,11 +74,19 @@ pub async fn button_task(
             raw = button_logic::swap_arrows(raw);
         }
         // Selecting needs a sink session that has received the charger's offer.
-        let observation = latest_observation();
-        navigation.set_selectable(observation.spr.is_some() && observation.capabilities.is_some());
-        navigation.set_passthrough(observation.pc13_high == Some(true));
-        navigation.set_cable_test(observation.listen.is_some(), observation.cable_test);
-        let status = QC_STATUS.try_get();
+        let (silent, restarting_pd, settled) = with_observation(|observation| {
+            navigation
+                .set_selectable(observation.spr.is_some() && observation.capabilities.is_some());
+            navigation.set_passthrough(observation.pc13_high == Some(true));
+            navigation.set_cable_test(observation.listen.is_some(), observation.cable_test);
+            (
+                observation.quick_charge && observation.phase == crate::pd::Phase::Hold,
+                observation.quick_charge && observation.phase == crate::pd::Phase::Negotiating,
+                observation.silent_settled,
+            )
+        })
+        .unwrap_or_default();
+        let status = QC_STATUS.get();
         // Keep the request across the charger's PD retries. Once D− entry
         // succeeds, a new attachment must not repeat this standalone probe.
         let reading = matches!(
@@ -89,14 +97,11 @@ pub async fn button_task(
                     | qc_drive::Status::Afc(_, single_wire_drive::Status::Reading)
             )
         );
-        navigation.set_silent(
-            observation.quick_charge && observation.phase == crate::pd::Phase::Hold,
-            observation.silent_settled || reading,
-        );
-        if let Some((_, view)) = DETAIL_VIEW.try_get() {
+        navigation.set_silent(silent, settled || reading);
+        if let Some((_, view)) = DETAIL_VIEW.get() {
             navigation.set_list_end(view.end);
         }
-        navigation.set_mean(METER_MEAN.try_get().flatten());
+        navigation.set_mean(METER_MEAN.get().flatten());
         let status = status.filter(|status| !navigation.wait_for_pd_end(*status));
         // The scan's Quick Charge part ends with the probe's result.
         let scan_end = match status {
@@ -149,10 +154,11 @@ pub async fn button_task(
         };
         // Once handed off, don't start another trigger during the voltage
         // checks. A failed restart leaves navigation and snapshots available.
-        let switching =
-            observation.quick_charge && observation.phase == crate::pd::Phase::Negotiating;
-        let (input, command) =
-            navigation.update(if restart_pending || switching { 0 } else { raw });
+        let (input, command) = navigation.update(if restart_pending || restarting_pd {
+            0
+        } else {
+            raw
+        });
         let command = scan_end.or(command);
         rotation = input.settings.rotation;
         let log_changed = log_enabled != input.settings.log_enabled;
@@ -177,22 +183,13 @@ pub async fn button_task(
             };
             store.save(settings);
             drop(idle);
-            SETTINGS_SAVE.sender().send_if_modified(|current| {
-                let status = store.status();
-                let changed = *current != Some(status);
-                *current = Some(status);
-                changed
-            });
+            SETTINGS_SAVE.send_changed(store.status());
         }
-        input_sender.send_if_modified(|current| {
-            let changed = *current != Some(input);
-            *current = Some(input);
-            changed
-        });
+        input_sender.send_changed(input);
         if restart {
             // Discard any status from before withdrawing the trigger, even
             // one sent while saving settings. A cached Off may be stale.
-            release.try_get();
+            release.next();
         }
         let command = if restart_pending {
             // Recheck even while waiting for line shutdown. A failed save
@@ -200,7 +197,7 @@ pub async fn button_task(
             if store.status() != settings_store::Status::Saved {
                 restart_pending = false;
                 None
-            } else if release.try_changed() != Some(qc_drive::Status::Off) {
+            } else if release.next() != Some(qc_drive::Status::Off) {
                 None
             } else {
                 restart_pending = false;

@@ -101,6 +101,12 @@ pub struct History {
 
 impl Default for History {
     fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl History {
+    pub const fn new() -> Self {
         Self {
             samples: [None; SECONDS],
             head: 0,
@@ -109,9 +115,16 @@ impl Default for History {
             count: 0,
         }
     }
-}
 
-impl History {
+    /// Forget every reading, in place: the ring is too large for the stack.
+    pub fn clear(&mut self) {
+        self.samples.fill(None);
+        self.head = 0;
+        self.second = None;
+        self.sums = [0; 3];
+        self.count = 0;
+    }
+
     /// Add a reading taken at `now_ms` (`None` when the meter had none). A
     /// finished second is stored as its average; whole seconds without any
     /// call (a stalled loop) are stored as gaps.

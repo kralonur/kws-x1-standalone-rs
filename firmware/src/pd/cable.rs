@@ -33,7 +33,11 @@ const MAKER_ROWS: usize = 1;
 /// then manufacturer info and both cable statuses; one section while there
 /// is no identity.
 pub fn cable_sections(observation: &Observation) -> u32 {
-    let Some(spr) = observation.spr.filter(|_| observation.sniff.is_none()) else {
+    let Some(spr) = observation
+        .spr
+        .as_ref()
+        .filter(|_| observation.sniff.is_none())
+    else {
         return 1;
     };
     let Some(report) = spr.cable_report else {

@@ -31,7 +31,7 @@ use crate::{
     METER_READ_PERIOD, METER_TICK_MS, ORIENTATION, PULSES, QC_STATUS, RIPPLE, SCP_RESULT,
     SETTINGS_SAVE, TEMPERATURE, WindowPeak, backlight_compare, dm_sniff, energy_store, flash,
     framebuffer, ina226, latest_observation, logger, pd, protocol, qc_drive, reset_flags,
-    single_wire_drive, stack_use, storage_diag, ui,
+    single_wire_drive, stack_use, storage_diag, ui, with_observation,
 };
 
 /// The header for `page`: the shown group's tabs, written into `tabs`, and
@@ -152,7 +152,7 @@ pub async fn meter_task(
 ) {
     let (mut qc_findings, mut carried_scp, mut carried_fcp, mut carried_afc) = findings;
     let fb = framebuffer();
-    let mut input_updates = BUTTON_STATE.anon_receiver();
+    let mut input_updates = BUTTON_STATE.updates();
     let mut input = button_logic::Input {
         settings: saved,
         ..Default::default()
@@ -175,23 +175,23 @@ pub async fn meter_task(
     // redraws the meter page.
     let mut last_raw_v: Option<u16> = None;
     let mut last_raw_i: Option<u16> = None;
-    let mut line_updates = LINE_VOLTAGES.anon_receiver();
+    let mut line_updates = LINE_VOLTAGES.updates();
     let mut lines = None;
-    let mut temperature_updates = TEMPERATURE.anon_receiver();
+    let mut temperature_updates = TEMPERATURE.updates();
     let mut temperature = None;
     let mut passive_lines = firmware_core::dcp::Passive::default();
     let mut driven = None;
-    let mut ripple_updates = RIPPLE.anon_receiver();
+    let mut ripple_updates = RIPPLE.updates();
     let mut ripple_reading: Option<firmware_core::ripple::Reading> = None;
-    let mut reference_updates = ADC_REFERENCE.anon_receiver();
+    let mut reference_updates = ADC_REFERENCE.updates();
     let mut ripple_reference = None;
-    let mut qc_updates = QC_STATUS.anon_receiver();
+    let mut qc_updates = QC_STATUS.updates();
     let mut qc_status = qc_drive::Status::Off;
-    let mut scp_updates = SCP_RESULT.anon_receiver();
+    let mut scp_updates = SCP_RESULT.updates();
     let mut scp_status = None;
-    let mut fcp_updates = FCP_RESULT.anon_receiver();
+    let mut fcp_updates = FCP_RESULT.updates();
     let mut fcp_status = None;
-    let mut afc_updates = AFC_RESULT.anon_receiver();
+    let mut afc_updates = AFC_RESULT.updates();
     let mut afc_status = None;
     // Peaks follow the meter page's reads; a reset hold on the overview
     // clears them.
@@ -199,7 +199,12 @@ pub async fn meter_task(
     let mut peaks_reset = input.peaks_reset;
     // The overview's power graph samples every read, whatever the page; a
     // reset hold on the graph clears it.
-    let mut power_history = History::default();
+    // In a static of its own, so it never passes through the stack.
+    static POWER_HISTORY: embassy_sync::mutex::Mutex<
+        embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex,
+        History,
+    > = embassy_sync::mutex::Mutex::new(History::new());
+    let mut power_history = POWER_HISTORY.lock().await;
     let mut graph_reset = input.graph_reset;
     let mut average = Average::default();
     let mut brightness = input.settings.brightness;
@@ -209,12 +214,12 @@ pub async fn meter_task(
     // first frame must be drawn *before* any bus traffic, so a bus problem can
     // never leave the display uninitialized.
     let mut next_read = Instant::now() + METER_READ_PERIOD;
-    let mut orientation_updates = ORIENTATION.anon_receiver();
+    let mut orientation_updates = ORIENTATION.updates();
     let mut current_rotation = Orientation::Normal;
     let mut sensed_rotation = Orientation::Normal;
     let mut last_secs = u32::MAX;
     let mut last_pulse = None;
-    let detail_sender = DETAIL_VIEW.sender();
+    let detail_sender = &DETAIL_VIEW;
     let mut frame_time = WindowPeak::new(&FRAME_MS);
     let mut journal = logger::Writer::new();
     let mut snapshots = logger::Snapshots::new();
@@ -248,7 +253,7 @@ pub async fn meter_task(
         }
 
         // The input task owns debounce/navigation, independently of this frame.
-        if let Some(update) = input_updates.try_changed() {
+        if let Some(update) = input_updates.next() {
             let enabled = update.settings.log_enabled;
             if input.settings.log_enabled != enabled {
                 if enabled {
@@ -262,7 +267,10 @@ pub async fn meter_task(
             }
             if input.logs_clear != update.logs_clear {
                 journal
-                    .clear(enabled, latest_observation().pc13_high == Some(true))
+                    .clear(
+                        enabled,
+                        with_observation(|observation| observation.pc13_high) == Some(Some(true)),
+                    )
                     .await;
             }
             input = update;
@@ -310,7 +318,7 @@ pub async fn meter_task(
         }
         if input.graph_reset != graph_reset {
             graph_reset = input.graph_reset;
-            power_history = History::default();
+            power_history.clear();
         }
         if input.settings.brightness != brightness {
             brightness = input.settings.brightness;
@@ -323,7 +331,7 @@ pub async fn meter_task(
 
         // `tilt_task` owns the sensed orientation (it flipped and reconfigured
         // the sensor); this task follows it unless the settings lock one.
-        if let Some(tilted) = orientation_updates.try_changed() {
+        if let Some(tilted) = orientation_updates.next() {
             sensed_rotation = tilted;
         }
         let rotation_now = screen_orientation(input.settings.rotation, sensed_rotation);
@@ -369,7 +377,7 @@ pub async fn meter_task(
                 (Some(raw_v), Some(raw_i)) if !bus_failed() => average.add(raw_v, raw_i),
                 _ => average.clear(),
             }
-            METER_MEAN.sender().send(average.mean());
+            METER_MEAN.send(average.mean());
             let read_ms = Instant::now().as_millis();
             let old = journal.message();
             journal.sample(read_ms, sample.map(|r| (r.mv, r.ma))).await;
@@ -426,42 +434,42 @@ pub async fn meter_task(
             passive_lines.decoded(&transaction);
         }
         let mut line_scanned = false;
-        if let Some(update) = line_updates.try_changed() {
+        if let Some(update) = line_updates.next() {
             lines = update;
             line_scanned = true;
             changed |= view.shows_lines();
         }
-        if let Some(update) = temperature_updates.try_changed() {
+        if let Some(update) = temperature_updates.next() {
             temperature = update;
         }
         // Freeze the reference together with the capture, so supply updates
         // cannot change held statistics. Drain in-flight updates without using
         // them; bus V/A above remain live, even while the trace is held.
-        if let Some(update) = reference_updates.try_changed()
+        if let Some(update) = reference_updates.next()
             && !input.ripple_hold
         {
             ripple_reference = update;
             changed |= view == View::Ripple;
         }
-        if let Some(update) = ripple_updates.try_changed()
+        if let Some(update) = ripple_updates.next()
             && !input.ripple_hold
         {
             ripple_reading = update;
             changed |= view == View::Ripple;
         }
-        if let Some(update) = scp_updates.try_changed() {
+        if let Some(update) = scp_updates.next() {
             scp_status = Some(update);
             dirty = true;
         }
-        if let Some(update) = fcp_updates.try_changed() {
+        if let Some(update) = fcp_updates.next() {
             fcp_status = Some(update);
             dirty |= matches!(view, View::Fcp { .. });
         }
-        if let Some(update) = afc_updates.try_changed() {
+        if let Some(update) = afc_updates.next() {
             afc_status = Some(update);
             dirty |= matches!(view, View::Afc { .. });
         }
-        if let Some(update) = qc_updates.try_changed() {
+        if let Some(update) = qc_updates.next() {
             qc_status = update;
             qc_findings = match update {
                 qc_drive::Status::Detected(report) => Some(QcFindings::Detected(report)),
@@ -564,11 +572,7 @@ pub async fn meter_task(
                     journal: &journal,
                 },
             ) {
-                detail_sender.send_if_modified(|current| {
-                    let changed = *current != Some(detail_view);
-                    *current = Some(detail_view);
-                    changed
-                });
+                detail_sender.send_changed(detail_view);
             }
             snapshots.finish(frame, secs);
             let frame_start = Instant::now();
@@ -862,7 +866,7 @@ fn draw_view(
                 focus,
                 input.settings.log_enabled,
                 blocker.unwrap_or(state.journal.message()),
-                SETTINGS_SAVE.try_get().unwrap_or_default(),
+                SETTINGS_SAVE.get().unwrap_or_default(),
                 input.reset_hold,
             );
             None
@@ -873,7 +877,7 @@ fn draw_view(
                 header,
                 input.settings,
                 focus,
-                SETTINGS_SAVE.try_get().unwrap_or_default(),
+                SETTINGS_SAVE.get().unwrap_or_default(),
                 input.reset_hold,
             );
             None

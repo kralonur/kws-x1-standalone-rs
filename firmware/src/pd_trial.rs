@@ -151,7 +151,7 @@ async fn transfer(
 /// Latest input state from `button_task`; nothing pressed on the meter page
 /// until its first poll.
 fn input() -> firmware_core::buttons::Input {
-    crate::BUTTON_STATE.try_get().unwrap_or_default()
+    crate::BUTTON_STATE.get().unwrap_or_default()
 }
 
 /// The cable list section at the top of the screen, while it is shown.
@@ -164,7 +164,7 @@ fn detail_page() -> Option<u32> {
             ..
         }
     );
-    let (page, view) = crate::DETAIL_VIEW.try_get()?;
+    let (page, view) = crate::DETAIL_VIEW.get()?;
     (shown && page == Detail::Cable).then_some(u32::from(view.section))
 }
 
@@ -366,14 +366,13 @@ async fn session(observation: &mut pd::Observation, setup: Setup) -> Outcome {
     selection.set_plug_in_charger(plug_in_charger);
     let cable_test = observation.cable_test;
     let list_all = cable_test || observation.scan_pd;
-    let board = *observation;
-    let phy = RefCell::new(observation.phy);
+    let shown = RefCell::new(&mut *observation);
     let steps = cfg!(feature = "pd-boot-diagnostic").then(Instant::now);
     let mut recorder = Recorder::new(steps);
     let failure = Cell::new(None);
     let end = Cell::new(None);
 
-    let watch = |at, trace| recorder.record(&mut phy.borrow_mut(), at, &trace);
+    let watch = |at, trace| recorder.record(&mut shown.borrow_mut(), at, &trace);
     let store = Some(&crate::CABLE_SVID_STORE as _);
     let radio = port::drive(&shared, &BOARD, setup, SharedBus, store, watch);
     let engine = async {
@@ -394,7 +393,7 @@ async fn session(observation: &mut pd::Observation, setup: Setup) -> Outcome {
                 shared.stop();
                 continue;
             }
-            let mut phy = phy.borrow_mut();
+            let mut phy = shown.borrow_mut();
             selection.show(&mut phy);
             control(&mut phy, &selection, plug_in_charger, cable_test, list_all);
             if let Some(spr) = &mut phy.spr {
@@ -425,15 +424,13 @@ async fn session(observation: &mut pd::Observation, setup: Setup) -> Outcome {
             }
             if now >= published + PUBLISH_PERIOD {
                 published = now;
-                crate::store_observation(&board.with_phy(*phy));
+                crate::store_observation(&phy);
             }
         }
     };
     let Either3::First(stop) = select3(radio, engine, controls).await;
 
-    let mut phy = phy.into_inner();
-    selection.show(&mut phy);
-    *observation = observation.with_phy(phy);
+    selection.show(observation);
     if let Some(reset) = shared.hard_reset() {
         return Outcome::HardReset(reset);
     }
