@@ -21,6 +21,7 @@ mod latest;
 mod line_adc;
 mod lis3dh;
 mod logger;
+mod mem;
 mod usb_bus;
 mod usb_export;
 // The application presents MSC; the unpacker uses the same controller for HID.
