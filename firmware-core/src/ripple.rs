@@ -300,6 +300,18 @@ impl PeakHistory {
     }
 }
 
+/// Integer square root, one bit per round: `u64::isqrt` takes 0.5 KB.
+fn isqrt(value: u64) -> u32 {
+    (0..u32::BITS).rev().fold(0, |root, bit| {
+        let larger = root | 1 << bit;
+        if u64::from(larger).pow(2) <= value {
+            larger
+        } else {
+            root
+        }
+    })
+}
+
 /// Statistics over the whole capture, trace over the first `window`
 /// samples from the trigger ([`Sampling::window`]).
 pub fn analyze(samples: &[u16; SAMPLE_COUNT], timebase: Timebase, window: usize) -> Reading {
@@ -318,7 +330,7 @@ pub fn analyze(samples: &[u16; SAMPLE_COUNT], timebase: Timebase, window: usize)
     // Cauchy-Schwarz guarantees nonnegative variance. Even u16 samples at
     // this fixed capture length fit u64, including the fractional scale.
     let variance = SAMPLE_COUNT as u64 * square_sum - u64::from(sum).pow(2);
-    let rms_counts_x16 = ((variance * RMS_FRACTION.pow(2)).isqrt() / SAMPLE_COUNT as u64) as u32;
+    let rms_counts_x16 = isqrt(variance * RMS_FRACTION.pow(2)) / SAMPLE_COUNT as u32;
     let mean = (sum / SAMPLE_COUNT as u32) as u16;
     // Rising crossing only, and only where a whole trace window remains.
     // Never wrap the capture: its end and start are not adjacent in time.
@@ -362,6 +374,27 @@ pub fn analyze(samples: &[u16; SAMPLE_COUNT], timebase: Timebase, window: usize)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn square_root_rounds_down() {
+        let mut value = 1u64;
+        for _ in 0..100_000 {
+            // Xorshift64, over all magnitudes.
+            value ^= value << 13;
+            value ^= value >> 7;
+            value ^= value << 17;
+            let value = value >> (value % 64);
+            assert_eq!(u64::from(isqrt(value)), value.isqrt());
+            let square = value.isqrt().pow(2);
+            assert_eq!(u64::from(isqrt(square)), square.isqrt());
+            assert_eq!(
+                u64::from(isqrt(square.wrapping_sub(1))),
+                square.wrapping_sub(1).isqrt()
+            );
+        }
+        assert_eq!(isqrt(0), 0);
+        assert_eq!(isqrt(u64::MAX), u32::MAX);
+    }
 
     /// A half-capture trace window, which these cases were written for.
     const WINDOW: usize = SAMPLE_COUNT / 2;
