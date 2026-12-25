@@ -235,7 +235,12 @@ fn plot_column<D: Target>(
     let left = PLOT.top_left.x + (width * index / columns) as i32;
     let right = PLOT.top_left.x + (width * (index + 1) / columns) as i32;
     let bottom = PLOT.top_left.y + PLOT.size.height as i32 - 1;
-    let rise = (u64::from(value) * u64::from(PLOT.size.height - 1) / u64::from(scale)) as i32;
+    // Keep ordinary columns on the hardware divider, but never clip a peak.
+    let height = PLOT.size.height - 1;
+    let rise = match value.checked_mul(height) {
+        Some(product) => (product / scale) as i32,
+        None => (u64::from(value) * u64::from(height) / u64::from(scale)) as i32,
+    };
     let point = Point::new((left + right) / 2, bottom - rise);
     fill(
         target,

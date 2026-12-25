@@ -39,6 +39,24 @@ fn twiddle(n: usize) -> (f32, f32) {
     }
 }
 
+/// Apply one twiddle to the same butterfly in every block of this stage.
+/// Stop at `POINTS - half` so both `a` and `a + half` are in bounds.
+fn butterflies(
+    values: &mut [f32; N],
+    half: usize,
+    mut a: usize,
+    rotate: impl Fn(f32, f32) -> (f32, f32),
+) {
+    while a < POINTS - half {
+        let b = a + half;
+        let (y_re, y_im) = rotate(values[2 * b], values[2 * b + 1]);
+        let (a_re, a_im) = (values[2 * a], values[2 * a + 1]);
+        (values[2 * a], values[2 * a + 1]) = (a_re + y_re, a_im + y_im);
+        (values[2 * b], values[2 * b + 1]) = (a_re - y_re, a_im - y_im);
+        a += 2 * half;
+    }
+}
+
 /// Transform `values` into the bins 0 to N/2 - 1, each its real part followed
 /// by its imaginary part. Bin 0 is DC and, as its imaginary part, Nyquist.
 pub fn real(values: &mut [f32; N]) {
@@ -51,15 +69,14 @@ pub fn real(values: &mut [f32; N]) {
     }
     let mut half = 1;
     while half < POINTS {
-        for k in 0..half {
-            let (re, im) = twiddle(k * (POINTS / half));
-            for a in (k..POINTS).step_by(2 * half) {
-                let b = a + half;
-                let (b_re, b_im) = (values[2 * b], values[2 * b + 1]);
-                let (y_re, y_im) = (re * b_re - im * b_im, re * b_im + im * b_re);
-                let (a_re, a_im) = (values[2 * a], values[2 * a + 1]);
-                (values[2 * a], values[2 * a + 1]) = (a_re + y_re, a_im + y_im);
-                (values[2 * b], values[2 * b + 1]) = (a_re - y_re, a_im - y_im);
+        // Choose the identity and -i rotations outside the butterfly loop.
+        butterflies(values, half, 0, |x, y| (x, y));
+        for k in 1..half {
+            if 2 * k == half {
+                butterflies(values, half, k, |x, y| (y, -x));
+            } else {
+                let (re, im) = twiddle(k * (POINTS / half));
+                butterflies(values, half, k, |x, y| (re * x - im * y, re * y + im * x));
             }
         }
         half *= 2;

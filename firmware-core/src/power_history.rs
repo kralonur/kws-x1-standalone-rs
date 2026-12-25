@@ -5,6 +5,8 @@
 pub const SECONDS: usize = GraphWindow::Min10.seconds();
 /// Milliseconds per history sample.
 const SAMPLE_MS: u64 = 1000;
+/// Seconds covered by one word of the ring's presence bitmap.
+const WORD_BITS: usize = u32::BITS as usize;
 
 /// How far back the graph reaches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -89,9 +91,10 @@ pub struct Sample {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct History {
-    /// Average of each second, a ring whose oldest entry is at `head`;
-    /// `None` for a second without a reading.
-    samples: [Option<Sample>; SECONDS],
+    /// Per-second averages, oldest at `head`. One bit per slot distinguishes
+    /// gaps from real zero readings without padding each sample to an Option.
+    samples: [Sample; SECONDS],
+    present: [u32; SECONDS.div_ceil(WORD_BITS)],
     head: usize,
     /// The second being averaged, and its readings' sums and count.
     second: Option<u64>,
@@ -108,7 +111,12 @@ impl Default for History {
 impl History {
     pub const fn new() -> Self {
         Self {
-            samples: [None; SECONDS],
+            samples: [Sample {
+                mv: 0,
+                ma: 0,
+                mw: 0,
+            }; SECONDS],
+            present: [0; SECONDS.div_ceil(WORD_BITS)],
             head: 0,
             second: None,
             sums: [0; 3],
@@ -118,7 +126,8 @@ impl History {
 
     /// Forget every reading, in place: the ring is too large for the stack.
     pub fn clear(&mut self) {
-        self.samples.fill(None);
+        self.samples.fill(Sample::default());
+        self.present.fill(0);
         self.head = 0;
         self.second = None;
         self.sums = [0; 3];
@@ -160,23 +169,27 @@ impl History {
     }
 
     fn push(&mut self, sample: Option<Sample>) {
-        self.samples[self.head] = sample;
+        let bit = self.head % WORD_BITS;
+        let word = &mut self.present[self.head / WORD_BITS];
+        *word = (*word & !(1 << bit)) | (u32::from(sample.is_some()) << bit);
+        self.samples[self.head] = sample.unwrap_or_default();
         self.head = (self.head + 1) % SECONDS;
     }
 
     /// The seconds within `window`, oldest first.
     pub fn recent(&self, window: GraphWindow) -> impl Iterator<Item = Option<Sample>> + '_ {
-        let (newer, older) = self.samples.split_at(self.head);
-        older
-            .iter()
-            .chain(newer)
-            .copied()
-            .skip(SECONDS - window.seconds())
+        let start = self.head + SECONDS - window.seconds();
+        (start..self.head + SECONDS).map(|i| self.slot(i % SECONDS))
+    }
+
+    fn slot(&self, i: usize) -> Option<Sample> {
+        let mask = 1 << (i % WORD_BITS);
+        (self.present[i / WORD_BITS] & mask != 0).then_some(self.samples[i])
     }
 
     /// The newest stored second.
     pub fn latest(&self) -> Option<Sample> {
-        self.samples[(self.head + SECONDS - 1) % SECONDS]
+        self.slot((self.head + SECONDS - 1) % SECONDS)
     }
 
     /// The highest voltage, current and power within `window`, each on its

@@ -54,6 +54,15 @@ impl Spectrum {
     /// `scratch` holds the windowed capture, then the transform.
     pub fn new(samples: &[u16; SAMPLE_COUNT], scratch: &mut [f32; SAMPLE_COUNT]) -> Self {
         let sum: u32 = samples.iter().map(|&sample| u32::from(sample)).sum();
+        Self::from_sum(samples, scratch, sum)
+    }
+
+    /// Use the exact sum from the statistics pass, not its truncated mean.
+    pub(crate) fn from_sum(
+        samples: &[u16; SAMPLE_COUNT],
+        scratch: &mut [f32; SAMPLE_COUNT],
+        sum: u32,
+    ) -> Self {
         let mean = sum as f32 / SAMPLE_COUNT as f32;
         // `(cos, sin)` of sample n's window phase.
         let (mut cos, mut sin) = (1.0_f32, 0.0_f32);

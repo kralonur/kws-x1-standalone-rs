@@ -192,7 +192,7 @@ pub struct Reading {
     /// The capture's timebase, so a held trace keeps its own label.
     pub timebase: Timebase,
     pub trace: [Envelope; TRACE_COLUMNS],
-    /// The whole capture's spectrum, set by the caller ([`Spectrum::new`]).
+    /// The whole capture's spectrum, empty with statistics-only [`analyze`].
     pub spectrum: Spectrum,
 }
 
@@ -315,6 +315,25 @@ fn isqrt(value: u64) -> u32 {
 /// Statistics over the whole capture, trace over the first `window`
 /// samples from the trigger ([`Sampling::window`]).
 pub fn analyze(samples: &[u16; SAMPLE_COUNT], timebase: Timebase, window: usize) -> Reading {
+    analyze_capture(samples, timebase, window, None)
+}
+
+/// Like [`analyze`], also computing the spectrum from the same capture.
+pub fn analyze_with_spectrum(
+    samples: &[u16; SAMPLE_COUNT],
+    timebase: Timebase,
+    window: usize,
+    scratch: &mut [f32; SAMPLE_COUNT],
+) -> Reading {
+    analyze_capture(samples, timebase, window, Some(scratch))
+}
+
+fn analyze_capture(
+    samples: &[u16; SAMPLE_COUNT],
+    timebase: Timebase,
+    window: usize,
+    scratch: Option<&mut [f32; SAMPLE_COUNT]>,
+) -> Reading {
     let window = window.clamp(TRACE_COLUMNS, MAX_WINDOW);
     let mut min = u16::MAX;
     let mut max = 0;
@@ -367,7 +386,10 @@ pub fn analyze(samples: &[u16; SAMPLE_COUNT], timebase: Timebase, window: usize)
         triggered: trigger.is_some(),
         timebase,
         trace,
-        spectrum: Spectrum::EMPTY,
+        spectrum: match scratch {
+            Some(scratch) => Spectrum::from_sum(samples, scratch, sum),
+            None => Spectrum::EMPTY,
+        },
     }
 }
 

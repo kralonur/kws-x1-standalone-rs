@@ -13,6 +13,9 @@ use hc32f460_hal::gpio::{AlternateMode, AlternatePin, Level, OutputPin, Port};
 pub const DMA_UNIT: Unit = Unit::Dma2;
 pub const DMA_CHANNEL: usize = 0;
 
+/// Successful `bytes` and `pixels` must leave the wire physically idle, as
+/// Spi3::write and write_dma guarantee. Cancellation can leave a byte shifting,
+/// so each operation fences idle before its first D/C change.
 trait Bus {
     async fn idle(&mut self) -> bool;
     fn dc(&mut self, data: bool);
@@ -79,17 +82,11 @@ impl Bus for Spi {
 }
 
 async fn command(bus: &mut impl Bus, cmd: u8, bytes: &[u8]) -> bool {
-    if !bus.idle().await {
-        return false;
-    }
     bus.dc(false);
     if !bus.bytes(&[cmd]).await {
         return false;
     }
     if !bytes.is_empty() {
-        if !bus.idle().await {
-            return false;
-        }
         bus.dc(true);
         if !bus.bytes(bytes).await {
             return false;
@@ -102,6 +99,9 @@ async fn sequence<F: core::future::Future<Output = bool>>(
     bus: &mut impl Bus,
     mut delay: impl FnMut(u32) -> F,
 ) -> bool {
+    if !bus.idle().await {
+        return false;
+    }
     for &(cmd, data) in panel::INIT {
         if !command(bus, cmd, data).await {
             return false;
@@ -110,9 +110,7 @@ async fn sequence<F: core::future::Future<Output = bool>>(
             return false;
         }
     }
-    command(bus, panel::CMD_DISPLAY_ON, &[]).await
-        && command(bus, panel::CMD_MEMORY_ACCESS_CONTROL, &[panel::MADCTL]).await
-        && bus.idle().await
+    true
 }
 async fn delay(ms: u32) -> bool {
     embassy_time::Timer::after_millis(u64::from(ms)).await;
@@ -267,13 +265,11 @@ impl Orientation {
 }
 
 /// Write `rows` (whole wire-order rows) to the panel from controller row
-/// address `first_row`.
+/// address `first_row` with the full column window already set.
 async fn send_rows(bus: &mut impl Bus, first_row: u16, rows: &[u8]) -> bool {
     let count = (rows.len() / ROW_BYTES) as u16;
-    if !command(bus, panel::CMD_COLUMN_ADDRESS, &COLUMNS).await
-        || !command(bus, panel::CMD_ROW_ADDRESS, &span(first_row, count)).await
+    if !command(bus, panel::CMD_ROW_ADDRESS, &span(first_row, count)).await
         || !command(bus, panel::CMD_MEMORY_WRITE, &[]).await
-        || !bus.idle().await
     {
         return false;
     }
@@ -301,12 +297,24 @@ async unsafe fn stream(
     let wire = unsafe { core::slice::from_raw_parts(frame.cast::<u8>(), panel::PIXELS * 2) };
     // Unknown until everything is sent, also if this future is dropped.
     let known = core::mem::take(&mut shown.known);
+    if !bus.idle().await {
+        return false;
+    }
+    let mut columns_set = false;
     let mut start = 0;
     for (row, bytes) in wire.chunks(ROW_BYTES).enumerate() {
         let hash = row_hash(bytes);
         let changed = !known | (core::mem::replace(&mut shown.hashes[row], hash) != hash);
         let end = if changed { row + 1 } else { row };
         if start < end && (!changed || end == HEIGHT) {
+            // RAMWR restarts at the CASET/RASET origin (ST 9.1.20–22).
+            // Only RASET changes between runs under this display lock.
+            if !columns_set {
+                if !command(bus, panel::CMD_COLUMN_ADDRESS, &COLUMNS).await {
+                    return false;
+                }
+                columns_set = true;
+            }
             let first_row = orientation.first_row() + start as u16;
             if !send_rows(bus, first_row, &wire[start * ROW_BYTES..end * ROW_BYTES]).await {
                 return false;
@@ -315,9 +323,6 @@ async unsafe fn stream(
         if !changed {
             start = row + 1;
         }
-    }
-    if !bus.idle().await {
-        return false;
     }
     shown.known = true;
     true
@@ -331,13 +336,15 @@ pub async unsafe fn set_orientation(orientation: Orientation) -> bool {
     };
     // The new orientation shows the old contents flipped: send every row.
     SHOWN.lock().await.known = false;
+    if !bus.idle().await {
+        return false;
+    }
     command(
         bus,
         panel::CMD_MEMORY_ACCESS_CONTROL,
         &[orientation.madctl()],
     )
     .await
-        && bus.idle().await
 }
 
 /// # Safety
@@ -372,5 +379,4 @@ async fn restart(bus: &mut Spi, orientation: Orientation) -> bool {
             &[orientation.madctl()],
         )
         .await
-        && bus.idle().await
 }

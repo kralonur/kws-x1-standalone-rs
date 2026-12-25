@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// Scan the line voltages, reference and experimental thermistor estimate at
-/// the meter's read pace while the overview, lines, ripple, System or a Quick
+/// the meter's read pace while the overview, lines, live ripple, System or a Quick
 /// Charge tab is shown or the trigger runs, ADC2 idle otherwise, and step the
 /// Quick Charge trigger toward the request in force, whichever tab is shown.
 /// The thermistor channel is included only for a System-page scan; every
@@ -51,7 +51,7 @@ pub async fn line_task(mut adc: line_adc::LineAdc, mut trigger: qc_drive::Trigge
             || show_temperature
             || input.is_some_and(|input| {
                 let view = input.page.view();
-                view.shows_lines() || view == View::Ripple
+                view.shows_lines() || (view == View::Ripple && !input.ripple_hold)
             }) {
             adc.read(show_temperature).await
         } else {

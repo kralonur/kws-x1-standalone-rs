@@ -5,6 +5,7 @@ use firmware_core::settings::EnergyMemory;
 
 /// Everything the overview page shows. `reading` is `None` before the first
 /// sample and while the bus is latched.
+#[derive(Default, PartialEq, Eq)]
 pub struct Meter {
     pub reading: Option<Reading>,
     pub peaks: Peaks,

@@ -4,9 +4,8 @@
 use embassy_time::{Duration, Timer};
 use firmware_core::buttons::View;
 use firmware_core::ripple::{
-    MIN_SAMPLE_CYCLES, PeakHistory, SAMPLE_COUNT, Sampling, Timebase, analyze,
+    MIN_SAMPLE_CYCLES, PeakHistory, SAMPLE_COUNT, Sampling, Timebase, analyze_with_spectrum,
 };
-use firmware_core::spectrum::Spectrum;
 use hc32f460_hal::adc::{Adc1, AmplifiedPin, CaptureError, SampleTime};
 use hc32f460_hal::dma::{self, Unit};
 use hc32f460_hal::gpio::Port;
@@ -83,9 +82,9 @@ pub async fn run(mut adc: Option<Adc1>, clock_hz: u32) {
                     _ => None,
                 };
                 sender.send(window.map(|window| {
-                    let mut reading = analyze(&samples, timebase, window);
+                    let mut reading =
+                        analyze_with_spectrum(&samples, timebase, window, &mut scratch);
                     history.add(&mut reading);
-                    reading.spectrum = Spectrum::new(&samples, &mut scratch);
                     reading
                 }));
             }
