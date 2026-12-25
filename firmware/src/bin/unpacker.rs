@@ -31,6 +31,8 @@ use panic_halt as _;
 #[path = "../flash.rs"]
 #[allow(dead_code)]
 mod flash;
+#[path = "../mem.rs"]
+mod mem;
 
 use flash::{BLANK, SECTOR, program_blank, read};
 
