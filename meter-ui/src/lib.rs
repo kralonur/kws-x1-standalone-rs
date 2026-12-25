@@ -41,21 +41,29 @@ pub use wire_triggers::{
     draw_scp,
 };
 
+// Resolve each font's array length at compile time, before erasing it to a slice.
+macro_rules! font {
+    ($name:ty) => {{
+        const DATA: &[u8] = <$name as u8g2_fonts::Font>::DATA;
+        Font::new(DATA, &font::raster::<{ font::raster_size(DATA) }>(DATA))
+    }};
+}
+
 /// Voltage and current: Inconsolata Bold 19 px, numerals only.
-const READING: Font = Font::new::<fonts::u8g2_font_inb19_mn>();
+const READING: Font = font!(fonts::u8g2_font_inb19_mn);
 /// Power: Inconsolata Bold 27 px, numerals only.
-const POWER: Font = Font::new::<fonts::u8g2_font_inb27_mn>();
+const POWER: Font = font!(fonts::u8g2_font_inb27_mn);
 /// Titles, units and profile voltages: t0 16 px bold.
-const BOLD: Font = Font::new::<fonts::u8g2_font_t0_16b_mr>();
+const BOLD: Font = font!(fonts::u8g2_font_t0_16b_mr);
 /// Settings rows: t0 14 px bold.
-const ROW: Font = Font::new::<fonts::u8g2_font_t0_14b_mr>();
+const ROW: Font = font!(fonts::u8g2_font_t0_14b_mr);
 /// The graph's now/max values, which must fit one line: 6x13, monospaced.
-const GRAPH_VALUES: Font = Font::new::<fonts::u8g2_font_6x13_mr>();
+const GRAPH_VALUES: Font = font!(fonts::u8g2_font_6x13_mr);
 /// Labels, hints, peaks and the page counter: ProFont 12 px.
-const PLAIN: Font = Font::new::<fonts::u8g2_font_profont12_mr>();
+const PLAIN: Font = font!(fonts::u8g2_font_profont12_mr);
 /// Outlined cards' labels: Nokia Small, proportional, so its digits are
 /// narrow.
-const SMALL: Font = Font::new::<fonts::u8g2_font_NokiaSmallPlain_tr>();
+const SMALL: Font = font!(fonts::u8g2_font_NokiaSmallPlain_tr);
 
 const BLACK: Rgb565 = Rgb565::BLACK;
 const WHITE: Rgb565 = Rgb565::new(30, 61, 30);

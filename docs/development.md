@@ -60,6 +60,12 @@ refuses existing outputs rather than overwriting them; `audit` checks an exact
 hash-confirmed image against the supplied builds. Both emit JSON reports to
 stdout and never access USB hardware.
 
+Build the packer and both unpackers from the same revision. Before LZMA2,
+the packer normalizes Thumb BL and B.W offsets within each erase sector.
+The unpacker reverses this before checking the original bytes. Its unfilled
+record identifies the filter, so mixing it with the earlier BL-only tools
+fails at pack time. Already packed images include their own decoder.
+
 For the optional two-stage fallback below, export `KWS_INSTALLER_MANUFACTURER`
 with a domain you own or an email address you control. Build both the USB
 unpacker and flasher with that value. For a standalone-only build, skip the

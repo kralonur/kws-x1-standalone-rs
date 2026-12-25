@@ -1,13 +1,14 @@
-//! One-line text in the U8g2 fonts of `u8g2-fonts`, whose own renderer the
-//! tests compare with. This one draws runs instead of single pixels and has no
-//! line breaks, backgrounds or characters above U+00FF. That saves 2 KB and
-//! almost half of a page's drawing time. Characters a font lacks are skipped.
+//! Index U8g2 glyphs and decode their bitmaps at compile time. The packer
+//! compresses similar rows across fonts; drawing only scans set runs.
 
 use embedded_graphics::prelude::Point;
 
-/// Font data in the U8g2 format: a header, then one record per glyph.
-/// <https://github.com/olikraus/u8g2/wiki/u8g2fontformat>
-pub(crate) struct Font(&'static [u8]);
+pub(crate) struct Font {
+    width: u8,
+    height: u8,
+    stride: usize,
+    records: &'static [u8],
+}
 
 /// Which part of a text its position is. The numbers go into snapshots.
 #[derive(Clone, Copy)]
@@ -17,100 +18,140 @@ pub(crate) enum HorizontalAlignment {
     Right,
 }
 
-// Header bytes: the bits of a run's length in background and foreground, of a
-// glyph's fields, and where in the records the letters start.
-const RUN_BITS: [usize; 2] = [2, 3];
-const FIELD_BITS: [usize; 5] = [4, 5, 6, 7, 8];
+// U8g2 header and record layout:
+// <https://github.com/olikraus/u8g2/wiki/u8g2fontformat>
+const HEADER: usize = 23;
+const BACKGROUND_BITS: usize = 2;
+const FOREGROUND_BITS: usize = 3;
+const FIELD_BITS: usize = 4;
 const BOX_WIDTH: usize = 9;
 const BOX_HEIGHT: usize = 10;
-const UPPER_CASE: usize = 17;
-const LOWER_CASE: usize = 19;
-const HEADER: usize = 23;
+const FIRST: u8 = b' ';
+// Width, height, left bearing, bottom bearing and advance. Zero advance
+// marks holes in the character range, especially in the numeric fonts.
+const METRICS: usize = 5;
+// Read each byte-aligned row as a word and mask off any following bits.
+// Pad the last row so even a single-byte row allows a complete word read.
+const PAD: usize = size_of::<u32>() - 1;
+
+const fn row_bytes(width: u8) -> usize {
+    (width as usize).div_ceil(u8::BITS as usize)
+}
+
+const fn stride(data: &[u8]) -> usize {
+    let row = row_bytes(data[BOX_WIDTH]);
+    METRICS + row * data[BOX_HEIGHT] as usize
+}
+
+/// U8g2 records start with a character code and their length in bytes.
+/// Index the whole range, up to the zero-length terminator.
+pub(crate) const fn raster_size(data: &[u8]) -> usize {
+    let mut at = HEADER;
+    let mut last = FIRST;
+    while data[at + 1] != 0 {
+        last = data[at];
+        at += data[at + 1] as usize;
+    }
+    (last - FIRST + 1) as usize * stride(data) + PAD
+}
+
+struct Bits<'a> {
+    data: &'a [u8],
+    bit: usize,
+}
+
+impl Bits<'_> {
+    const fn read(&mut self, bits: u8) -> u8 {
+        let byte = self.bit / 8;
+        let shift = self.bit % 8;
+        self.bit += bits as usize;
+        let word = u16::from_le_bytes([self.data[byte], self.data[byte + 1]]);
+        ((word >> shift) & ((1 << bits) - 1)) as u8
+    }
+}
+
+pub(crate) const fn raster<const N: usize>(data: &[u8]) -> [u8; N] {
+    let mut out = [0; N];
+    let mut at = HEADER;
+    while data[at + 1] != 0 {
+        let start = (data[at] - FIRST) as usize * stride(data);
+        let mut bits = Bits {
+            data,
+            bit: (at + 2) * 8,
+        };
+        // The dimensions are unsigned. The other three fields encode
+        // zero halfway through their range; store them as signed bytes.
+        let mut field = 0;
+        while field < METRICS {
+            let count = data[FIELD_BITS + field];
+            let bias = if field < 2 { 0 } else { 1 << (count - 1) };
+            out[start + field] = bits.read(count).wrapping_sub(bias);
+            field += 1;
+        }
+        let width = out[start] as usize;
+        let height = out[start + 1] as usize;
+        // The draw loop shifts a u32 by a full run and uses advance 0 for gaps.
+        assert!(width <= data[BOX_WIDTH] as usize && width < u32::BITS as usize);
+        assert!(height <= data[BOX_HEIGHT] as usize && out[start + METRICS - 1] != 0);
+        let row = row_bytes(data[BOX_WIDTH]);
+        let mut pixel = 0;
+        while pixel < width * height {
+            let background = bits.read(data[BACKGROUND_BITS]) as usize;
+            let foreground = bits.read(data[FOREGROUND_BITS]) as usize;
+            // A continuation bit repeats the same pair, even across rows.
+            loop {
+                pixel += background;
+                let end = pixel + foreground;
+                while pixel < end && pixel < width * height {
+                    let x = pixel % width;
+                    out[start + METRICS + pixel / width * row + x / 8] |= 1 << (x % 8);
+                    pixel += 1;
+                }
+                if pixel >= width * height || bits.read(1) == 0 {
+                    break;
+                }
+            }
+        }
+        at += data[at + 1] as usize;
+    }
+    out
+}
 
 struct Glyph {
     width: i32,
     height: i32,
-    /// The bitmap's left edge from the pen, and its bottom above the baseline.
     left: i32,
     bottom: i32,
     advance: i32,
-    bitmap: Bits,
-}
-
-/// Fields of up to eight bits, lowest bit first.
-struct Bits {
-    data: core::slice::Iter<'static, u8>,
-    /// Bits loaded but not read yet, and their number.
-    loaded: u32,
-    count: u32,
-}
-
-impl Bits {
-    #[inline(always)]
-    fn read(&mut self, bits: u8) -> i32 {
-        let bits = u32::from(bits);
-        if self.count < bits {
-            // A font ends with an empty record, so its glyphs never run out.
-            let next = self.data.next().copied().unwrap_or(0);
-            self.loaded |= u32::from(next) << self.count;
-            self.count += 8;
-        }
-        let value = self.loaded & !(u32::MAX << bits);
-        self.loaded >>= bits;
-        self.count -= bits;
-        value as i32
-    }
+    bitmap: &'static [u8],
 }
 
 impl Font {
-    pub(crate) const fn new<F: u8g2_fonts::Font<FontDataType = &'static [u8]>>() -> Self {
-        Self(F::DATA)
+    pub(crate) const fn new(data: &[u8], records: &'static [u8]) -> Self {
+        Self {
+            width: data[BOX_WIDTH],
+            height: data[BOX_HEIGHT],
+            stride: stride(data),
+            records,
+        }
     }
 
-    /// Width and height of the box that holds every glyph.
     pub(crate) fn size(&self) -> (u32, u32) {
-        (self.0[BOX_WIDTH].into(), self.0[BOX_HEIGHT].into())
+        (self.width.into(), self.height.into())
     }
 
     fn glyph(&self, character: char) -> Option<Glyph> {
-        let code = u8::try_from(character).ok()?;
-        let letters = match code {
-            b'a'.. => Some(LOWER_CASE),
-            b'A'.. => Some(UPPER_CASE),
-            _ => None,
+        let index = (character as usize).checked_sub(FIRST as usize)?;
+        let record = self.records.get(index * self.stride..)?;
+        let &[width, height, left, bottom, advance, ref bitmap @ ..] = record else {
+            return None;
         };
-        let mut at = HEADER
-            + letters.map_or(0, |start| {
-                usize::from(u16::from_be_bytes([self.0[start], self.0[start + 1]]))
-            });
-        // A record: character, its length in bytes (0 ends the list), glyph.
-        while self.0[at + 1] == 0 || self.0[at] != code {
-            match self.0[at + 1] {
-                0 => return None,
-                length => at += usize::from(length),
-            }
-        }
-        let mut bitmap = Bits {
-            data: self.0[at + 2..].iter(),
-            loaded: 0,
-            count: 0,
-        };
-        let [width, height, left, bottom, advance] = FIELD_BITS.map(|field| {
-            let bits = self.0[field];
-            // The last three are signed: half their range below zero.
-            let zero = if field < FIELD_BITS[2] {
-                0
-            } else {
-                1 << (bits - 1)
-            };
-            bitmap.read(bits) - zero
-        });
-        Some(Glyph {
-            width,
-            height,
-            left,
-            bottom,
-            advance,
+        (advance != 0).then_some(Glyph {
+            width: width.into(),
+            height: height.into(),
+            left: left as i8 as i32,
+            bottom: bottom as i8 as i32,
+            advance: advance as i8 as i32,
             bitmap,
         })
     }
@@ -155,7 +196,7 @@ impl Font {
     ) -> i32 {
         let mut pen = position.x + self.offset(text, alignment);
         let mut end = None;
-        for mut glyph in text.chars().filter_map(|character| self.glyph(character)) {
+        for glyph in text.chars().filter_map(|character| self.glyph(character)) {
             let left = pen + glyph.left;
             pen += glyph.advance;
             if glyph.width == 0 || glyph.height == 0 {
@@ -163,33 +204,23 @@ impl Font {
             }
             end = end.max(Some(left + glyph.width));
             let top = position.y - glyph.bottom - glyph.height;
-            let (mut x, mut y) = (0, 0);
-            'glyph: loop {
-                let [background, foreground] =
-                    RUN_BITS.map(|field| glyph.bitmap.read(self.0[field]));
-                // The pair of runs, repeated while a 1 follows.
-                loop {
-                    x += background;
-                    let mut rest = foreground;
-                    loop {
-                        while x >= glyph.width {
-                            x -= glyph.width;
-                            y += 1;
-                        }
-                        if y >= glyph.height {
-                            break 'glyph;
-                        }
-                        if rest == 0 {
-                            break;
-                        }
-                        let length = rest.min(glyph.width - x);
-                        run(Point::new(left + x, top + y), length as u32);
-                        x += length;
-                        rest -= length;
-                    }
-                    if glyph.bitmap.read(1) == 0 {
-                        break;
-                    }
+            let mask = (1_u32 << glyph.width) - 1;
+            let mut bitmap = glyph.bitmap;
+            for y in 0..glyph.height {
+                let Some(bytes) = bitmap.first_chunk::<4>() else {
+                    break;
+                };
+                let mut row = u32::from_le_bytes(*bytes) & mask;
+                bitmap = &bitmap[row_bytes(self.width)..];
+                let mut x = left;
+                while row != 0 {
+                    let skip = row.trailing_zeros();
+                    row >>= skip;
+                    x += skip as i32;
+                    let length = row.trailing_ones();
+                    run(Point::new(x, top + y), length);
+                    row >>= length;
+                    x += length as i32;
                 }
             }
         }
@@ -226,9 +257,8 @@ mod tests {
         }
     }
 
-    fn check<F: u8g2_fonts::Font<FontDataType = &'static [u8]>>() {
+    fn check<F: u8g2_fonts::Font<FontDataType = &'static [u8]>>(font: &Font) {
         let expected = FontRenderer::new::<F>().with_ignore_unknown_chars(true);
-        let font = Font::new::<F>();
         let size = expected
             .get_font_bounding_box(VerticalPosition::Baseline)
             .size;
@@ -283,12 +313,12 @@ mod tests {
 
     #[test]
     fn same_pixels_as_u8g2_fonts() {
-        check::<fonts::u8g2_font_inb19_mn>();
-        check::<fonts::u8g2_font_inb27_mn>();
-        check::<fonts::u8g2_font_t0_16b_mr>();
-        check::<fonts::u8g2_font_t0_14b_mr>();
-        check::<fonts::u8g2_font_6x13_mr>();
-        check::<fonts::u8g2_font_profont12_mr>();
-        check::<fonts::u8g2_font_NokiaSmallPlain_tr>();
+        check::<fonts::u8g2_font_inb19_mn>(&crate::READING);
+        check::<fonts::u8g2_font_inb27_mn>(&crate::POWER);
+        check::<fonts::u8g2_font_t0_16b_mr>(&crate::BOLD);
+        check::<fonts::u8g2_font_t0_14b_mr>(&crate::ROW);
+        check::<fonts::u8g2_font_6x13_mr>(&crate::GRAPH_VALUES);
+        check::<fonts::u8g2_font_profont12_mr>(&crate::PLAIN);
+        check::<fonts::u8g2_font_NokiaSmallPlain_tr>(&crate::SMALL);
     }
 }

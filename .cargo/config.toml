@@ -2,9 +2,7 @@
 [alias]
 fw = "build --release -p firmware --target thumbv7em-none-eabihf"
 
-# Size: the release profile's `opt-level = "z"` still leaves LLVM's thresholds
-# made for speed. Together these free about 11 KB of flash, and drawing takes
-# as long as before. They only switch off or tune standard passes.
+# Tune LLVM for both linked flash and the size of the compressed installer.
 [target.thumbv7em-none-eabihf]
 rustflags = [
     # Copies loads into other paths to save one: 4.4 KB, no measurable gain.
@@ -15,7 +13,9 @@ rustflags = [
     "-Cllvm-args=--disable-post-ra",
     "-Cllvm-args=--disable-machine-licm",
     "-Cllvm-args=--enable-loop-header-duplication-at-minsize",
-    "-Cllvm-args=--sink-common-insts",
     "-Cllvm-args=--jump-threading-threshold=2",
     "-Cllvm-args=--tail-merge-size=2",
+    # Repeated instructions compress better than calls to outlined helpers.
+    # This trades about 7 KiB of linked code for 3.6 KiB less in the installer.
+    "-Cllvm-args=--enable-machine-outliner=never",
 ]

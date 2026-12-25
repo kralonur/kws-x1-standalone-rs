@@ -28,6 +28,10 @@ fn main() -> std::io::Result<()> {
     // Keep one of each identical functions, which frees over 1 KB. The linker does this
     // only within an output section, so nothing moves from main to upper flash.
     println!("cargo:rustc-link-arg-bin=firmware=--icf=all");
+    // Cluster similar sections within each flash region so their matches
+    // stay in the compressor's 64 KiB dictionary. Leave RAM order alone.
+    println!("cargo:rustc-link-arg-bin=firmware=--bp-compression-sort-section=.text.*");
+    println!("cargo:rustc-link-arg-bin=firmware=--bp-compression-sort-section=.rodata.*");
     println!("cargo:rerun-if-changed=build.rs");
     Ok(())
 }

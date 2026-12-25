@@ -39,8 +39,10 @@ pub struct Packed {
 
 /// Marks the unpacker's record for `firmware-pack`; random, unique.
 pub const PACKED_MAGIC: [u32; 2] = [0x554e_504b, 0x6a09_e667];
-/// An unfilled record field.
-pub const PACKED_UNSET: u32 = u32::MAX;
+/// Unfilled fields identify the BL + B.W filter to the packer. Older
+/// unpackers used all ones for the BL-only filter. Mismatched builds fail
+/// to find the placeholder, without changing the installed record or USB ABI.
+pub const PACKED_UNSET: u32 = u32::from_le_bytes(*b"BW01");
 /// `upper.packed` of a USB install image: the region arrives over USB.
 pub const UPPER_OVER_USB: u32 = 1 << 31;
 /// Inflated output is handed over in flash-sector chunks.
@@ -59,71 +61,50 @@ pub struct Chunk<'a> {
     pub consumed: usize,
 }
 
-/// ARMv7-M Thumb-2 32-bit `BL` instruction fields (ARMv7-M ARM A7.7.18, T1):
-/// first halfword `11110 : S : imm10`, second `11 : J1 : 1 : J2 : imm11`,
-/// encoding a 24-bit halfword displacement `S : I1 : I2 : imm10 : imm11`
-/// where `I1 = !(J1 ^ S)` and `I2 = !(J2 ^ S)`.
-const BL_HW1_MASK: u16 = 0xf800;
-const BL_HW1_PREFIX: u16 = 0xf000;
-const BL_HW2_MASK: u16 = 0xd000;
-const BL_HW2_PREFIX: u16 = 0xd000;
-const BL_S_SHIFT: u32 = 10;
-const BL_J1_SHIFT: u32 = 13;
-const BL_J2_SHIFT: u32 = 11;
-const BL_IMM10_MASK: u16 = 0x03ff;
-const BL_IMM11_MASK: u16 = 0x07ff;
-const BL_S_BIT: u32 = 23;
-const BL_I1_BIT: u32 = 22;
-const BL_I2_BIT: u32 = 21;
-const BL_IMM10_BIT: u32 = 11;
-const BL_OFFSET_MASK: u32 = 0x00ff_ffff;
+// Thumb-2 wide instructions start with 11101, 11110 or 11111 (ARMv7-M
+// ARM A5.1). For BL T1 and B T4 with both J bits set, the two low
+// 11-bit fields together hold a signed halfword offset. Bit 14 of the
+// second halfword selects BL vs B.W; the suffix mask leaves it intact.
+const WIDE_PREFIX: u16 = 0xe800;
+const BRANCH_PREFIX: u16 = 0xf000;
+const BRANCH_SUFFIX: u16 = 0xb800;
+const FIELD_BITS: u32 = 11;
+const FIELD_MASK: u16 = (1 << FIELD_BITS) - 1;
 
-/// Convert Thumb-2 `BL` relative displacements within each sector chunk to
-/// absolute halfword targets (`encode = true`) or back (`encode = false`).
+/// Normalize nearby BL and unconditional B.W offsets within each sector.
+/// Add the instruction's region offset modulo 2^22 and store the low field
+/// first for compression. The inverse reverses the fields and subtracts.
+/// The unchanged prefix and suffix ensure identical scanning through data.
 pub fn filter_thumb_bl(bytes: &mut [u8], base_offset: usize, encode: bool) {
     for (index, sector) in bytes.chunks_mut(CHUNK_BYTES).enumerate() {
         let sector_offset = base_offset + index * CHUNK_BYTES;
-        let mut at = 0;
-        while at + 4 <= sector.len() {
-            let hw1 = u16::from_le_bytes([sector[at], sector[at + 1]]);
-            let hw2 = u16::from_le_bytes([sector[at + 2], sector[at + 3]]);
-            if hw1 & BL_HW1_MASK == BL_HW1_PREFIX && hw2 & BL_HW2_MASK == BL_HW2_PREFIX {
-                let s = u32::from((hw1 >> BL_S_SHIFT) & 1);
-                let j1 = u32::from((hw2 >> BL_J1_SHIFT) & 1);
-                let j2 = u32::from((hw2 >> BL_J2_SHIFT) & 1);
-                let i1 = (j1 ^ s) ^ 1;
-                let i2 = (j2 ^ s) ^ 1;
-                let imm10 = u32::from(hw1 & BL_IMM10_MASK);
-                let imm11 = u32::from(hw2 & BL_IMM11_MASK);
-                let raw = (s << BL_S_BIT)
-                    | (i1 << BL_I1_BIT)
-                    | (i2 << BL_I2_BIT)
-                    | (imm10 << BL_IMM10_BIT)
-                    | imm11;
-                let pc = ((sector_offset + at) / 2) as u32;
-                let converted = if encode {
-                    raw.wrapping_add(pc)
+        let mut remaining = sector;
+        let mut pc = (sector_offset / 2) as u32;
+        while let Some(word) = remaining.first_chunk_mut::<4>() {
+            let first = u16::from_le_bytes([word[0], word[1]]);
+            let second = u16::from_le_bytes([word[2], word[3]]);
+            if first & !FIELD_MASK == BRANCH_PREFIX && second & BRANCH_SUFFIX == BRANCH_SUFFIX {
+                let (hi, lo) = if encode {
+                    (first, second)
                 } else {
-                    raw.wrapping_sub(pc)
-                } & BL_OFFSET_MASK;
-                let s = (converted >> BL_S_BIT) & 1;
-                let i1 = (converted >> BL_I1_BIT) & 1;
-                let i2 = (converted >> BL_I2_BIT) & 1;
-                let j1 = (i1 ^ s) ^ 1;
-                let j2 = (i2 ^ s) ^ 1;
-                let out1 = BL_HW1_PREFIX
-                    | ((s as u16) << BL_S_SHIFT)
-                    | (((converted >> BL_IMM10_BIT) as u16) & BL_IMM10_MASK);
-                let out2 = BL_HW2_PREFIX
-                    | ((j1 as u16) << BL_J1_SHIFT)
-                    | ((j2 as u16) << BL_J2_SHIFT)
-                    | ((converted as u16) & BL_IMM11_MASK);
-                sector[at..at + 2].copy_from_slice(&out1.to_le_bytes());
-                sector[at + 2..at + 4].copy_from_slice(&out2.to_le_bytes());
-                at += 4;
-            } else {
-                at += 2;
+                    (second, first)
+                };
+                let offset =
+                    (u32::from(hi & FIELD_MASK) << FIELD_BITS) | u32::from(lo & FIELD_MASK);
+                let converted = if encode {
+                    offset.wrapping_add(pc)
+                } else {
+                    offset.wrapping_sub(pc)
+                };
+                let hi = (converted >> FIELD_BITS) as u16 & FIELD_MASK;
+                let lo = converted as u16 & FIELD_MASK;
+                let (a, b) = if encode { (lo, hi) } else { (hi, lo) };
+                word[..2].copy_from_slice(&(BRANCH_PREFIX | a).to_le_bytes());
+                word[2..].copy_from_slice(&((second & !FIELD_MASK) | b).to_le_bytes());
             }
+            let width = if first >= WIDE_PREFIX { 4 } else { 2 };
+            remaining = &mut remaining[width..];
+            pc += (width / 2) as u32;
         }
     }
 }
@@ -202,6 +183,15 @@ pub fn inflate_sectors(
     window: &mut [u8; WINDOW_BYTES],
     mut sink: impl FnMut(Chunk) -> bool,
 ) -> Result<usize, ImageError> {
+    inflate(stream, window, &mut sink)
+}
+
+// Keep one copy of the decoder loop for verification and both flash regions.
+fn inflate(
+    stream: &[u8],
+    window: &mut [u8; WINDOW_BYTES],
+    sink: &mut dyn FnMut(Chunk) -> bool,
+) -> Result<usize, ImageError> {
     let (sector, arena) = window.split_at_mut(CHUNK_BYTES);
     #[cfg(target_os = "none")]
     let _scope = arena::Scope::new(arena);
@@ -255,6 +245,18 @@ pub fn main_erase_margin(packed: &Packed, chunk_offset: usize, consumed: usize) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wide_branches_to_the_same_target_share_fields_but_keep_the_link_bit() {
+        // BL +1 and B.W -1 (in halfwords) at the start of the second
+        // sector both normalize to 0x1001, stored low field first.
+        let original = [0x00, 0xf0, 0x01, 0xf8, 0xff, 0xf7, 0xff, 0xbf];
+        let mut code = original;
+        filter_thumb_bl(&mut code, CHUNK_BYTES, true);
+        assert_eq!(code, [0x01, 0xf0, 0x02, 0xf8, 0x01, 0xf0, 0x02, 0xb8]);
+        filter_thumb_bl(&mut code, CHUNK_BYTES, false);
+        assert_eq!(code, original);
+    }
 
     #[test]
     fn the_last_sector_cannot_erase_a_byte_the_decoder_still_needs() {
