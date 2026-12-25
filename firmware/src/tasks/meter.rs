@@ -205,6 +205,16 @@ pub async fn meter_task(
     // The overview's power graph samples every read, whatever the page; a
     // reset hold on the graph clears it.
     let mut power_history = History::default();
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    let mut session = firmware_core::lab::Session::default();
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    let mut session_reset = 0;
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    let mut last_key = Instant::now();
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    let mut pending_key = None;
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    let mut key_ms = None;
     #[cfg(not(feature = "charging-logs"))]
     let mut csv = crate::csv_lite::Writer::default();
     #[cfg(not(feature = "charging-logs"))]
@@ -267,6 +277,14 @@ pub async fn meter_task(
 
         // The input task owns debounce/navigation, independently of this frame.
         if let Some(update) = input_updates.try_changed() {
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            {
+                let key = super::KEY_AT.swap(0, Ordering::Relaxed);
+                if key != 0 {
+                    pending_key = Some(key);
+                    last_key = Instant::now();
+                }
+            }
             #[cfg(not(feature = "charging-logs"))]
             if input.csv_toggle != update.csv_toggle {
                 csv.toggle(now.as_millis());
@@ -297,6 +315,10 @@ pub async fn meter_task(
                 input.pressed = update.pressed;
             }
             dirty |= input != update;
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            if update.pressed != 0 || update.page != input.page {
+                last_key = Instant::now();
+            }
             input = update;
             // A fresh QC result supersedes the previous boot's full scan.
             // Keep this invalidation after cancellation too: falling back
@@ -364,7 +386,7 @@ pub async fn meter_task(
         #[cfg(not(feature = "charging-logs"))]
         frozen.update(
             &power_history,
-            input.graph_window,
+            input.graph_source(),
             input.graph_trace,
             inspecting.then_some(input.cursors),
             now.as_millis(),
@@ -375,13 +397,25 @@ pub async fn meter_task(
             super::AUTO_FAST.store(frozen.auto.fast_points() as u16, Ordering::Relaxed);
             super::AUTO_SECONDS.store(frozen.auto.seconds(), Ordering::Relaxed);
         }
-        if input.settings.brightness != brightness {
-            brightness = input.settings.brightness;
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        if input.pressed != 0 {
+            last_key = Instant::now();
+        }
+        let effective = input.settings;
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        let effective = {
+            let mut level = effective;
+            level.brightness = input
+                .lab
+                .config
+                .brightness(level.brightness, last_key.elapsed().as_secs());
+            level
+        };
+        if effective.brightness != brightness {
+            brightness = effective.brightness;
             // The compare is inside the period by construction; on an error
             // the previous level simply stays.
-            backlight
-                .set_compare(backlight_compare(input.settings))
-                .ok();
+            backlight.set_compare(backlight_compare(effective)).ok();
         }
 
         // `tilt_task` owns the sensed orientation (it flipped and reconfigured
@@ -448,22 +482,48 @@ pub async fn meter_task(
                 journal.sample(read_ms, sample.map(|r| (r.mv, r.ma))).await;
                 dirty |= old != journal.message();
             }
+            let history_sample = sample.map(|reading| power_history::Sample {
+                mv: u16::try_from(reading.mv).unwrap_or(u16::MAX),
+                ma: u16::try_from(reading.ma.unsigned_abs()).unwrap_or(u16::MAX),
+                mw: reading.mw(),
+            });
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            {
+                if session_reset != input.lab.reset {
+                    session = Default::default();
+                    session_reset = input.lab.reset;
+                }
+                let was = session.done;
+                session.sample(read_ms, history_sample, input.lab.config, dips.active());
+                if was != session.done {
+                    dirty = true;
+                    last_key = Instant::now();
+                }
+            }
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            let elapsed = energy.totals.elapsed_ms;
             energy.sample(
                 read_ms,
                 sample.map(|reading| (reading.mv, reading.ma)),
                 input.settings.timer_mode,
             );
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            if session.done && input.lab.config.pause {
+                energy.totals.elapsed_ms = elapsed;
+            }
             let automatic = input.graph_window == power_history::GraphWindow::Auto;
-            power_history.sample(
-                read_ms,
-                sample.map(|reading| power_history::Sample {
-                    mv: u16::try_from(reading.mv).unwrap_or(u16::MAX),
-                    ma: u16::try_from(reading.ma.unsigned_abs()).unwrap_or(u16::MAX),
-                    mw: reading.mw(),
-                }),
-            );
+            power_history.sample(read_ms, history_sample);
             #[cfg(not(feature = "charging-logs"))]
             {
+                #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+                if page == Page::Open(button_logic::Open::Dips)
+                    && input.lab.panel == firmware_core::lab::Panel::Events
+                {
+                    super::EVENT_TARGET.store(
+                        session.target(input.lab.event, &power_history),
+                        Ordering::Relaxed,
+                    );
+                }
                 let new_value =
                     graph_readout.update(read_ms, power_history.live(), input.graph_trace);
                 dirty |= new_value
@@ -588,6 +648,18 @@ pub async fn meter_task(
                 }
             }
         }
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        let input = {
+            let mut shown = input;
+            if let Some((id, reference)) = ripple_reading.as_ref().and_then(|r| r.shot)
+                && input.scope.single
+                && id == input.scope.generation
+            {
+                shown.ripple_hold = true;
+                ripple_reference = reference;
+            }
+            shown
+        };
         let secs = now.as_secs() as u32;
         let pulses = PULSES.load(Ordering::Relaxed);
         // A latched bus turns the heartbeat dot red on the meter page.
@@ -655,6 +727,10 @@ pub async fn meter_task(
                     last_raw_i,
                     peaks,
                     power_history: &power_history,
+                    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+                    session: &session,
+                    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+                    key_ms,
                     #[cfg(not(feature = "charging-logs"))]
                     graph_live: graph_readout.sample,
                     #[cfg(not(feature = "charging-logs"))]
@@ -695,11 +771,26 @@ pub async fn meter_task(
             }
             #[cfg(feature = "charging-logs")]
             snapshots.finish(frame, secs);
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            if session.done
+                && (view == View::Overview
+                    || (matches!(view, View::Graph(None))
+                        && now.as_millis().saturating_sub(session.since) < 4000))
+            {
+                ui::lab::alert(canvas, input.lab.config.pause);
+            }
             #[cfg(not(feature = "charging-logs"))]
             csv.overlay(canvas, view == View::Overview, Instant::now().as_millis());
             let frame_start = Instant::now();
             unsafe {
                 panel::flush(fb, current_rotation).await;
+            }
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            {
+                session.frame(Instant::now().as_millis());
+                if let Some(key) = pending_key.take() {
+                    key_ms = Some((Instant::now().as_millis() as u32).wrapping_sub(key));
+                }
             }
             frame_time.add(Instant::now(), frame_start.elapsed().as_millis() as u32);
         }
@@ -716,6 +807,10 @@ struct FrameState<'a> {
     last_raw_i: Option<u16>,
     peaks: ui::Peaks,
     power_history: &'a History,
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    session: &'a firmware_core::lab::Session,
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    key_ms: Option<u32>,
     #[cfg(not(feature = "charging-logs"))]
     graph_live: Option<power_history::Sample>,
     #[cfg(not(feature = "charging-logs"))]
@@ -801,6 +896,17 @@ fn draw_view(
         View::Stats => {
             #[cfg(not(feature = "charging-logs"))]
             if state.page == Page::Open(button_logic::Open::Dips) {
+                #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+                if input.lab.panel != firmware_core::lab::Panel::Dips {
+                    ui::lab::draw(
+                        canvas,
+                        header,
+                        state.session,
+                        input.lab,
+                        super::EVENT_TARGET.load(Ordering::Relaxed) & 0x7fff != 0,
+                    );
+                    return None;
+                }
                 ui::draw_dips(canvas, header, state.dips);
                 return None;
             }
@@ -823,6 +929,9 @@ fn draw_view(
                 state.power_history,
                 ui::GraphView {
                     trace: input.graph_trace,
+                    #[cfg(not(feature = "charging-logs"))]
+                    window: input.graph_source(),
+                    #[cfg(feature = "charging-logs")]
                     window: input.graph_window,
                     focus,
                     reset_hold: input.reset_hold,
@@ -853,7 +962,11 @@ fn draw_view(
             None
         }
         View::Ripple => {
-            ui::draw_ripple(
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            let draw = ui::draw_configured;
+            #[cfg(not(all(feature = "instruments", not(feature = "charging-logs"))))]
+            let draw = ui::draw_ripple;
+            draw(
                 canvas,
                 header,
                 &ui::Ripple {
@@ -874,6 +987,8 @@ fn draw_view(
                         _ => None,
                     },
                 },
+                #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+                input.scope,
             );
             None
         }
@@ -1079,7 +1194,7 @@ fn draw_view(
                     top,
                     scrolling,
                 ),
-                Detail::Charger if cfg!(feature = "pd-only") => ui::draw_detail(
+                Detail::Charger if cfg!(feature = "pd-only") => ui::draw_detail_mode(
                     canvas,
                     header,
                     detail,
@@ -1087,6 +1202,7 @@ fn draw_view(
                         .map(|section| pd::partner_lines(&observation, section)),
                     top,
                     scrolling,
+                    observation.cable_test,
                 ),
                 Detail::Charger => {
                     // The PD offer, Quick Charge, then the rest of
@@ -1202,6 +1318,12 @@ fn draw_view(
                         render::system_lines(counters, bus_failed(), env!("CARGO_PKG_VERSION"))
                             .into_iter()
                             .chain([storage_diag::lines()]);
+                    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+                    let sections = sections.chain([runtime_lines(
+                        state.session.fps,
+                        state.key_ms,
+                        Instant::now().as_secs(),
+                    )]);
                     #[cfg(feature = "charging-logs")]
                     let sections =
                         sections.chain(core::iter::once_with(|| state.journal.system_lines()));
@@ -1214,4 +1336,47 @@ fn draw_view(
             Some((detail, view))
         }
     }
+}
+
+#[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+pub fn runtime_lines(fps: u16, key_ms: Option<u32>, now: u64) -> ui::Lines {
+    use crate::render::{decimal, put};
+    unsafe extern "C" {
+        static __sdata: u8;
+        static __edata: u8;
+        static __sidata: u8;
+        static __supper: u8;
+        static __eupper: u8;
+        static _stack_end: u8;
+    }
+    use core::ptr::addr_of;
+    let data = addr_of!(__sdata) as u32;
+    let flash = (addr_of!(__sidata) as u32 - 0x10000)
+        + (addr_of!(__edata) as u32 - data)
+        + (addr_of!(__eupper) as u32 - addr_of!(__supper) as u32);
+    // The RGB565 framebuffer occupies a separate bank.
+    let ram = addr_of!(_stack_end) as u32 - data + 240 * 135 * 2;
+    let mut r = [[b' '; 24]; 8];
+    put(&mut r[0], b"INSTRUMENTS");
+    put(&mut r[1], b"CPU     MHz");
+    decimal(
+        &mut r[1],
+        4,
+        3,
+        crate::CPU_HZ.load(core::sync::atomic::Ordering::Relaxed) / 1_000_000,
+    );
+    put(&mut r[2], b"UP              s");
+    decimal(&mut r[2], 4, 10, now as u32);
+    put(&mut r[3], b"FPS");
+    decimal(&mut r[3], 4, 3, fps.into());
+    put(&mut r[4], b"STATIC RAM        B");
+    decimal(&mut r[4], 11, 6, ram);
+    put(&mut r[5], b"APP FLASH         B");
+    decimal(&mut r[5], 11, 6, flash);
+    put(&mut r[6], b"KEY-FRAME ---- ms");
+    if let Some(dt) = key_ms {
+        decimal(&mut r[6], 10, 4, dt.min(9999));
+    }
+    put(&mut r[7], b"BASE 0F8635C + COMPACT");
+    r
 }

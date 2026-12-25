@@ -310,9 +310,12 @@ unverified and requires an explicitly approved hardware test.
 **The board also retains a nonstandard cable identity** (`EMARKER` in
 `pd_spr_phy`), as the source firmware did. Only when the meter's own plug sits
 in the charger's receptacle (Rp on both CCs at startup) and the boot runs the
-user-started 5 A cable test is SOP' reception on. The test is the last part
-of the full scan (a long OK on the charger page, above) and ends with Back on
-the charger page. Entering the scan and ending the test, the meter saves the
+user-started 5 A cable test is SOP' reception on. In the full firmware the test is the last part
+of the full scan. In PD-only, only an explicit half-second OK + Left on
+Charger with an active sink offer and direct plug can schedule the test.
+Use the meter with the output disconnected. Back ends the test. In PD-only
+holding OK always requests an ordinary PD scan, including when leaving
+the test. Entering the scan and ending the test, the meter saves the
 next boot's mode, ends the session at its idle contract (the stop path, held
 1 s), and sends Hard Reset Signaling through the PHY's own Hard Reset gate
 (`Session::restart`): the charger cycles VBUS and VCONN and starts over as at

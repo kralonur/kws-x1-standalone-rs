@@ -133,6 +133,15 @@ impl DrawTarget for Canvas {
     type Color = Rgb565;
     type Error = Infallible;
 
+    fn fill_solid(
+        &mut self,
+        area: &embedded_graphics::primitives::Rectangle,
+        rgb: Rgb565,
+    ) -> Result<(), Self::Error> {
+        ui::fill_panel(&mut self.0[..], area, rgb);
+        Ok(())
+    }
+
     fn draw_iter<I: IntoIterator<Item = Pixel<Rgb565>>>(
         &mut self,
         pixels: I,
@@ -1029,4 +1038,32 @@ pub fn snapshot_raws<'a>(chunks: impl Iterator<Item = (usize, &'a [u8])>) -> Vec
         }
     }
     raws
+}
+
+#[test]
+fn solid_rectangles_match_the_reference_pixel_path() {
+    use embedded_graphics::primitives::Rectangle;
+    for (x, y, w, h) in [
+        (0, 0, 240, 135),
+        (0, 0, 0, 120),
+        (20, 13, 7, 0),
+        (239, 134, 1, 1),
+        (-3, -5, 9, 7),
+        (-1, 10, 1, 100),
+        (239, -4, 1, 155),
+        (5, 38, 1, 96),
+        (20, 134, 280, 2),
+        (240, 135, 2, 2),
+        (200, 15, 12, 120),
+        (59, 21, 31, 9),
+    ] {
+        let rect = Rectangle::new(Point::new(x, y), Size::new(w, h));
+        let mut reference = Canvas::new();
+        let mut actual = Canvas::new();
+        reference
+            .draw_iter(rect.points().map(|p| Pixel(p, Rgb565::CYAN)))
+            .unwrap();
+        actual.fill_solid(&rect, Rgb565::CYAN).unwrap();
+        assert_eq!(reference.0, actual.0, "{rect:?}");
+    }
 }

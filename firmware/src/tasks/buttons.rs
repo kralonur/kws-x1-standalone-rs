@@ -15,7 +15,7 @@ use crate::panel::Orientation;
 use crate::tasks::screen_orientation;
 use crate::{
     BUTTON_GAP_MS, BUTTON_STATE, CABLE_ASKED, DETAIL_VIEW, METER_MEAN, ORIENTATION, PD_COMMANDS,
-    QC_STATUS, SETTINGS_SAVE, WindowPeak, latest_observation, qc_drive, settings_store,
+    PD_OBSERVATION, QC_STATUS, SETTINGS_SAVE, WindowPeak, qc_drive, settings_store,
     single_wire_drive,
 };
 
@@ -49,6 +49,7 @@ pub async fn button_task(
     } else {
         Navigation::for_build(Page::default(), saved)
     };
+    navigation.after_charger_boot(requested);
     let input_sender = BUTTON_STATE.sender();
     let mut release = QC_STATUS.anon_receiver();
     let mut orientation_updates = ORIENTATION.anon_receiver();
@@ -75,10 +76,22 @@ pub async fn button_task(
             raw = button_logic::swap_arrows(raw);
         }
         // Selecting needs a sink session that has received the charger's offer.
-        let observation = latest_observation();
-        navigation.set_selectable(observation.spr.is_some() && observation.capabilities.is_some());
-        navigation.set_passthrough(observation.pc13_high == Some(true));
-        navigation.set_cable_test(observation.listen.is_some(), observation.cable_test);
+        let (selectable, pass, listening, testing, silent, settled, switching) = PD_OBSERVATION
+            .lock(|cell| {
+                let obs = cell.borrow();
+                (
+                    obs.spr.is_some() && obs.capabilities.is_some(),
+                    obs.pc13_high == Some(true),
+                    obs.listen.is_some(),
+                    obs.cable_test,
+                    obs.quick_charge && obs.phase == crate::pd::Phase::Hold,
+                    obs.silent_settled,
+                    obs.quick_charge && obs.phase == crate::pd::Phase::Negotiating,
+                )
+            });
+        navigation.set_selectable(selectable);
+        navigation.set_passthrough(pass);
+        navigation.set_cable_test(listening, testing);
         let status = if cfg!(feature = "pd-only") {
             None
         } else {
@@ -94,10 +107,7 @@ pub async fn button_task(
                     | qc_drive::Status::Afc(_, single_wire_drive::Status::Reading)
             )
         );
-        navigation.set_silent(
-            observation.quick_charge && observation.phase == crate::pd::Phase::Hold,
-            observation.silent_settled || reading,
-        );
+        navigation.set_silent(silent, settled || reading);
         if let Some((_, view)) = DETAIL_VIEW.try_get() {
             navigation.set_list_end(view.end);
         }
@@ -168,14 +178,16 @@ pub async fn button_task(
         };
         // Once handed off, don't start another trigger during the voltage
         // checks. A failed restart leaves navigation and snapshots available.
-        let switching =
-            observation.quick_charge && observation.phase == crate::pd::Phase::Negotiating;
         #[cfg(not(feature = "charging-logs"))]
         navigation.set_history_limit(super::HISTORY_LIMIT.load(Ordering::Relaxed));
         #[cfg(not(feature = "charging-logs"))]
         navigation.set_auto_fast(super::AUTO_FAST.load(Ordering::Relaxed));
         #[cfg(not(feature = "charging-logs"))]
         navigation.set_auto_seconds(super::AUTO_SECONDS.load(Ordering::Relaxed));
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        {
+            navigation.event_target = super::EVENT_TARGET.load(Ordering::Relaxed);
+        }
         let (input, command) =
             navigation.update(if restart_pending || switching { 0 } else { raw });
         let command = scan_end.or(command);
@@ -210,9 +222,21 @@ pub async fn button_task(
             });
         }
         input_sender.send_if_modified(|current| {
-            let changed = *current != Some(input);
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            if current
+                .as_ref()
+                .is_some_and(|old| input.pressed & !old.pressed != 0)
+            {
+                super::KEY_AT.store(
+                    embassy_time::Instant::now().as_millis() as u32,
+                    Ordering::Relaxed,
+                );
+            }
+            if current.as_ref() == Some(&input) {
+                return false;
+            }
             *current = Some(input);
-            changed
+            true
         });
         if restart && !cfg!(feature = "pd-only") {
             // Discard any status from before withdrawing the trigger, even

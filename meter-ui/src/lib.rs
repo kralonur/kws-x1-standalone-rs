@@ -18,10 +18,14 @@ mod charger;
 pub mod control_values;
 mod detail;
 mod graph;
+#[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+pub mod lab;
 pub mod logger;
 mod overview;
 mod pd_triggers;
 mod ripple;
+#[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+pub use ripple::draw_configured;
 mod settings;
 pub mod values;
 mod wire_triggers;
@@ -31,6 +35,7 @@ pub use charger::{
 };
 pub use detail::{
     LIST_PITCH, LIST_ROWS, LIST_TOP, Lines, ListView, SCROLLBAR_X, WIDE_COLUMNS, draw_detail,
+    draw_detail_mode,
 };
 #[cfg(not(feature = "charging-logs"))]
 pub use graph::draw_dips;
@@ -654,6 +659,32 @@ pub fn draw_text_run<D: Target>(
         let left = area.top_left.x;
         (left, left + area.size.width as i32)
     })
+}
+
+/// Solid rectangles in a full panel buffer. Clip once and work in the
+/// destination's native colour order. Graph fills are mostly 1px columns.
+pub fn fill_panel<C: Copy>(frame: &mut [C], area: &Rectangle, color: C) {
+    use firmware_core::panel::{HEIGHT as H, WIDTH as W};
+    let axis = |start: i32, len: u32, limit: u16| {
+        let end = start.saturating_add_unsigned(len).min(i32::from(limit));
+        (start.max(0) as usize, end.max(0) as usize)
+    };
+    let (left, right) = axis(area.top_left.x, area.size.width, W);
+    let (top, bottom) = axis(area.top_left.y, area.size.height, H);
+    if left >= right || top >= bottom {
+        return;
+    }
+    let stride = usize::from(W);
+    let rows = &mut frame[top * stride..bottom * stride];
+    if right - left == 1 {
+        for row in rows.chunks_exact_mut(stride) {
+            row[left] = color;
+        }
+    } else {
+        for row in rows.chunks_exact_mut(stride) {
+            row[left..right].fill(color);
+        }
+    }
 }
 
 fn fill<D: Target>(target: &mut D, area: Rectangle, color: Rgb565) {

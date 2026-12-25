@@ -35,6 +35,14 @@ pub enum GraphWindow {
     Hour1,
     Hour2,
     Hour3,
+    // These are trace-local windows. Keep ALL and the ordinary 1 min
+    // average unchanged, even though Detail60 has the same duration.
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    Detail10,
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    Detail30,
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    Detail60,
 }
 
 impl GraphWindow {
@@ -53,8 +61,28 @@ impl GraphWindow {
         Self::Hour3,
     ];
 
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    pub const DETAILS: [Self; 3] = [Self::Detail10, Self::Detail30, Self::Detail60];
+
+    pub const fn is_detail(self) -> bool {
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        {
+            matches!(self, Self::Detail10 | Self::Detail30 | Self::Detail60)
+        }
+        #[cfg(not(all(feature = "instruments", not(feature = "charging-logs"))))]
+        {
+            false
+        }
+    }
+
     pub const fn seconds(self) -> usize {
         match self {
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            Self::Detail10 => 10,
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            Self::Detail30 => 30,
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            Self::Detail60 => 60,
             Self::Sec10 => 10,
             Self::Sec30 => 30,
             Self::Min1 => 60,
@@ -70,13 +98,13 @@ impl GraphWindow {
     }
 
     pub const fn fast(self) -> bool {
-        matches!(self, Self::Sec10 | Self::Sec30)
+        self.is_detail() || matches!(self, Self::Sec10 | Self::Sec30)
     }
 
     pub const fn points(self) -> usize {
         let seconds = self.seconds();
         if matches!(self, Self::Auto) {
-            // Replace the newest 30 averages. Unused slots pad the far left.
+            // Replace the newest 60 averages. Unused slots pad the far left.
             SECONDS + BLOCKS - FAST_SECONDS + FAST
         } else if self.fast() {
             seconds * FAST_HZ
@@ -103,6 +131,12 @@ impl GraphWindow {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Auto => "AUTO",
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            Self::Detail10 => "10s",
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            Self::Detail30 => "30s",
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            Self::Detail60 => "60s",
             Self::Sec10 => "10s",
             Self::Sec30 => "30s",
             Self::Min1 => "1min",
@@ -141,6 +175,32 @@ impl AutoSpan {
 
     pub fn block_start(self) -> usize {
         self.fast_points() + SECONDS - FAST_SECONDS
+    }
+
+    /// Keep the oldest block when its start just precedes the rolling
+    /// three-hour edge. It can still contain a peak inside the window.
+    pub fn plot_points(self, phase: u8) -> usize {
+        if self.width_ms >= HORIZON as u32 * 1000 {
+            self.block_start() + BLOCKS
+        } else {
+            self.lower_bound(self.width_ms + 1, phase)
+        }
+    }
+
+    /// Index of the first bucket starting at or before this instant,
+    /// or the end of the range when even the oldest one starts later.
+    pub fn lower_bound(self, age_ms: u32, phase: u8) -> usize {
+        let mut lo = 0;
+        let mut hi = GraphWindow::Auto.points();
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if self.age_ms(mid, phase) < age_ms {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
     }
 
     pub fn age_ms(self, offset: usize, block_phase: u8) -> u32 {
@@ -401,6 +461,13 @@ impl History {
 
     /// Peaks or averages at the selected resolution, oldest first.
     pub fn recent(&self, window: GraphWindow) -> impl Iterator<Item = Option<Sample>> + '_ {
+        let at = self.reader(window);
+        (0..window.points()).rev().map(at)
+    }
+
+    /// Resolve the ring positions once per frame. Offset zero is the
+    /// newest point. Always preserve gaps inside the selected window.
+    pub fn reader(&self, window: GraphWindow) -> impl Fn(usize) -> Option<Sample> + '_ {
         let count = window.points();
         let newest = (self.fast_tick().unwrap_or(0) % FAST as u64) as usize;
         let (fast, skip) = if window == GraphWindow::Auto {
@@ -412,8 +479,10 @@ impl History {
         };
         let last_second = self.head % SECONDS + SECONDS - 1;
         let last_block = self.head.div_ceil(BLOCK) + BLOCKS - 1;
-        (0..count).map(move |i| {
-            let offset = count - 1 - i;
+        move |offset| {
+            if offset >= count {
+                return None;
+            }
             if offset < fast {
                 return self.at(FAST_BASE + (newest + FAST - offset) % FAST);
             }
@@ -427,9 +496,13 @@ impl History {
                 return None;
             };
             self.at(slot)
-        })
+        }
     }
 
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    pub fn first_timestamp(&self) -> u64 {
+        self.first_ms
+    }
     /// Fixed minute/hour views end at the last completed second.
     pub fn newest_ms(&self, window: GraphWindow) -> u64 {
         if window.fast() || window == GraphWindow::Auto {

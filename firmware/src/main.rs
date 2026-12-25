@@ -291,23 +291,25 @@ impl WindowPeak {
     }
 }
 static PD_IRQ_COUNT: AtomicU32 = AtomicU32::new(0);
-/// Latest PD observation: the PD task sends it, the renderer reads it.
-static PD_OBSERVATION: Watch<CriticalSectionRawMutex, pd::Observation, 1> =
-    Watch::new_with(pd::Observation::new());
+/// Synchronous snapshots only. No task waits for changes to this value.
+/// Keep the same critical section for readers and writers, but let the
+/// button poll copy just its flags instead of cloning an entire PD report.
+static PD_OBSERVATION: embassy_sync::blocking_mutex::Mutex<
+    CriticalSectionRawMutex,
+    core::cell::RefCell<pd::Observation>,
+> = embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new(pd::Observation::new()));
 
 /// Send the PD observation to the renderer without a flash log entry.
 #[inline(never)]
 fn publish_observation(observation: &pd::Observation) {
     #[cfg(any(feature = "pd-boot-diagnostic", feature = "cable-log"))]
     flash_log::note_progress(observation);
-    PD_OBSERVATION.sender().send(*observation);
+    PD_OBSERVATION.lock(|cell| *cell.borrow_mut() = *observation);
 }
 
 /// The last published PD observation.
 fn latest_observation() -> pd::Observation {
-    PD_OBSERVATION
-        .try_get()
-        .unwrap_or_else(pd::Observation::new)
+    PD_OBSERVATION.lock(|cell| *cell.borrow())
 }
 
 /// Store the PD observation for the renderer. `pd-boot-diagnostic` also keeps
@@ -797,6 +799,8 @@ async fn main(spawner: Spawner) {
     // it, so no transfer is in flight while a flash write masks interrupts.
     // The task then waits for `pd_task::STARTED`.
     let pd_input;
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    CPU_HZ.store(clocks.hclk, core::sync::atomic::Ordering::Relaxed);
     let pc13_input;
     unsafe {
         // PC13 input + pull-up, no INTE, as the original firmware configures it.
@@ -1100,3 +1104,6 @@ async fn main(spawner: Spawner) {
             .expect(ONE_SPAWN),
     );
 }
+
+#[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+static CPU_HZ: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);

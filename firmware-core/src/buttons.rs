@@ -564,6 +564,12 @@ pub enum RippleFocus {
     Time,
     Scale,
     Capture,
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    Edge,
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    Level,
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    Single,
     #[cfg(not(feature = "charging-logs"))]
     Average,
     #[cfg(not(feature = "charging-logs"))]
@@ -575,7 +581,16 @@ impl RippleFocus {
         match self {
             Self::Time => Self::Scale,
             Self::Scale => Self::Capture,
+            #[cfg(not(all(feature = "instruments", not(feature = "charging-logs"))))]
             Self::Capture => Self::Time,
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            Self::Capture => Self::Edge,
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            Self::Edge => Self::Level,
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            Self::Level => Self::Single,
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            Self::Single => Self::Time,
             #[cfg(not(feature = "charging-logs"))]
             Self::Average => Self::Peak,
             #[cfg(not(feature = "charging-logs"))]
@@ -1107,10 +1122,17 @@ pub struct Input {
     /// What the graph plots and how far back it reaches; this boot only.
     pub graph_trace: GraphTrace,
     pub graph_window: GraphWindow,
+    /// Swap the ordinary and DETAIL spans on entry/exit. Neither changes the ring.
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    pub other_window: GraphWindow,
     #[cfg(not(feature = "charging-logs"))]
     pub cursors: crate::power_history::Cursors,
     #[cfg(not(feature = "charging-logs"))]
     pub voltage_zoom: bool,
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    pub lab: crate::lab::Controls,
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    pub scope: crate::ripple::Trigger,
     /// Freeze only the ripple waveform/statistics; bus V/A stay live.
     pub ripple_hold: bool,
     #[cfg(not(feature = "charging-logs"))]
@@ -1123,6 +1145,35 @@ pub struct Input {
 }
 
 impl Input {
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    fn select_detail(&mut self, detail: bool) {
+        if self.graph_window.is_detail() != detail {
+            core::mem::swap(&mut self.graph_window, &mut self.other_window);
+            if detail && !self.graph_window.is_detail() {
+                self.graph_window = GraphWindow::Detail60;
+            }
+        }
+    }
+
+    /// The history shortcut can reach even the oldest AUTO samples from
+    /// DETAIL. A/B directly in DETAIL stays on the fast, fixed-width capture.
+    #[cfg(not(feature = "charging-logs"))]
+    pub fn graph_source(&self) -> GraphWindow {
+        if self.graph_window.is_detail()
+            && self.cursors.history.is_some()
+            && matches!(
+                self.page,
+                Page::Open(Open::Graph(
+                    GraphFocus::CursorA | GraphFocus::CursorB | GraphFocus::History
+                ))
+            )
+        {
+            GraphWindow::Auto
+        } else {
+            self.graph_window
+        }
+    }
+
     /// What the Quick Charge trigger asks of the charger now: the active scan
     /// stage, the standalone probe while shown, else the request in force.
     pub fn qc_request(self) -> Option<QcTarget> {
@@ -1181,6 +1232,11 @@ pub struct Navigation<const LOGS: bool = true> {
     log_shortcut: u8,
     snapshot_shortcut: u8,
     help_chord: bool,
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    pub event_target: u32,
+    // Separate the impersonated cable from a routine PD refresh.
+    test_chord: u8,
+    release_after_scan: bool,
     #[cfg(not(feature = "charging-logs"))]
     csv_shortcut: u8,
     #[cfg(not(feature = "charging-logs"))]
@@ -1314,14 +1370,14 @@ impl<const LOGS: bool> Navigation<LOGS> {
     }
 
     /// The meter's plug sits in the charger (`plug_in_charger`), and this
-    /// boot runs the 5 A cable test (`testing`). Then the full scan (a long
-    /// OK on the charger page) ends in the test, and Back there ends it.
+    /// boot runs the 5 A cable test (`testing`). In PD-only the test needs
+    /// an explicit OK + Left. Back ends the test in both builds.
     /// The test keeps the charger page shown (`update`), its tabs level
     /// so OK scrolls it.
     pub fn set_cable_test(&mut self, plug_in_charger: bool, testing: bool) {
         self.plug_in_charger = plug_in_charger;
-        self.cable_test = testing;
-        if testing && !self.input.page.is_charger() {
+        self.cable_test = testing && !self.input.passthrough;
+        if self.cable_test && !self.input.page.is_charger() {
             self.input.page = Page::Tabs(Tab::detail(Detail::Charger));
         }
     }
@@ -1612,8 +1668,18 @@ impl<const LOGS: bool> Navigation<LOGS> {
         (raw & !chord, fired)
     }
 
+    /// Do not treat the original hold across a power cycle as a new scan.
+    pub fn after_charger_boot(&mut self, requested: NextBoot) {
+        self.release_after_scan = cfg!(feature = "pd-only")
+            && matches!(requested, NextBoot::ScanPd | NextBoot::CableTest);
+    }
+
     /// Feed one sample; returns the input state and any PD session request.
     pub fn update(&mut self, raw_pressed: u8) -> (Input, Option<PdCommand>) {
+        if self.release_after_scan {
+            self.release_after_scan = raw_pressed != 0;
+            return (self.input, None);
+        }
         if self.input.scan.is_cancelling_afc() {
             return (self.input, None);
         }
@@ -1622,6 +1688,14 @@ impl<const LOGS: bool> Navigation<LOGS> {
             self.confirm_log_clear(raw_pressed);
             return (self.input, None);
         }
+        let (raw_pressed, test) = if cfg!(feature = "pd-only")
+            && (self.test_chord != 0
+                || page_before.is_charger() && !matches!(page_before, Page::Groups(_)))
+        {
+            self.chord(raw_pressed, OK | LEFT, |nav| &mut nav.test_chord)
+        } else {
+            (raw_pressed, false)
+        };
         // The guide is read-only. Trying a chord must neither record nor
         // advance a page when its buttons are released one at a time.
         let raw_pressed = if matches!(page_before, Page::Settings(SettingsFocus::Shortcuts(_))) {
@@ -1694,6 +1768,21 @@ impl<const LOGS: bool> Navigation<LOGS> {
             self.ok_held = 0;
             self.ok_long = false;
         }
+        // Require an explicit, fresh hold in a live direct-plug sink session.
+        // Never re-arm a test from within the test boot itself.
+        if test
+            && self.input.page.is_charger()
+            && self.plug_in_charger
+            && self.selectable
+            && self.input.settings.next_boot == NextBoot::Normal
+            && !self.cable_test
+            && !self.input.passthrough
+        {
+            self.input
+                .settings
+                .set_next_boot(NextBoot::CableTest, Some(Screen::Charger));
+            command = Some(PdCommand::Restart);
+        }
         if rising & BACK != 0 {
             if self.cable_test && self.input.page.is_charger() {
                 command = Some(PdCommand::Restart);
@@ -1739,6 +1828,10 @@ impl<const LOGS: bool> Navigation<LOGS> {
         }
         // Both views share one acquisition. Keep it frozen across tabs.
         if !matches!(self.input.page.tab(), Some(Tab::Ripple | Tab::Spectrum)) {
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            if self.input.scope.single {
+                self.input.scope.disarm();
+            }
             self.input.ripple_hold = false;
         }
         if self.silent {
@@ -1805,6 +1898,15 @@ impl<const LOGS: bool> Navigation<LOGS> {
         }
         #[cfg(not(feature = "charging-logs"))]
         if self.input.page == Page::Open(Open::Dips) {
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            match self.input.lab.panel {
+                crate::lab::Panel::Dips => {}
+                crate::lab::Panel::Session | crate::lab::Panel::Energy => {
+                    self.input.lab.reset = self.input.lab.reset.wrapping_add(1);
+                    return Some(None);
+                }
+                _ => return Some(None),
+            }
             self.input.dips_reset = self.input.dips_reset.wrapping_add(1);
             return Some(None);
         }
@@ -1816,7 +1918,7 @@ impl<const LOGS: bool> Navigation<LOGS> {
             } else if focus == GraphFocus::History {
                 self.input.page = Page::Open(Open::Graph(GraphFocus::CursorA));
             } else if focus == GraphFocus::CursorA
-                && !self.input.graph_window.resolve(self.auto_seconds).fast()
+                && !self.input.graph_source().resolve(self.auto_seconds).fast()
             {
                 self.input
                     .cursors
@@ -1838,6 +1940,10 @@ impl<const LOGS: bool> Navigation<LOGS> {
         // Open ripple: back to the default timebase, auto scale and live.
         if let Page::Open(Open::Ripple(_)) = self.input.page {
             let input = &mut self.input;
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            {
+                input.scope = crate::ripple::Trigger::default();
+            }
             input.ripple_timebase = RippleTimebase::default();
             input.ripple_scale = RippleScale::default();
             input.ripple_hold = false;
@@ -1909,23 +2015,18 @@ impl<const LOGS: bool> Navigation<LOGS> {
             }
             Detail::Cable => Some(Some(PdCommand::QueryCable)),
             Detail::Charger if self.input.passthrough => Some(None),
-            Detail::Charger if self.cable_test => Some(Some(PdCommand::QueryEpr)),
             Detail::Charger if cfg!(feature = "pd-only") => {
                 if !self.selectable {
                     return Some(None);
                 }
-                // Same one-shot PD continuation and 5 A guards as the final
-                // phase of a full scan, with no silent restart or wire probes.
-                let boot = if self.plug_in_charger {
-                    NextBoot::CableTest
-                } else {
-                    NextBoot::ScanPd
-                };
+                // A refresh always returns to an ordinary, navigable PD session.
+                // This also drops a previous 5 A identity via the normal restart.
                 self.input
                     .settings
-                    .set_next_boot(boot, Some(Screen::Charger));
+                    .set_next_boot(NextBoot::ScanPd, Some(Screen::Charger));
                 Some(Some(PdCommand::Restart))
             }
+            Detail::Charger if self.cable_test => Some(Some(PdCommand::QueryEpr)),
             // The full scan: Quick Charge first, with PD silent (a charger
             // ignores it under a PD contract), then PD again with its EPR
             // offer, ending here.
@@ -1944,6 +2045,11 @@ impl<const LOGS: bool> Navigation<LOGS> {
     }
 
     fn back(&mut self) {
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        if self.input.page == Page::Open(Open::Dips) && self.input.lab.edit != 0 {
+            self.input.lab.edit = 0;
+            return;
+        }
         self.input.page = match self.input.page {
             Page::Groups(Tab::Overview) => Page::Settings(SettingsFocus::default()),
             Page::Groups(_) | Page::Settings(SettingsFocus::Row(_)) => Page::default(),
@@ -2084,8 +2190,26 @@ impl<const LOGS: bool> Navigation<LOGS> {
             #[cfg(not(feature = "charging-logs"))]
             Page::Open(Open::Ripple(RippleFocus::Peak)) => input.fft.hold = !input.fft.hold,
             #[cfg(not(feature = "charging-logs"))]
-            Page::Open(Open::Dips) => {}
+            Page::Open(Open::Dips) => {
+                #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+                if !repeat || input.lab.panel == crate::lab::Panel::Events && input.lab.edit != 0 {
+                    input.lab.step(forward, (self.event_target >> 24) as u8);
+                }
+            }
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            Page::Open(Open::Ripple(
+                focus @ (RippleFocus::Edge | RippleFocus::Level | RippleFocus::Single),
+            )) => {
+                if !repeat || *focus == RippleFocus::Level {
+                    input.scope.change(*focus, forward);
+                    input.ripple_hold = false;
+                }
+            }
             Page::Open(Open::Ripple(RippleFocus::Time)) => {
+                #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+                {
+                    input.scope.disarm();
+                }
                 let all = RippleTimebase::ALL;
                 let index = all
                     .iter()
@@ -2103,6 +2227,12 @@ impl<const LOGS: bool> Navigation<LOGS> {
                 input.ripple_scale = cycle(&all, index, forward);
             }
             Page::Open(Open::Ripple(RippleFocus::Capture)) => {
+                #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+                if input.scope.single {
+                    input.scope.disarm();
+                    input.ripple_hold = false;
+                    return None;
+                }
                 input.ripple_hold = !input.ripple_hold;
             }
             #[cfg(not(feature = "charging-logs"))]
@@ -2117,7 +2247,7 @@ impl<const LOGS: bool> Navigation<LOGS> {
             )) => {
                 let second = *focus == GraphFocus::CursorB;
                 if input.cursors.history.is_some() {
-                    let fast = if input.graph_window == GraphWindow::Auto {
+                    let fast = if input.graph_source() == GraphWindow::Auto {
                         self.auto_fast
                     } else {
                         0
@@ -2129,7 +2259,7 @@ impl<const LOGS: bool> Navigation<LOGS> {
                     input
                         .cursors
                         .move_by(input.graph_window, second, forward, repeat);
-                    if input.graph_window == GraphWindow::Auto {
+                    if input.graph_window == GraphWindow::Auto || input.graph_window.is_detail() {
                         input.cursors.a = input.cursors.a.min(self.history_limit);
                         input.cursors.b = input.cursors.b.min(self.history_limit);
                     }
@@ -2138,16 +2268,35 @@ impl<const LOGS: bool> Navigation<LOGS> {
             #[cfg(not(feature = "charging-logs"))]
             Page::Open(Open::Graph(GraphFocus::Trace)) => {
                 let choices = [
-                    (GraphTrace::Power, false),
-                    (GraphTrace::Voltage, false),
-                    (GraphTrace::Voltage, true),
-                    (GraphTrace::Current, false),
+                    (GraphTrace::Power, false, false),
+                    (GraphTrace::Voltage, false, false),
+                    (GraphTrace::Voltage, true, false),
+                    (GraphTrace::Current, false, false),
+                    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+                    (GraphTrace::Current, true, false),
+                    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+                    (GraphTrace::Power, true, false),
+                    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+                    (GraphTrace::Voltage, true, true),
+                    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+                    (GraphTrace::Current, true, true),
+                    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+                    (GraphTrace::Power, true, true),
                 ];
+                let current = (
+                    input.graph_trace,
+                    input.voltage_zoom,
+                    input.graph_window.is_detail(),
+                );
                 let index = choices
                     .iter()
-                    .position(|choice| *choice == (input.graph_trace, input.voltage_zoom))
+                    .position(|choice| *choice == current)
                     .unwrap_or_default();
-                (input.graph_trace, input.voltage_zoom) = cycle(&choices, index, forward);
+                let next = cycle(&choices, index, forward);
+                input.graph_trace = next.0;
+                input.voltage_zoom = next.1;
+                #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+                input.select_detail(next.2);
             }
             #[cfg(feature = "charging-logs")]
             Page::Open(Open::Graph(GraphFocus::Trace)) => {
@@ -2159,12 +2308,18 @@ impl<const LOGS: bool> Navigation<LOGS> {
                 input.graph_trace = cycle(&all, index, forward);
             }
             Page::Open(Open::Graph(GraphFocus::Window)) => {
-                let all = GraphWindow::ALL;
+                let all = &GraphWindow::ALL[..];
+                #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+                let all = if input.graph_window.is_detail() {
+                    &GraphWindow::DETAILS[..]
+                } else {
+                    all
+                };
                 let index = all
                     .iter()
                     .position(|w| *w == input.graph_window)
                     .unwrap_or(0);
-                input.graph_window = cycle(&all, index, forward);
+                input.graph_window = cycle(all, index, forward);
             }
             Page::Open(Open::Pps(PpsFocus::Voltage)) => {
                 let step = if repeat { PPS_MV_REPEAT } else { PPS_MV_STEP };
@@ -2187,7 +2342,50 @@ impl<const LOGS: bool> Navigation<LOGS> {
         let (page, command) = match input.page {
             Page::Groups(tab) => (Page::Tabs(tab), None),
             #[cfg(not(feature = "charging-logs"))]
-            Page::Tabs(Tab::Stats) => (Page::Open(Open::Dips), None),
+            Page::Tabs(Tab::Stats) => {
+                #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+                {
+                    input.lab.panel = crate::lab::Panel::Dips;
+                    input.lab.edit = 0;
+                }
+                (Page::Open(Open::Dips), None)
+            }
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            page @ Page::Open(Open::Dips) if input.lab.panel == crate::lab::Panel::Settings => {
+                input.lab.edit = (input.lab.edit + 1) % 6;
+                (page, None)
+            }
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            page @ Page::Open(Open::Dips) if input.lab.panel == crate::lab::Panel::Events => {
+                let t = self.event_target;
+                if input.lab.edit == 0 {
+                    input.lab.edit = 1;
+                    input.lab.event = 0;
+                    (page, None)
+                } else if (t >> 16) as u8 != input.lab.event || t & 0x7fff == 0 {
+                    (page, None)
+                } else {
+                    let pos = (t & 0x7fff) as u16 - 1;
+                    input.graph_trace = if t & 0x8000 != 0 {
+                        GraphTrace::Current
+                    } else {
+                        GraphTrace::Voltage
+                    };
+                    input.voltage_zoom = false;
+                    input.select_detail(false);
+                    input.graph_window = GraphWindow::Auto;
+                    input.cursors.start();
+                    input.cursors.a = pos;
+                    input.cursors.b = pos;
+                    input.cursors.history = Some(if pos < 290 {
+                        GraphWindow::Sec10
+                    } else {
+                        GraphWindow::Min1
+                    });
+                    input.lab.edit = 0;
+                    (Page::Open(Open::Graph(GraphFocus::CursorA)), None)
+                }
+            }
             #[cfg(not(feature = "charging-logs"))]
             Page::Open(Open::Dips) => (Page::Tabs(Tab::Stats), None),
             #[cfg(feature = "charging-logs")]

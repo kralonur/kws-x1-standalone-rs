@@ -25,6 +25,21 @@ pub struct Ripple<'a> {
 /// Estimated voltage scale and nominal clock-derived timebase, not calibration.
 #[inline(never)]
 pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple<'_>) {
+    draw_configured(
+        target,
+        header,
+        page,
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        Default::default(),
+    )
+}
+pub fn draw_configured<D: Target>(
+    target: &mut D,
+    header: &Header<'_>,
+    page: &Ripple<'_>,
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    trigger: firmware_core::ripple::Trigger,
+) {
     use firmware_core::lines::REFERENCE_MV;
     use firmware_core::ripple::{HORIZONTAL_DIVISIONS, Scale, VERTICAL_DIVISIONS};
     use firmware_core::spectrum::{self, FULL_HEIGHT};
@@ -106,7 +121,16 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
             },
         );
     }
-    let capture = setting(if page.hold { "HOLD" } else { "RUN" }, RippleFocus::Capture);
+    let capture = if page.hold { "HOLD" } else { "RUN" };
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    let capture = if trigger.single && page.hold {
+        "SHOT"
+    } else if trigger.single {
+        "ARM"
+    } else {
+        capture
+    };
+    let capture = setting(capture, RippleFocus::Capture);
     if page.spectrum {
         let value_y = 35;
         let rms = normalized.and_then(|(r, reference)| r.rms_tenths_mv(reference, REFERENCE_MV));
@@ -225,6 +249,32 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
             (None, _) => Label::starting(b"RAW AUTO"),
         };
         let scale = setting(scale.as_str(), RippleFocus::Scale);
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        let scale = if matches!(
+            page.focus,
+            Some(RippleFocus::Edge | RippleFocus::Level | RippleFocus::Single)
+        ) {
+            use firmware_core::ripple::Edge;
+            let name = match trigger.edge {
+                Edge::Auto => "AUTO",
+                Edge::Rise => "RISE",
+                Edge::Fall => "FALL",
+            };
+            let mut s = setting(name, RippleFocus::Edge);
+            if trigger.edge != Edge::Auto {
+                let level = Label::starting(if trigger.mv < 0 { b"-" } else { b"+" })
+                    .fixed(u32::from(trigger.mv.unsigned_abs()), 0)
+                    .push(b"mV");
+                s = s.push(b" ").push(
+                    setting(level.as_str(), RippleFocus::Level)
+                        .as_str()
+                        .as_bytes(),
+                );
+            }
+            s
+        } else {
+            scale
+        };
         // ASCII `us` is microseconds; `~` marks a nominal, unmeasured timebase.
         let timebase = match sampling {
             Some(_) => Label::starting(b"~")
@@ -273,7 +323,16 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
                     Some(RippleFocus::Average | RippleFocus::Peak) => "",
                     Some(RippleFocus::Time) => "< > time  OK scale  hold OK reset",
                     Some(RippleFocus::Scale) => "< > scale  OK run/hold  hold OK reset",
+                    #[cfg(not(all(feature = "instruments", not(feature = "charging-logs"))))]
                     Some(RippleFocus::Capture) => "< > run/hold  OK time  hold OK reset",
+                    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+                    Some(RippleFocus::Capture) => "< > run hold  OK edge",
+                    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+                    Some(RippleFocus::Edge) => "< > edge   OK level",
+                    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+                    Some(RippleFocus::Level) => "< > mV vs mean  OK single",
+                    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+                    Some(RippleFocus::Single) => "< live   > arm   OK time",
                 },
             );
         }

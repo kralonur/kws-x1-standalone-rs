@@ -5,7 +5,7 @@ use embassy_time::{Duration, Timer};
 use firmware_core::buttons::View;
 use firmware_core::ripple::{
     LIVE_PERIOD_MS, MIN_SAMPLE_CYCLES, PeakHistory, Reading, SAMPLE_COUNT, Sampling, Timebase,
-    analyze, widen_eight_bit,
+    analyze_triggered, widen_eight_bit,
 };
 #[cfg(feature = "charging-logs")]
 use firmware_core::spectrum::Spectrum;
@@ -58,6 +58,8 @@ pub async unsafe fn new() -> Result<Adc1, CaptureError> {
 #[embassy_executor::task]
 pub async fn run(mut adc: Option<Adc1>, clock_hz: u32) {
     let sender = crate::RIPPLE.sender();
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    let mut latched = None;
     let mut samples = [0u16; SAMPLE_COUNT];
     // The spectrum's working buffer, kept with the task rather than on the
     // stack.
@@ -79,6 +81,14 @@ pub async fn run(mut adc: Option<Adc1>, clock_hz: u32) {
         } else {
             IDLE_PERIOD
         });
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        if let Some(active) = live {
+            if active.scope.single && latched == Some(active.scope.generation) {
+                next.await;
+                continue;
+            }
+            latched = None;
+        }
         match live {
             Some(input) => {
                 // Peaks at another sample rate are not comparable.
@@ -87,25 +97,35 @@ pub async fn run(mut adc: Option<Adc1>, clock_hz: u32) {
                     history.clear();
                 }
                 let reading = match (adc.as_mut(), timebase.sampling(clock_hz)) {
-                    (Some(adc), Some(sampling)) => {
-                        capture(adc, &mut samples, &mut sample_cycles, timebase, sampling)
-                            .await
-                            .map(|mut reading| {
-                                history.add(&mut reading);
-                                #[cfg(feature = "charging-logs")]
-                                {
-                                    reading.spectrum = Spectrum::new(&samples, &mut scratch);
-                                }
-                                #[cfg(not(feature = "charging-logs"))]
-                                {
-                                    reading.spectrum =
-                                        fft.capture(&samples, &mut scratch, timebase, input.fft);
-                                }
-                                reading
-                            })
-                    }
+                    (Some(adc), Some(sampling)) => capture(
+                        adc,
+                        &mut samples,
+                        &mut sample_cycles,
+                        timebase,
+                        sampling,
+                        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+                        input.scope,
+                    )
+                    .await
+                    .map(|mut reading| {
+                        history.add(&mut reading);
+                        #[cfg(feature = "charging-logs")]
+                        {
+                            reading.spectrum = Spectrum::new(&samples, &mut scratch);
+                        }
+                        #[cfg(not(feature = "charging-logs"))]
+                        {
+                            reading.spectrum =
+                                fft.capture(&samples, &mut scratch, timebase, input.fft);
+                        }
+                        reading
+                    }),
                     _ => None,
                 };
+                #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+                if let Some((id, _)) = reading.as_ref().and_then(|r| r.shot) {
+                    latched = Some(id);
+                }
                 sender.send(reading);
             }
             // A smoothed readout restarts with the next live capture.
@@ -122,6 +142,8 @@ async fn capture(
     sample_cycles: &mut (u8, bool),
     timebase: Timebase,
     sampling: Sampling,
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    config: firmware_core::ripple::Trigger,
 ) -> Option<Reading> {
     let wanted = (sampling.sample_cycles, sampling.eight_bit);
     if *sample_cycles != wanted {
@@ -145,5 +167,13 @@ async fn capture(
     if sampling.eight_bit {
         widen_eight_bit(samples);
     }
-    Some(analyze(samples, timebase, sampling.window))
+    Some(analyze_triggered(
+        samples,
+        timebase,
+        sampling.window,
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        config,
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        crate::ADC_REFERENCE.try_get().flatten(),
+    ))
 }

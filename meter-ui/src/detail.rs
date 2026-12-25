@@ -124,6 +124,7 @@ impl DetailState {
         header: &Header<'_>,
         page: Detail,
         scrolling: bool,
+        test: bool,
     ) -> ListView {
         self.view.end = self.rows.saturating_sub(LIST_ROWS);
         // Only the sink's PD session page scans; passthrough only listens.
@@ -145,6 +146,8 @@ impl DetailState {
             target,
             header,
             match (scrolling, self.view.end > 0) {
+                (true, _) if test => "5A  < > scroll  BACK exit",
+                (false, _) if test => "5A  OK scroll  BACK exit",
                 (true, _) => "< > scroll  OK done",
                 (false, true) => match page {
                     Detail::Charger => "OK scroll  hold OK scan",
@@ -172,6 +175,20 @@ pub fn draw_detail<D: Target, const WIDTH: usize>(
     sections: &mut dyn Iterator<Item = [[u8; WIDTH]; 8]>,
     top: u16,
     scrolling: bool,
+) -> ListView {
+    draw_detail_mode(target, header, page, sections, top, scrolling, false)
+}
+
+/// In the locked test boot the exit key must stay visible on every row.
+#[inline(never)]
+pub fn draw_detail_mode<D: Target, const WIDTH: usize>(
+    target: &mut D,
+    header: &Header<'_>,
+    page: Detail,
+    sections: &mut dyn Iterator<Item = [[u8; WIDTH]; 8]>,
+    top: u16,
+    scrolling: bool,
+    cable_test: bool,
 ) -> ListView {
     const { assert!(WIDTH <= WIDE_COLUMNS, "detail rows wider than the screen") };
     let (_, accent) = tab_style(Tab::detail(page), false);
@@ -209,5 +226,5 @@ pub fn draw_detail<D: Target, const WIDTH: usize>(
             state.push_row(target, section as u16, index, line);
         }
     }
-    state.finish(target, header, page, scrolling)
+    state.finish(target, header, page, scrolling, cable_test)
 }

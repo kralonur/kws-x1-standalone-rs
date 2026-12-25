@@ -16,6 +16,8 @@ pub mod dcp;
 pub mod dips;
 pub mod energy;
 pub mod energy_store;
+#[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+pub mod lab;
 /// Application base address in flash (`0x10000`), where the bootloader enters it.
 pub const APP_BASE: u32 = 0x10000;
 pub mod latch;

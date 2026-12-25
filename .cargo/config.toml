@@ -2,3 +2,4 @@
 [alias]
 fw = "build --release -p firmware --target thumbv7em-none-eabihf"
 fw-pd = "build --release -p firmware --target thumbv7em-none-eabihf --features pd-only"
+fw-lab = "build --release -p firmware --target thumbv7em-none-eabihf --features instruments"

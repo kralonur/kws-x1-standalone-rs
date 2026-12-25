@@ -84,6 +84,13 @@ fn ok_moves_focus_and_arrows_change_only_the_focused_setting() {
     assert_eq!(held.ripple_scale, Scale::Mv500);
     assert!(!tap(&mut nav, RIGHT).ripple_hold);
     assert!(tap(&mut nav, RIGHT).ripple_hold);
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    {
+        for focus in [RippleFocus::Edge, RippleFocus::Level, RippleFocus::Single] {
+            assert_eq!(tap(&mut nav, OK).page, Page::Open(Open::Ripple(focus)));
+        }
+        assert!(tap(&mut nav, RIGHT).scope.single);
+    }
     assert_eq!(tap(&mut nav, OK).page, TIME);
     // A held trace would carry the old timebase: a new one runs live.
     let retimed = tap(&mut nav, RIGHT);

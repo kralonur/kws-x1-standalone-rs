@@ -2,6 +2,150 @@
 
 Versión experimental para el KOWSI KWS-X1, basada en el proyecto de [kralonur](https://github.com/kralonur/kws-x1-standalone-rs) con los cambios del fork de Chrislna. No se ha probado en hardware. Conserva una versión que ya te funcione y su flasher.
 
+## COMPACT · revisión de DETAIL
+
+Se mantienen los botones, las escalas, el muestreo y el formato de los
+registros. En INFO > SYSTEM aparece la marca COMPACT.
+
+- EVENTS abre el intervalo que contiene la hora del suceso. Antes, un
+  pico registrado a los 28,95 s podía enviar el cursor a los 29,00 s.
+  Ahora elige el intervalo que comienza a los 28,80 s. Si el bloque ha
+  caducado, muestra EXPIRED. Las lecturas antiguas siguen agrupándose
+  con la resolución de AUTO. El máximo de un intervalo y el valor de un
+  evento pueden ser distintos.
+- AUTO deja de recorrer los huecos a la izquierda del comienzo de la sesión.
+  Los huecos internos siguen cortando la línea. En HIST y con los cursores
+  se lee directamente la copia congelada. El relleno de la gráfica y de
+  la cuadrícula se recorta una sola vez por rectángulo.
+- Los botones consultan las señales necesarias en una sola lectura protegida.
+  Se mantiene el sondeo cada 10 ms y el comportamiento de OFF/PASS y ON/SINK.
+  No cambia la negociación de protocolos.
+
+Antes de actualizar, exporta el CSV que quieras conservar y guarda tu
+firmware anterior. La verificación en el ordenador no incluye una prueba
+de latencia, consumo o funcionamiento con un medidor real.
+
+## DETAIL · vista en directo de los últimos 10, 30 o 60 segundos
+
+En GRAPH, con POWER seleccionado, pulsa OK una vez y luego la flecha
+izquierda para entrar en W-DETAIL. Si sigues pulsando izquierda, verás
+A-DETAIL y V-DETAIL. Cada vista amplía el tramo más reciente y adapta
+la altura de la curva al mínimo y al máximo de ese tramo.
+
+1. Desde el selector de magnitud pulsa OK para seleccionar el tiempo.
+2. Usa las flechas para elegir 10s, 30s o 60s. La primera vez empieza en
+   60s. Pulsa OK de nuevo para ocultar el selector.
+3. Para volver desde W-DETAIL en directo a POWER, pulsa OK y derecha.
+   BACK cierra el selector. Se recupera el tiempo anterior de la vista
+   normal, incluido AUTO si estaba seleccionado.
+
+Las tres vistas DETAIL comparten la última duración elegida hasta apagar
+el medidor. El selector de tiempo normal se mantiene independiente.
+
+Cada división horizontal representa 1, 3 o 6 segundos, respectivamente.
+El medidor guarda el máximo de cada magnitud en intervalos de 200 ms.
+Las ventanas contienen hasta 50, 150 o 300 puntos. La vista convencional
+de 1min usa medias de un segundo. En DETAIL, la parte izquierda permanece
+vacía mientras se reúne la primera ventana. Si hay un pico grande, la
+escala se adapta de nuevo cuando ese pico sale por la izquierda.
+
+Para comparar dos puntos, mantén OK dentro del selector. En la gráfica
+en directo, OK + derecha abre HIST y OK + izquierda abre el CSV guardado.
+Los cambios de vista conservan el historial, los eventos y el estado de
+grabación. Mantener OK solo en directo sigue borrando el historial.
+
+Prueba rápida con una carga que tarda en arrancar. Deja unos segundos
+sin consumo, conecta la carga y espera a que se estabilice. Cambia de
+POWER a W-DETAIL con 10s. Tras diez segundos de consumo estable, las
+pequeñas oscilaciones ocuparán más altura. Al volver a POWER con AUTO
+podrás ver también el inicio de la carga.
+
+## INSTRUMENTS · versión de prueba sobre CHARGER REFRESH
+
+Esta variante usa PD-only y conserva la exportación CSV. Las siete mejoras
+se activan juntas al compilar con cargo fw-lab --locked. Si preparas los
+instaladores por separado, usa --features instruments para el normal y
+--features instruments,usb-install para el USB. Usa la misma identidad
+KWS_INSTALLER_MANUFACTURER al compilar el instalador USB y el flasheador.
+
+### Aviso de posible fin de carga
+
+La salida USB permanece alimentada en todo momento. El firmware no abre
+VBUS ni cambia el contrato PD al detectar consumo bajo. Desenchufar la
+carga, pasar a reposo o interrumpir temporalmente la carga pueden generar
+el mismo aviso. El medidor no conoce el porcentaje de la batería.
+
+En OFF/PASS y con una carga normal, comprueba los siguientes pasos.
+
+1. Abre STATS, pulsa OK y luego derecha. En SESSION, WAIT cambia a ARMED
+   después de 5 s a 40 mA o más con los ajustes iniciales.
+2. Al bajar de 30 mA empieza la cuenta de 60 s. Una lectura de 30 mA o
+   más, una lectura inválida o un hueco de más de 500 ms la interrumpen.
+   Arrancar con 22 mA constantes no basta para activar el aviso.
+3. Al terminar la cuenta, SESSION muestra DONE? y EVENTS guarda el evento.
+   OVERVIEW muestra CHARGE COMPLETE? y la gráfica en directo avisa unos
+   segundos. Si el consumo se recupera hasta el umbral de rearme durante
+   5 s, se retira el aviso y aparece RESUME en el registro.
+
+Para cambiar los ajustes, entra en STATS, pulsa OK y luego izquierda.
+Pulsa OK para editar y avanzar de fila, usa las flechas para cambiar el
+valor y BACK para salir de la edición. Los cambios se aplican al momento
+y se pierden al apagar. No generan escrituras adicionales en flash.
+
+- End below admite OFF y 10, 20, 30, 50, 100 o 200 mA. El margen para
+  armar o reanudar es el mayor entre 10 mA y el 25 % entero del umbral.
+- Low for admite 15, 30, 60, 120 o 300 s. Cambiar el umbral o el tiempo
+  reinicia la detección. Para una prueba rápida puedes elegir 15 s.
+- Pause timer está en NO de fábrica. YES pausa el cronómetro de ENERGY
+  mientras esté activo el aviso. La energía, la carga acumulada, la curva,
+  la medición y el CSV siguen contabilizándose.
+- Power over fija el umbral del porcentaje de tiempo, inicialmente 5 W.
+  Al cambiarlo se reinicia únicamente ese porcentaje.
+- Dim after baja el brillo al 20 % tras 120 s. Se puede desactivar o elegir
+  30, 60, 120, 300 o 600 s. Una tecla recupera el brillo y conserva su
+  función habitual. El aviso también recupera el brillo.
+
+### STATS y eventos
+
+Desde STATS pulsa OK y usa las flechas para recorrer DIPS, SESSION,
+ENERGY, EVENTS y los ajustes anteriores. BACK regresa. Mantener OK en
+SESSION o ENERGY dentro de STATS reinicia esta sesión y sus eventos.
+Los acumulados de la pestaña principal ENERGY y el CSV son independientes.
+En DIPS la pulsación larga reinicia solo el detector de caídas.
+
+- SESSION muestra la media de potencia ponderada por tiempo, segundos
+  activos y en reposo y porcentaje de tiempo sobre el umbral. El tiempo
+  activo exige que ambas lecturas alcancen End below, o 1 mA si está en OFF.
+- ENERGY muestra mWh de sesión, minuto en curso y tres minutos previos.
+  Los intervalos parten de la primera muestra. Los huecos sin datos no
+  se interpolan. Estas estadísticas usan lecturas válidas de la sesión.
+- EVENTS guarda en RAM los últimos 16 eventos. Incluye caídas de tensión,
+  saltos de corriente de al menos 100 mA hasta más de 100 mA agrupados en
+  1,5 s, cambios de tensión de al menos 0,75 V estables unos 300 ms,
+  posible fin de carga y reanudación. Uptime es el tiempo desde el arranque.
+  Pulsa OK, izquierda para ver eventos anteriores o derecha para volver a
+  los recientes. Con AUTO, otro OK abre la curva congelada de V o A con el
+  cursor A cerca del suceso. El histórico pierde resolución con el tiempo.
+  EXPIRED indica que no se conserva un punto utilizable. BACK sale.
+
+### GRAPH, RIPPLE y SYSTEM
+
+- GRAPH añade A-ZOOM y W-ZOOM tras CURRENT. Los límites verticales se
+  expresan en mA o mW. La ampliación es visual y no cambia el muestreo.
+- En RIPPLE, OK recorre tiempo, escala, RUN/HOLD, flanco, nivel y SINGLE.
+  Usa las flechas para seleccionar AUTO, RISE o FALL. El nivel es relativo
+  a la media de la captura, de -500 a +500 mV en pasos de 5 mV. Al moverlo
+  en AUTO pasa a RISE. En SINGLE pulsa derecha para armar o rearmar, e
+  izquierda para volver al directo. SHOT congela la primera captura con
+  disparo válido. El disparo manual necesita la referencia del ADC. Solo
+  detecta cruces dentro de cada captura y puede omitir pulsos entre ellas.
+- Al final de INFO > SYSTEM, INSTRUMENTS indica MHz, segundos desde el
+  arranque, FPS de la vista actual, RAM estática con el framebuffer,
+  flash de aplicación sin comprimir y la base de código. KEY-FRAME mide
+  desde la detección de una tecla ya filtrada hasta el final de la primera
+  transferencia de pantalla posterior. No mide el tiempo físico del botón.
+  BUTTON GAP y RESET siguen en sus secciones habituales.
+
 ## PD-only
 
 La imagen PD-only se compila con `cargo fw-pd --locked`. Para compilar la versión
@@ -11,10 +155,21 @@ dos instaladores por separado, añade `--features pd-only` al normal y
 formato que cabe en la imagen. Consulta [la guía de instalación](docs/flashing.md).
 
 En ON/SINK y con la salida libre, TRIGGER recorre PD PROFILES, PPS y AVS.
-CHARGER muestra los perfiles y sus vatios. Con una oferta PD recibida,
-mantén OK para reiniciar directamente en la fase PD del escaneo. Se mantienen
-la consulta EPR y la prueba con cable de 5 A cuando corresponde. OFF/PASS
-conserva la escucha PD y bloquea los disparadores.
+CHARGER muestra los perfiles y sus vatios. OFF/PASS conserva la escucha PD y
+bloquea los disparadores. Usa las pruebas activas solo con la salida libre.
+
+- Con una oferta PD recibida, mantén OK medio segundo en CHARGER para
+  reiniciar el escaneo PD, incluida la consulta EPR cuando corresponda.
+  Suelta los botones tras cada escaneo. La pantalla vuelve a CAPABILITIES
+  y puedes cambiar de pestaña con las flechas. OK corto permite desplazarte.
+- Para la prueba especial de 5 A, enchufa directamente el macho del medidor
+  al cargador y mantén OK + izquierda medio segundo en CHARGER. El medidor
+  anuncia una identidad de cable de 5 A manteniendo el contrato de 5 V.
+  No mide la capacidad de un cable externo ni aplica una carga de 5 A.
+  La oferta puede mostrar perfiles distintos de los del escaneo normal.
+- En 5A TEST, la navegación queda limitada a esa pantalla. BACK termina la
+  prueba y reinicia al resumen. OK largo inicia un escaneo PD normal y vuelve
+  a CHARGER. La prueba nunca se encadena con el siguiente escaneo.
 
 Se omiten las pruebas y la identificación de QC 2.0, QC 3.0, SCP, FCP y AFC.
 LINES sigue midiendo D+, D−, CC1 y CC2. Se conservan las indicaciones básicas

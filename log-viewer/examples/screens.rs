@@ -810,6 +810,157 @@ fn historical_peak(canvas: &mut Canvas) -> Result<()> {
 fn voltage_zoom(canvas: &mut Canvas) -> Result<()> {
     scope_graph(canvas, GraphWindow::Sec30, None)
 }
+#[cfg(feature = "instruments")]
+fn lab_page<const P: usize>(canvas: &mut Canvas) -> Result<()> {
+    use firmware_core::lab::{Controls, Panel, Session};
+    let mut session = Session::default();
+    let controls = Controls {
+        panel: [
+            Panel::Session,
+            Panel::Energy,
+            Panel::Events,
+            Panel::Settings,
+        ][P],
+        edit: if P == 3 { 3 } else { 0 },
+        ..Default::default()
+    };
+    for t in 0..=2500 {
+        let ma = if t < 900 {
+            1400
+        } else if t < 2300 {
+            550
+        } else {
+            22
+        };
+        session.sample(
+            t * 100 + 100,
+            Some(firmware_core::power_history::Sample {
+                mv: if t < 900 { 9000 } else { 5000 },
+                ma,
+                mw: u32::from(ma) * if t < 900 { 9 } else { 5 },
+            }),
+            controls.config,
+            false,
+        );
+    }
+    let mut strip = Vec::new();
+    ui::lab::draw(
+        canvas,
+        &tabs(Tab::Stats, Level::Page, false, &mut strip),
+        &session,
+        controls,
+        true,
+    );
+    Ok(())
+}
+#[cfg(feature = "instruments")]
+fn lab_notice(canvas: &mut Canvas) -> Result<()> {
+    overview(canvas)?;
+    ui::lab::alert(canvas, false);
+    Ok(())
+}
+#[cfg(feature = "instruments")]
+fn lab_trigger(canvas: &mut Canvas) -> Result<()> {
+    ripple_example(canvas, Tab::Ripple, Some(RippleFocus::Level))
+}
+#[cfg(feature = "instruments")]
+fn lab_zoom<const POWER: bool>(canvas: &mut Canvas) -> Result<()> {
+    let mut history = History::default();
+    for i in 0..=600u64 {
+        let ma = 540 + (i % 90) as u16 / 4;
+        history.sample(
+            i * 100,
+            Some(Sample {
+                mv: 5000,
+                ma,
+                mw: u32::from(ma) * 5,
+            }),
+        );
+    }
+    let mut strip = Vec::new();
+    ui::draw_scope(
+        canvas,
+        &tabs(Tab::Graph, Level::Page, false, &mut strip),
+        &history,
+        GraphView {
+            trace: if POWER {
+                GraphTrace::Power
+            } else {
+                GraphTrace::Current
+            },
+            window: GraphWindow::Auto,
+            focus: Some(firmware_core::buttons::GraphFocus::Trace),
+            reset_hold: 0,
+        },
+        60000,
+        ui::GraphTools {
+            live: history.live(),
+            zoom: true,
+            cursors: None,
+        },
+    );
+    Ok(())
+}
+// Same simulated session for the four views. Startup at zero and a
+// power change 75 s ago stay in AUTO but must not flatten DETAIL.
+#[cfg(feature = "instruments")]
+fn detail_graph<const N: u8>(canvas: &mut Canvas) -> Result<()> {
+    use GraphWindow::*;
+    use firmware_core::buttons::GraphFocus;
+    let (trace, window, focus) = match N {
+        0 => (GraphTrace::Power, Auto, None),
+        1 => (GraphTrace::Power, Detail60, None),
+        2 => (GraphTrace::Current, Detail30, Some(GraphFocus::Trace)),
+        _ => (GraphTrace::Voltage, Detail10, Some(GraphFocus::Window)),
+    };
+    let mut history = History::default();
+    for i in 0..=2400u64 {
+        let ma = if i < 18 {
+            0
+        } else if i < 2025 {
+            1570
+        } else {
+            1480 - ((i - 2025) / 7) as u16 + ((i * 37 + i / 5) % 9) as u16
+        };
+        let mv = 9040 + ((i * 41 + i / 8) % 11) as u16;
+        history.sample(
+            i * 200,
+            Some(Sample {
+                mv,
+                ma,
+                mw: u32::from(mv) * u32::from(ma) / 1000,
+            }),
+        );
+    }
+    let mut strip = Vec::new();
+    ui::draw_scope(
+        canvas,
+        &tabs(
+            Tab::Graph,
+            if focus.is_some() {
+                Level::Page
+            } else {
+                Level::Tabs
+            },
+            false,
+            &mut strip,
+        ),
+        &history,
+        GraphView {
+            trace,
+            window,
+            focus,
+            reset_hold: 0,
+        },
+        480000,
+        ui::GraphTools {
+            live: history.live(),
+            zoom: true,
+            cursors: None,
+        },
+    );
+    Ok(())
+}
 fn voltage_dips(canvas: &mut Canvas) -> Result<()> {
     let mut d = firmware_core::dips::Detector::default();
     for i in 0..30 {
@@ -886,7 +1037,11 @@ fn ripple_example(canvas: &mut Canvas, tab: Tab, focus: Option<RippleFocus>) -> 
         reading.spectrum = Spectrum::new(&samples, &mut [0.0; SAMPLE_COUNT]);
     }
     let mut strip = Vec::new();
-    ui::draw_ripple(
+    #[cfg(feature = "instruments")]
+    let draw = ui::draw_configured;
+    #[cfg(not(feature = "instruments"))]
+    let draw = ui::draw_ripple;
+    draw(
         canvas,
         &tabs(
             tab,
@@ -913,6 +1068,17 @@ fn ripple_example(canvas: &mut Canvas, tab: Tab, focus: Option<RippleFocus>) -> 
             scale: Scale::Auto,
             focus,
             clock_hz: Some(RIPPLE_CLOCK_HZ),
+        },
+        #[cfg(feature = "instruments")]
+        if focus == Some(RippleFocus::Level) {
+            ripple::Trigger {
+                edge: ripple::Edge::Fall,
+                mv: 15,
+                single: true,
+                generation: 1,
+            }
+        } else {
+            Default::default()
         },
     );
     Ok(())
@@ -1277,6 +1443,26 @@ fn charger(canvas: &mut Canvas) -> Result<()> {
         false,
         charger_sections(observation, Settings::default()),
         0,
+    );
+    Ok(())
+}
+
+#[cfg(feature = "pd-only")]
+fn charger_mode<const TEST: bool>(canvas: &mut Canvas) -> Result<()> {
+    let mut obs = charger_scan(&CHARGER, Some(EPR_28V));
+    obs.scan_pd = !TEST;
+    obs.cable_test = TEST;
+    obs.listen = Some(Default::default());
+    obs.reset_flags = 1;
+    let mut strip = Vec::new();
+    ui::draw_detail_mode(
+        canvas,
+        &tabs(Tab::detail(Detail::Charger), Level::Tabs, false, &mut strip),
+        Detail::Charger,
+        &mut charger_sections(obs, Settings::default()).into_iter(),
+        0,
+        false,
+        TEST,
     );
     Ok(())
 }
@@ -1682,7 +1868,35 @@ fn main() -> Result<()> {
         ("pd_input_screen", pd_input),
         ("pd_input_identity_screen", pd_input_identity),
         ("pd_input_ufp_screen", pd_input_ufp),
+        #[cfg(feature = "instruments")]
+        ("lab_session", lab_page::<0>),
+        #[cfg(feature = "instruments")]
+        ("lab_energy", lab_page::<1>),
+        #[cfg(feature = "instruments")]
+        ("lab_events", lab_page::<2>),
+        #[cfg(feature = "instruments")]
+        ("lab_config", lab_page::<3>),
+        #[cfg(feature = "instruments")]
+        ("lab_notice", lab_notice),
+        #[cfg(feature = "instruments")]
+        ("lab_trigger", lab_trigger),
+        #[cfg(feature = "instruments")]
+        ("lab_zoom_a", lab_zoom::<false>),
+        #[cfg(feature = "instruments")]
+        ("lab_zoom_w", lab_zoom::<true>),
+        #[cfg(feature = "instruments")]
+        ("detail_auto", detail_graph::<0>),
+        #[cfg(feature = "instruments")]
+        ("detail_w_60s", detail_graph::<1>),
+        #[cfg(feature = "instruments")]
+        ("detail_a_30s", detail_graph::<2>),
+        #[cfg(feature = "instruments")]
+        ("detail_v_10s", detail_graph::<3>),
         ("charger_screen", charger),
+        #[cfg(feature = "pd-only")]
+        ("charger_refresh", charger_mode::<false>),
+        #[cfg(feature = "pd-only")]
+        ("charger_5a", charger_mode::<true>),
         ("belkin_1", belkin_first),
         ("belkin_2", belkin_avs),
         ("charger_battery_screen", charger_battery),
@@ -2549,6 +2763,21 @@ mod tests {
 
     /// Every string `draw` puts on screen, as the PC viewer lists them, with
     /// the snapshot's passthrough and level `flags`.
+    #[cfg(feature = "instruments")]
+    #[test]
+    fn detail_shows_local_units_and_time_without_startup_zero() {
+        for (f, n, t, u) in [
+            (detail_graph::<1> as Draw, "W-DETAIL", "60s", "mW"),
+            (detail_graph::<2> as Draw, "A-DETAIL", "30s", "mA"),
+            (detail_graph::<3> as Draw, "V-DETAIL", "10s", "mV"),
+        ] {
+            let text = drawn_text(f, 0);
+            for item in [n, t, u] {
+                assert!(text.contains(item), "{item} missing in {text}");
+            }
+            assert!(!text.contains("AUTO"));
+        }
+    }
     fn drawn_text(draw: Draw, flags: u8) -> String {
         let mut shown = Canvas::new();
         let mut snapshot = Box::new(Snapshot::EMPTY);
@@ -3776,6 +4005,32 @@ mod tests {
         }
         // A real PD offer must still expose its identity/status sections.
         assert_eq!(pd::partner_sections(&five_volt_session()), 5);
+    }
+
+    #[cfg(feature = "pd-only")]
+    #[test]
+    fn charger_refresh_and_cable_test_have_distinct_guidance() {
+        let mut obs = charger_scan(&CHARGER, None);
+        obs.listen = Some(Default::default());
+        let text = |obs| {
+            String::from_utf8(
+                charger_sections(obs, Settings::default())
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .collect(),
+            )
+            .unwrap()
+        };
+        let normal = text(obs);
+        assert!(normal.starts_with("CAPABILITIES"));
+        assert!(normal.contains("HOLD OK + < FOR 5A TEST"));
+        assert!(!normal.contains("BACK ENDS"));
+        obs.cable_test = true;
+        obs.scan_pd = false;
+        let test = text(obs);
+        assert!(test.starts_with("5A TEST"));
+        assert!(test.contains("BACK ENDS 5A CABLE TEST"));
     }
 
     #[cfg(feature = "pd-only")]

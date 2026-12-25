@@ -58,6 +58,15 @@ impl DrawTarget for Canvas<'_> {
     type Color = Rgb565;
     type Error = core::convert::Infallible;
 
+    fn fill_solid(
+        &mut self,
+        area: &embedded_graphics::primitives::Rectangle,
+        rgb: Rgb565,
+    ) -> Result<(), Self::Error> {
+        crate::ui::fill_panel(&mut self.0[..], area, color(RawU16::from(rgb).into_inner()));
+        Ok(())
+    }
+
     fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
     where
         I: IntoIterator<Item = Pixel<Rgb565>>,

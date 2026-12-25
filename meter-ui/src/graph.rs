@@ -434,21 +434,25 @@ pub fn draw_scope<D: Target>(
         })
     };
     #[cfg(not(feature = "charging-logs"))]
+    let read = history.reader(source);
+    // AUTO reserves the same capacity for a new session and a full three
+    // hours. Avoid decoding the unused prefix in all three render passes.
+    let count = source.points();
+    #[cfg(not(feature = "charging-logs"))]
+    let count = if let Some(data) = frozen {
+        count.min(usize::from(data.oldest()) + 1)
+    } else if mixed {
+        span.plot_points(history.block_phase())
+    } else {
+        count
+    };
+    #[cfg(not(feature = "charging-logs"))]
     let samples = || {
-        history
-            .recent(source)
-            .enumerate()
-            .map(|(index, sample)| match frozen {
-                Some(data) => {
-                    let offset = source.points() - 1 - index;
-                    if visible(offset) {
-                        data.value(offset)
-                    } else {
-                        None
-                    }
-                }
-                None => sample.map(|s| trace.value(s)),
-            })
+        (0..count).rev().map(|offset| match frozen {
+            Some(data) if visible(offset) => data.value(offset),
+            Some(_) => None,
+            None => read(offset).map(|s| trace.value(s)),
+        })
     };
     let full = focus.is_none()
         && matches!(
@@ -506,15 +510,29 @@ pub fn draw_scope<D: Target>(
         let (min, max) = samples()
             .flatten()
             .fold((u32::MAX, 0), |(low, high), v| (low.min(v), high.max(v)));
-        if tools.zoom && trace == GraphTrace::Voltage && min <= max {
-            let (low, high) = firmware_core::power_history::voltage_range(min, max);
+        if tools.zoom
+            && (cfg!(feature = "instruments") || trace == GraphTrace::Voltage)
+            && min <= max
+        {
+            let (low, high) = if window.is_detail()
+                || (cfg!(feature = "instruments") && trace != GraphTrace::Voltage)
+            {
+                let floor = if trace == GraphTrace::Power { 20 } else { 10 };
+                let pad = ((max - min) / 10).max(1);
+                let width = (max - min + pad * 2).max(floor).next_multiple_of(5);
+                let low = min.saturating_sub((width - (max - min)) / 2);
+                (low, low + width)
+            } else {
+                firmware_core::power_history::voltage_range(min, max)
+            };
             (low, high - low, true)
         } else {
             (0, graph_scale(max), false)
         }
     };
     #[cfg(not(feature = "charging-logs"))]
-    let zoom_selected = tools.zoom && trace == GraphTrace::Voltage;
+    let zoom_selected =
+        tools.zoom && (cfg!(feature = "instruments") || trace == GraphTrace::Voltage);
     #[cfg(feature = "charging-logs")]
     let zoom_selected = false;
     #[cfg(feature = "charging-logs")]
@@ -527,7 +545,16 @@ pub fn draw_scope<D: Target>(
         let label_baseline = 35;
         let axis = axis_label(scale, trace, full);
         #[cfg(not(feature = "charging-logs"))]
-        let axis = if zoom {
+        let axis = if zoom
+            && (window.is_detail()
+                || (cfg!(feature = "instruments") && trace != GraphTrace::Voltage))
+        {
+            Label::number(base, 0)
+                .push(b"-")
+                .fixed(base + scale, 0)
+                .push(b"m")
+                .push(trace.unit().as_bytes())
+        } else if zoom {
             Label::number(base / 10, 2)
                 .push(b"-")
                 .push(scale_label(base + scale).as_str().as_bytes())
@@ -563,8 +590,18 @@ pub fn draw_scope<D: Target>(
         // The trace's letter in its colour; its name only while Left/Right choose it.
         let choosing = focus == Some(GraphFocus::Trace);
         let named = framed(
-            if zoom_selected {
-                "ZOOM"
+            if window.is_detail() {
+                match trace {
+                    GraphTrace::Power => "W-DETAIL",
+                    GraphTrace::Current => "A-DETAIL",
+                    GraphTrace::Voltage => "V-DETAIL",
+                }
+            } else if zoom_selected {
+                match trace {
+                    GraphTrace::Voltage => "ZOOM",
+                    GraphTrace::Current => "A-ZOOM",
+                    GraphTrace::Power => "W-ZOOM",
+                }
             } else if choosing {
                 trace.label()
             } else {
@@ -672,7 +709,7 @@ pub fn draw_scope<D: Target>(
         #[cfg(feature = "charging-logs")]
         let points = history.recent(window);
         for (i, sample) in points.enumerate() {
-            let offset = source.points() - 1 - i;
+            let offset = count - 1 - i;
             let Some(sample) = sample else {
                 previous = None;
                 continue;
@@ -790,6 +827,8 @@ pub fn draw_scope<D: Target>(
             None => "OK choose  hold OK reset",
             #[cfg(not(feature = "charging-logs"))]
             Some(GraphFocus::Trace) => "<> trace OK time hold OK A/B",
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            Some(GraphFocus::Window) if window.is_detail() => "<> 10/30/60s OK done",
             #[cfg(not(feature = "charging-logs"))]
             Some(GraphFocus::Window) => "<> time OK done hold OK A/B",
             #[cfg(not(feature = "charging-logs"))]
@@ -968,5 +1007,13 @@ pub fn draw_dips<D: Target>(
             color,
         );
     }
-    hint(target, header, "OK stats   hold OK clear");
+    hint(
+        target,
+        header,
+        if cfg!(feature = "instruments") {
+            "< > pages  OK exit  hold clr"
+        } else {
+            "OK stats   hold OK clear"
+        },
+    );
 }

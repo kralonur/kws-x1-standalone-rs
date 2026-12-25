@@ -227,6 +227,9 @@ fn shortcuts<D: Target>(target: &mut D, page: ShortcutPage) {
                 ("< + >", "Start / stop CSV"),
                 ("OK + <", "Saved CSV"),
                 ("OK + >", "History"),
+                #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+                ("OK x2", "DETAIL 10/30/60"),
+                #[cfg(not(all(feature = "instruments", not(feature = "charging-logs"))))]
                 ("Tap OK", "Trace / time"),
             ],
         ),
@@ -257,6 +260,17 @@ fn shortcuts<D: Target>(target: &mut D, page: ShortcutPage) {
                 ("Power off", "Keeps CSV"),
             ],
         ),
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        Stats => (
+            "STATS   OK FOR DIPS",
+            [
+                ("< >", "Cycle pages"),
+                ("Hold OK", "Clear session"),
+                ("Events OK", "Pick / jump"),
+                ("Setup OK", "Edit options"),
+            ],
+        ),
+        #[cfg(not(all(feature = "instruments", not(feature = "charging-logs"))))]
         Stats => (
             "STATS   VOLTAGE DIPS",
             [
@@ -275,6 +289,17 @@ fn shortcuts<D: Target>(target: &mut D, page: ShortcutPage) {
                 ("Calibration", "Factory values"),
             ],
         ),
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        Ripple => (
+            "RIPPLE   OK TO STEP",
+            [
+                ("1 / 2 / 3", "Time / Y / run"),
+                ("4 / 5", "Edge / mV"),
+                ("6 SINGLE", "< run  > arm"),
+                ("Hold OK", "Reset in menu"),
+            ],
+        ),
+        #[cfg(not(all(feature = "instruments", not(feature = "charging-logs"))))]
         Ripple => (
             "RIPPLE   CONTROLS",
             [
@@ -293,18 +318,20 @@ fn shortcuts<D: Target>(target: &mut D, page: ShortcutPage) {
                 ("Hold OK", "Clear AVG / PK"),
             ],
         ),
+        Info if cfg!(feature = "pd-only") => (
+            "HOLD 0.5s  SINK NO LOAD",
+            [
+                ("Charger OK", "Refresh PD"),
+                ("OK + <", "5A test"),
+                ("Cable OK", "Read e-marker"),
+                ("PD page OK", "Port check"),
+            ],
+        ),
         Info => (
             "INFO   HOLD OK 0.5s",
             [
                 ("ON / SINK", "No load"),
-                (
-                    "Charger",
-                    if cfg!(feature = "pd-only") {
-                        "Scan USB PD"
-                    } else {
-                        "Scan voltages"
-                    },
-                ),
+                ("Charger", "Scan voltages"),
                 ("Cable", "Read e-marker"),
                 ("PD session", "Port check"),
             ],

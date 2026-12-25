@@ -130,3 +130,10 @@ fn armed_position(orientation: Orientation) -> u8 {
         Orientation::Inverted => lis3dh::POSITION_X_HIGH,
     }
 }
+
+#[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+pub(super) static EVENT_TARGET: core::sync::atomic::AtomicU32 =
+    core::sync::atomic::AtomicU32::new(0);
+
+#[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+static KEY_AT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);

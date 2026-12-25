@@ -263,6 +263,8 @@ pub struct Reading {
     /// Peak-to-peak counts blended over recent captures; see [`PeakHistory`].
     smoothed: u16,
     pub triggered: bool,
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    pub shot: Option<(u8, Option<u16>)>,
     /// The capture's timebase, so a held trace keeps its own label.
     pub timebase: Timebase,
     pub trace: [Envelope; TRACE_COLUMNS],
@@ -383,10 +385,90 @@ impl PeakHistory {
         *self = Self::default();
     }
 }
+#[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Edge {
+    #[default]
+    Auto,
+    Rise,
+    Fall,
+}
+#[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Trigger {
+    pub edge: Edge,
+    pub mv: i16,
+    pub single: bool,
+    pub generation: u8,
+}
+#[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+impl Trigger {
+    pub fn disarm(&mut self) {
+        self.single = false;
+        self.generation = self.generation.wrapping_add(1);
+    }
+    pub fn change(&mut self, focus: crate::buttons::RippleFocus, right: bool) {
+        use crate::buttons::RippleFocus as F;
+        use Edge::*;
+        self.disarm();
+        match focus {
+            F::Edge => self.edge = crate::lab::cycle(&[Auto, Rise, Fall], self.edge, right),
+            F::Level => {
+                if self.edge == Auto {
+                    self.edge = Rise;
+                }
+                self.mv = (self.mv + if right { 5 } else { -5 }).clamp(-500, 500);
+            }
+            F::Single => self.single = right,
+            _ => {}
+        }
+    }
+    // Trigger relative to the burst mean. Capture a quarter-window of
+    // context before the edge where possible. Never join separate bursts.
+    fn crossing(
+        &self,
+        samples: &[u16],
+        mean: u16,
+        reference: Option<u16>,
+        window: usize,
+    ) -> Option<usize> {
+        let reference = reference.filter(|r| *r > 0 && *r < FULL_SCALE)?;
+        let offset = i32::from(self.mv) * i32::from(reference) * PGA_GAIN as i32
+            / i32::from(crate::lines::REFERENCE_MV);
+        let sign = if self.edge == Edge::Fall { -1 } else { 1 };
+        let threshold = i32::from(mean) + offset;
+        let mut armed = false;
+        for (i, &sample) in samples.iter().enumerate() {
+            let delta = (i32::from(sample) - threshold) * sign;
+            if armed && delta >= 0 {
+                return Some(i.saturating_sub(window / 4).min(samples.len() - window));
+            }
+            armed |= delta <= -2;
+        }
+        None
+    }
+}
 
 /// Statistics over the whole capture, trace over the first `window`
 /// samples from the trigger ([`Sampling::window`]).
 pub fn analyze(samples: &[u16; SAMPLE_COUNT], timebase: Timebase, window: usize) -> Reading {
+    analyze_triggered(
+        samples,
+        timebase,
+        window,
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        Trigger::default(),
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        None,
+    )
+}
+pub fn analyze_triggered(
+    samples: &[u16; SAMPLE_COUNT],
+    timebase: Timebase,
+    window: usize,
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))] config: Trigger,
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))] reference: Option<u16>,
+) -> Reading {
     let window = window.clamp(MIN_WINDOW, MAX_WINDOW);
     let mut min = u16::MAX;
     let mut max = 0;
@@ -416,6 +498,12 @@ pub fn analyze(samples: &[u16; SAMPLE_COUNT], timebase: Timebase, window: usize)
             armed |= sample <= mean;
             fired
         });
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    let trigger = if config.edge == Edge::Auto {
+        trigger
+    } else {
+        config.crossing(samples, mean, reference, window)
+    };
     let start = trigger.unwrap_or(0);
     let trace = core::array::from_fn(|column| {
         if window < TRACE_COLUMNS {
@@ -451,6 +539,8 @@ pub fn analyze(samples: &[u16; SAMPLE_COUNT], timebase: Timebase, window: usize)
         rms_counts_x16,
         smoothed: max - min,
         triggered: trigger.is_some(),
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        shot: (config.single && trigger.is_some()).then_some((config.generation, reference)),
         timebase,
         trace,
         spectrum: Spectrum::EMPTY,

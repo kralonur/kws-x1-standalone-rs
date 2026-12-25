@@ -113,6 +113,12 @@ point the way it flows (they follow the screen rotation).
 | **System** | serial number, firmware version, estimated meter temperature, I2C bus state and counters, frame and button timing, stack use, `LAST RESET:` cause | OK to scroll |
 | **Settings** | `BRIGHTNESS` (5 levels, 60% at first), `ROTATION` (`AUTO` follows the tilt sensor, `NORMAL`, `FLIPPED`), `ENERGY MEMORY`, `TIMER`, `CALIBRATION` and either `SHORTCUTS` (Lite) or `CHARGING LOGS` (full) | Left/Right row, OK change it, Left/Right value, OK or Back done |
 
+**PD-only controls.** In ON/SINK with no load connected, hold OK for 0.5 s
+on Charger to restart into a normal PD scan. Release the keys after each scan.
+With the meter plugged directly into a source, hold OK + Left instead for
+the dedicated 5 A test. While locked on 5A TEST, press OK to scroll, Back to
+restart normally or hold OK to return to a regular Charger scan.
+
 The selector pages only show the offer until a sink session has one. A
 profile is requested only after the final OK; Left/Right alone just preview.
 

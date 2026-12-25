@@ -57,7 +57,7 @@ fn sink_tabs_wrap_in_both_directions_and_close_in_pass() {
 fn long_ok_starts_only_the_pd_phase_and_requires_sink() {
     for (active, pass, plug, expected) in [
         (true, false, false, NextBoot::ScanPd),
-        (true, false, true, NextBoot::CableTest),
+        (true, false, true, NextBoot::ScanPd),
         (true, true, true, NextBoot::Normal),
         (false, false, false, NextBoot::Normal),
     ] {

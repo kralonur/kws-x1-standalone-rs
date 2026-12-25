@@ -356,7 +356,11 @@ pub(super) fn source_row(
 fn capability_rows(observation: &Observation) -> [[u8; SINK_PDO_COLUMNS]; 16] {
     use firmware_core::pd_spr::EprOffer;
     let mut rows = [[b' '; SINK_PDO_COLUMNS]; 16];
-    put(&mut rows[0], b"CAPABILITIES");
+    if cfg!(feature = "pd-only") && observation.cable_test {
+        put(&mut rows[0], b"5A TEST");
+    } else {
+        put(&mut rows[0], b"CAPABILITIES");
+    }
     // How the test boot started: POWER alone is the restart's power cycle.
     if observation.cable_test {
         crate::render::reset_names(&mut rows[0][TEST_RESET_COLUMN..24], observation.reset_flags);
@@ -398,7 +402,8 @@ fn capability_rows(observation: &Observation) -> [[u8; SINK_PDO_COLUMNS]; 16] {
         put(&mut rows[next], b"* ONLY WITH 5A CABLE");
         next += 1;
     }
-    // A long OK runs the full scan (`NextBoot::ScanQuickCharge`): Quick
+    // In PD-only, hold OK refreshes PD and OK + Left asks for the test.
+    // In the full build, a long OK runs the full scan (`NextBoot::ScanQuickCharge`): Quick
     // Charge and read-only SCP, FCP and AFC detection, then this list with the EPR offer and, with the meter's
     // plug in the charger, as the 5 A cable test. Its PD part lists it all.
     let plug_in_charger = observation.listen.is_some();
@@ -428,9 +433,9 @@ fn capability_rows(observation: &Observation) -> [[u8; SINK_PDO_COLUMNS]; 16] {
     // The test locks this page whether or not the plug sits in the charger.
     let follow: &[u8] = match (plug_in_charger, observation.cable_test) {
         (_, true) => b"BACK ENDS 5A CABLE TEST",
+        (true, false) if cfg!(feature = "pd-only") => b"HOLD OK + < FOR 5A TEST",
         (true, false) if observation.cable_test_skipped => b"HOLD OK TO TRY AGAIN",
         _ if scanned => b"",
-        (true, false) if cfg!(feature = "pd-only") => b"PD + 5A TEST; RESTARTS",
         (true, false) => b"ALL + 5A TEST; RESTARTS",
         (false, false) if cfg!(feature = "pd-only") => b"PD + EPR; RESTARTS",
         (false, false) => b"QC/SCP/FCP/AFC; RESTARTS",

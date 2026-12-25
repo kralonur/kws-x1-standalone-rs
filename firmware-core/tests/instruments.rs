@@ -28,18 +28,38 @@ fn auto_single_taps_cycle_each_trace_once_even_at_three_hours() {
     nav.set_auto_seconds(10800);
     let picker = Page::Open(Open::Graph(GraphFocus::Trace));
     assert_eq!(press(&mut nav, OK, 40).page, picker);
-    for (button, trace, zoom) in [
+    for (i, (button, trace, zoom)) in [
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        (LEFT, GraphTrace::Power, true),
+        #[cfg(not(all(feature = "instruments", not(feature = "charging-logs"))))]
         (LEFT, GraphTrace::Current, false),
         (RIGHT, GraphTrace::Power, false),
         (RIGHT, GraphTrace::Voltage, false),
         (RIGHT, GraphTrace::Voltage, true),
         (RIGHT, GraphTrace::Current, false),
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        (RIGHT, GraphTrace::Current, true),
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        (RIGHT, GraphTrace::Power, true),
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        (RIGHT, GraphTrace::Voltage, true),
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        (RIGHT, GraphTrace::Current, true),
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        (RIGHT, GraphTrace::Power, true),
         (RIGHT, GraphTrace::Power, false),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let state = press(&mut nav, button, 40);
         assert_eq!((state.graph_trace, state.voltage_zoom), (trace, zoom));
         assert_eq!(state.page, picker);
-        assert_eq!(state.graph_window, GraphWindow::Auto);
+        let detail = cfg!(feature = "instruments") && matches!(i, 0 | 7..=9);
+        assert_eq!(state.graph_window.is_detail(), detail);
+        if !detail {
+            assert_eq!(state.graph_window, GraphWindow::Auto);
+        }
         assert_eq!((state.csv_toggle, state.graph_reset), (0, 0));
     }
 }
@@ -658,4 +678,147 @@ fn graph_header_uses_fresh_values_and_clears_on_missing_input() {
     assert_eq!(d.sample, c);
     assert!(d.update(750, b, GraphTrace::Current));
     assert!(d.update(1000, a, GraphTrace::Power));
+}
+
+#[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+#[test]
+fn detail_has_its_own_span_and_keeps_csv_history_and_cursors() {
+    use GraphWindow::*;
+    let graph = Page::Tabs(Tab::Graph);
+    let mut nav = Nav::for_build(graph, Settings::default());
+    nav.set_history_limit(740);
+    nav.set_auto_seconds(10800);
+    nav.set_auto_fast(301);
+    let csv = press(&mut nav, LEFT | RIGHT, 650).csv_toggle;
+    assert_ne!(csv, 0);
+    press(&mut nav, OK, 40);
+    let d = press(&mut nav, LEFT, 40);
+    assert_eq!(
+        (d.graph_trace, d.graph_window),
+        (GraphTrace::Power, Detail60)
+    );
+    press(&mut nav, OK, 40);
+    for expected in [Detail10, Detail30, Detail60, Detail10] {
+        assert_eq!(press(&mut nav, RIGHT, 40).graph_window, expected);
+    }
+    assert_eq!(press(&mut nav, OK, 40).page, graph);
+    let hist = press(&mut nav, OK | RIGHT, 700);
+    assert_eq!(hist.page, Page::Open(Open::Graph(GraphFocus::History)));
+    assert_eq!(hist.graph_source(), Auto);
+    let back = press(&mut nav, BACK, 40);
+    assert_eq!(back.graph_source(), Detail10);
+    press(&mut nav, OK, 40);
+    let a = press(&mut nav, OK, 1800);
+    assert_eq!(a.page, Page::Open(Open::Graph(GraphFocus::CursorA)));
+    assert_eq!(a.graph_source(), Detail10);
+    assert_eq!(press(&mut nav, LEFT, 40).cursors.a, 1);
+    press(&mut nav, BACK, 40);
+    press(&mut nav, OK, 40);
+    assert_eq!(press(&mut nav, RIGHT, 40).graph_window, Auto);
+    press(&mut nav, OK, 40);
+    press(&mut nav, LEFT, 40);
+    assert_eq!(press(&mut nav, OK, 40).graph_window, Hour3);
+    press(&mut nav, OK, 40);
+    for trace in [GraphTrace::Power, GraphTrace::Current, GraphTrace::Voltage] {
+        let d = press(&mut nav, LEFT, 40);
+        assert_eq!((d.graph_trace, d.graph_window), (trace, Detail10));
+    }
+    let zoom = press(&mut nav, LEFT, 40);
+    assert_eq!((zoom.graph_window, zoom.voltage_zoom), (Hour3, true));
+    assert_eq!((zoom.graph_reset, zoom.csv_toggle), (0, csv));
+}
+#[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+#[test]
+fn fast_detail_shows_only_retained_peaks_without_losing_auto() {
+    use GraphWindow::*;
+    let mut h = History::default();
+    let load = |v: u32| {
+        Some(Sample {
+            mv: 5000,
+            ma: (v / 5) as u16,
+            mw: v,
+        })
+    };
+    // Include a sustained second at 40 W and a single 40 W sample 70 s
+    // ago. AUTO retains the latter as a 16.6 W average (one of ten).
+    h.sample(0, load(0));
+    for i in 1..=54000u64 {
+        let power = match 54000 - i {
+            396..=400 | 350 => 40000,
+            220 => 25000,
+            100 => 20000,
+            45 => 15000,
+            _ => 14000,
+        };
+        h.sample(i * 200, load(power));
+        let sustained = (396..=400).contains(&(54000 - i));
+        h.sample(i * 200 + 15, load(if sustained { 40000 } else { 14000 }));
+    }
+    let auto = h.recent(Auto).collect::<Vec<_>>();
+    assert_eq!(h.max(Auto).unwrap().mw, 40000);
+    assert!(auto.iter().flatten().any(|v| v.mw == 16600));
+    for (window, n, peak) in [
+        (Detail10, 50, 15000),
+        (Detail30, 150, 20000),
+        (Detail60, 300, 25000),
+    ] {
+        assert_eq!(window.points(), n);
+        assert_eq!(h.recent(window).flatten().count(), n);
+        assert_eq!(h.max(window).unwrap().mw, peak);
+        assert_eq!(window.age_ms(n - 1, 0), n as u32 * 200 - 200);
+        let mut f = Frozen::default();
+        f.update(
+            &h,
+            window,
+            GraphTrace::Power,
+            Some(Cursors::default()),
+            10800015,
+        );
+        assert_eq!(f.oldest() as usize, n - 1);
+        assert_eq!(f.value(45), Some(15000));
+        assert_eq!(f.value(n), None);
+    }
+    assert_eq!(auto, h.recent(Auto).collect::<Vec<_>>());
+    assert_eq!(h.auto_span().seconds(), 10800);
+    h.sample(10860000, load(13500));
+    assert_eq!(h.recent(Detail60).flatten().count(), 1);
+    assert_eq!(h.max(Detail60).unwrap().mw, 13500);
+}
+
+#[test]
+fn auto_skips_only_empty_padding_across_all_three_resolutions() {
+    for start in [0u64, 199, 390, 512, 730, 999] {
+        let mut h = History::default();
+        for elapsed in [
+            0, 10_000, 59_800, 60_000, 60_999, 61_000, 599_000, 600_000, 601_000, 630_000,
+            10_201_000, 10_800_000, 11_999_000,
+        ] {
+            for phase in 0..5 {
+                let t = start + elapsed + phase * 200;
+                // Two boundaries can overlap. Never feed an earlier timestamp.
+                if t < h.newest_ms(GraphWindow::Auto) {
+                    continue;
+                }
+                h.sample(
+                    t,
+                    Some(Sample {
+                        mv: 5000,
+                        ma: 125,
+                        mw: 625,
+                    }),
+                );
+                let span = h.auto_span();
+                let n = span.plot_points(h.block_phase());
+                let empty = GraphWindow::Auto.points() - n;
+                assert!(
+                    h.recent(GraphWindow::Auto).take(empty).all(|s| s.is_none()),
+                    "start {start} t {t} span {span:?} n {n} phase {}",
+                    h.block_phase()
+                );
+                if t == start + 10_000 {
+                    assert_eq!(n, 51);
+                }
+            }
+        }
+    }
 }
