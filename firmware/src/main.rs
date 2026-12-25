@@ -225,27 +225,69 @@ static CABLE_ASKED: AtomicBool = AtomicBool::new(false);
 /// How the renderer laid out the shown detail list: `button_task` limits
 /// scrolling to it and the PD trial reads the cable section in view.
 static DETAIL_VIEW: Latest<(Detail, ui::ListView)> = Latest::new();
-// One bitmap, outside both observations and async futures.
+// One bitmap, outside both observations and async futures. Keep the smallest
+// IDs sorted so the summary and first mode pages never scan 8 KiB under
+// interrupt exclusion. Discover SVIDs holds six pairs (PD 3.3 §6.4.12.4).
+const SVID_PREFIX: usize = 12;
+struct CableSvids {
+    all: firmware_core::pd_svids::Svids,
+    first: [u16; SVID_PREFIX],
+}
+impl CableSvids {
+    // Keep only the smallest IDs in ascending order. Zero terminates a
+    // reply and doubles as an empty slot. The bitmap checks uniqueness.
+    fn insert(&mut self, mut id: u16) {
+        for slot in &mut self.first {
+            if id == 0 {
+                break;
+            }
+            if *slot == 0 || id < *slot {
+                core::mem::swap(slot, &mut id);
+            }
+        }
+    }
+}
 static CABLE_SVIDS: embassy_sync::blocking_mutex::Mutex<
-    embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex,
-    core::cell::RefCell<firmware_core::pd_svids::Svids>,
-> = embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new(
-    firmware_core::pd_svids::Svids::EMPTY,
-));
+    CriticalSectionRawMutex,
+    core::cell::RefCell<CableSvids>,
+> = embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new(CableSvids {
+    all: firmware_core::pd_svids::Svids::EMPTY,
+    first: [0; SVID_PREFIX],
+}));
 struct CableSvidStore;
 static CABLE_SVID_STORE: CableSvidStore = CableSvidStore;
 impl firmware_core::pd_svids::Store for CableSvidStore {
     fn clear(&self) {
-        CABLE_SVIDS.lock(|cell| cell.borrow_mut().clear());
+        CABLE_SVIDS.lock(|cell| {
+            let mut ids = cell.borrow_mut();
+            ids.all.clear();
+            ids.first.fill(0);
+        });
     }
     fn response(&self, objects: &[u32]) -> Option<firmware_core::pd_svids::Progress> {
-        CABLE_SVIDS.lock(|cell| cell.borrow_mut().response(objects))
+        CABLE_SVIDS.lock(|cell| {
+            let mut ids = cell.borrow_mut();
+            let progress = ids.all.response(objects)?;
+            if !progress.repeated {
+                for &pair in &objects[1..] {
+                    ids.insert((pair >> 16) as u16);
+                    ids.insert(pair as u16);
+                }
+            }
+            Some(progress)
+        })
     }
     fn at(&self, index: u16) -> Option<u16> {
-        CABLE_SVIDS.lock(|cell| cell.borrow().at(index))
+        CABLE_SVIDS.lock(|cell| {
+            let ids = cell.borrow();
+            match ids.first.get(usize::from(index)) {
+                Some(&id) => (id != 0).then_some(id),
+                None => ids.all.at(index),
+            }
+        })
     }
     fn contains(&self, svid: u16) -> bool {
-        CABLE_SVIDS.lock(|cell| cell.borrow().contains(svid))
+        CABLE_SVIDS.lock(|cell| cell.borrow().all.contains(svid))
     }
 }
 /// The longest panel refresh in the last full [`PEAK_WINDOW`], in nominal

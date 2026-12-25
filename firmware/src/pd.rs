@@ -165,7 +165,7 @@ impl SniffObservation {
     }
     /// Log one CRC-checked SOP frame. Source_Capabilities replace the stored
     /// PDOs first, so a later Request decodes against the newest offer.
-    pub fn record(&mut self, frame: &firmware_core::pd_rx::Frame<'_>) {
+    pub fn record(&mut self, frame: &fusb302_pd::service::Packet) {
         if frame.header() & fusb302_pd::header::EXTENDED == 0
             && let Ok(objects) = frame.source_capabilities()
         {

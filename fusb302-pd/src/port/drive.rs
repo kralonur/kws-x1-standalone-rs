@@ -177,13 +177,16 @@ impl<'a, B: GatedBus + Clone, W: FnMut(Instant, Trace)> Driver<'a, B, W> {
     pub(super) async fn poll_wire<'b>(
         link: &mut Link<'a, B>,
         buffer: &'b mut [u8; MAX_FRAME_BYTES],
-        at: &mut Instant,
-    ) -> Result<fusb302_wire::transport::Report<'b>, Error<B::Error>> {
-        link.poll(buffer, || {
-            *at = Instant::now();
-            at.as_millis()
-        })
-        .await
+    ) -> Result<(fusb302_wire::transport::Report<'b>, Instant), Error<B::Error>> {
+        // Every successful poll samples the clock after IRQ observation, before RX.
+        let mut at = Instant::MIN;
+        let report = link
+            .poll(buffer, || {
+                at = Instant::now();
+                at.as_millis()
+            })
+            .await?;
+        Ok((report, at))
     }
 
     /// Hand the engine's message to the controller, unless something is in the way.
@@ -209,8 +212,7 @@ impl<'a, B: GatedBus + Clone, W: FnMut(Instant, Trace)> Driver<'a, B, W> {
     async fn poll(&mut self, link: &mut Link<'a, B>) -> Result<bool, Error<B::Error>> {
         self.submit(link).await?;
         let mut buffer = [0; MAX_FRAME_BYTES];
-        let mut at = Instant::now();
-        let report = Self::poll_wire(link, &mut buffer, &mut at).await?;
+        let (report, at) = Self::poll_wire(link, &mut buffer).await?;
         let mut received = false;
         let mut reply = None;
         if let Some(frame) = &report.received {
@@ -471,6 +473,7 @@ impl<'a, B: GatedBus + Clone, W: FnMut(Instant, Trace)> Driver<'a, B, W> {
         {
             let result = Inspector::new(self, link).run(mode).await;
             self.shared.note_flags(link.take_flags());
+            self.shared.wake_policy();
             return result.map(|()| false);
         }
         // The interrupt pin would do as well, but the timer is needed anyway: an

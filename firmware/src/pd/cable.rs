@@ -381,9 +381,9 @@ fn summary_lines(
         .iter()
         .flat_map(|summary| summary.items())
         .map(|(label, value)| (label.as_bytes(), value.as_slice()));
-    let modes = modes(discovery, svids);
     let modes = (discovery.status == firmware_core::pd_cable_modes::Status::Ack)
-        .then_some((&b"MODES"[..], &modes[..]));
+        .then(|| modes(discovery, svids));
+    let modes = modes.as_ref().map(|value| (&b"MODES"[..], &value[..]));
     let maker = maker(&discovery.manufacturer)
         .chunks(WIDE_COLUMNS - SUMMARY_VALUE)
         .enumerate()
