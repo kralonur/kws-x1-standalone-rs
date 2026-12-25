@@ -2,10 +2,28 @@
 
 Versión experimental para el KOWSI KWS-X1, basada en el proyecto de [kralonur](https://github.com/kralonur/kws-x1-standalone-rs) con los cambios del fork de Chrislna. No se ha probado en hardware. Conserva una versión que ya te funcione y su flasher.
 
+## Revisión de EVENTS y CSV Lite
+
+- El CSV guarda la media de todas las lecturas de cada intervalo de 3 s.
+  Antes guardaba una lectura suelta y podía perder los consumos a pulsos.
+  La primera fila sigue siendo la primera lectura. El formato no cambia y
+  las sesiones ya guardadas se leen igual.
+- Si la grabación está activa y dejan de llegar lecturas durante más de un
+  segundo, REC pasa a NO DATA en amarillo, y la marca roja del resto de
+  pantallas también se vuelve amarilla. En ese estado no se guarda nada.
+- En EVENTS, un evento nuevo ya no sustituye al que estás mirando. Solo
+  cambia su posición en el contador.
+- Una caída (DIP) guarda la lectura más baja y su hora, no la primera. Reading
+  muestra también la lectura anterior, por ejemplo 5.000 > 3.700V.
+- Al final de INFO > SYSTEM, BUILD indica el commit exacto del firmware. Un
+  signo + al final avisa de que se compiló con cambios sin confirmar.
+
+Comprobado solo en el ordenador, sin probar en un medidor.
+
 ## COMPACT · revisión de DETAIL
 
 Se mantienen los botones, las escalas, el muestreo y el formato de los
-registros. En INFO > SYSTEM aparece la marca COMPACT.
+registros.
 
 - EVENTS abre el intervalo que contiene la hora del suceso. Antes, un
   pico registrado a los 28,95 s podía enviar el cursor a los 29,00 s.
@@ -141,7 +159,7 @@ En DIPS la pulsación larga reinicia solo el detector de caídas.
   detecta cruces dentro de cada captura y puede omitir pulsos entre ellas.
 - Al final de INFO > SYSTEM, INSTRUMENTS indica MHz, segundos desde el
   arranque, FPS de la vista actual, RAM estática con el framebuffer,
-  flash de aplicación sin comprimir y la base de código. KEY-FRAME mide
+  flash de aplicación sin comprimir y el commit (BUILD). KEY-FRAME mide
   desde la detección de una tecla ya filtrada hasta el final de la primera
   transferencia de pantalla posterior. No mide el tiempo físico del botón.
   BUTTON GAP y RESET siguen en sus secciones habituales.
@@ -302,7 +320,7 @@ OK + → durante el arranque abre la confirmación de borrado del CSV.
 3. Usa ← o → para cambiar entre potencia, voltaje y corriente. BACK u OK
    vuelve al directo con la misma magnitud y escala que antes.
 
-El visor utiliza las mismas filas que el CSV de Excel, con una lectura cada
+El visor utiliza las mismas filas que el CSV de Excel, con una media cada
 3 s y huecos si faltan muestras. La apertura del visor no escribe en flash.
 Las dos flechas juntas no cambian la grabación dentro del visor. Si estaba
 activa, continúa hasta que la pares en directo, se llene o se corte la corriente.
@@ -313,11 +331,13 @@ La curva con detalle de 200 ms solo existe en RAM y se pierde al apagar.
 ## CSV Lite
 
 Mantén **← + →** medio segundo para grabar y repite para parar. Aparece REC
-en rojo en Overview y una marca roja en el resto de pantallas. Se guarda una
-lectura al empezar y otra cada tres segundos. Los fallos de lectura pueden
-dejar saltos de tiempo. El fichero contiene segundos transcurridos, voltios,
+en rojo en Overview y una marca roja en el resto de pantallas. Se guarda la
+primera lectura y después, cada tres segundos, la media de las lecturas desde
+la fila anterior. Los fallos de lectura pueden dejar saltos de tiempo. Si la
+marca pasa a amarillo (NO DATA en Overview), no llegan lecturas y no se está
+guardando nada. El fichero contiene segundos transcurridos, voltios,
 magnitud de la corriente en amperios y vatios. La potencia se calcula al
-exportar con la misma operación que en pantalla. El registro es independiente
+exportar multiplicando las medias de tensión y corriente. El registro es independiente
 de la escala y de los cursores de GRAPH.
 
 Con los cinco sectores libres caben 5.115 lecturas, unas 4 h 15 min. Los

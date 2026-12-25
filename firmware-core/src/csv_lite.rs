@@ -25,6 +25,11 @@ impl Confirm {
     }
 }
 const PERIOD: u64 = 3000;
+/// A longer pause between readings starts the average over, so a row never
+/// mixes readings from both sides of an outage.
+const MAX_GAP: u64 = 500;
+/// Without a reading for this long, a running recording is not saving.
+const STALLED: u64 = 1000;
 const STRIDE: usize = 8;
 const ROWS: usize = SECTOR / STRIDE - 1;
 const MAGIC: u32 = u32::from_le_bytes(*b"XCV1");
@@ -67,6 +72,10 @@ pub struct Recorder {
     row: usize,
     start: u64,
     next: u64,
+    /// Readings since the last row, in mV and mA, and when the last one came.
+    sums: [u32; 2],
+    count: u32,
+    last: u64,
     pub status: Status,
 }
 
@@ -106,6 +115,7 @@ impl Recorder {
             sector: free.trailing_zeros() as usize,
             start: now,
             next: now,
+            last: now,
             status: if free == 0 {
                 Status::Occupied
             } else {
@@ -119,9 +129,15 @@ impl Recorder {
         self.status == Status::Recording && ms >= self.next
     }
 
-    /// Take one fresh calibrated reading per period. Missed intervals are
-    /// visible in elapsed times. Never invent zero-current samples or catch up
-    /// by repeating an observation.
+    /// Recording, but the readings stopped: nothing is being saved.
+    pub fn stalled(&self, ms: u64) -> bool {
+        self.status == Status::Recording && ms.saturating_sub(self.last) > STALLED
+    }
+
+    /// Take every calibrated reading and save their average once per period;
+    /// the first row is the first reading alone. Missed intervals are visible
+    /// in elapsed times. Never invent zero-current samples or catch up by
+    /// repeating an observation.
     pub fn sample(
         &mut self,
         ms: u64,
@@ -129,9 +145,21 @@ impl Recorder {
         ma: u32,
         mut program: impl FnMut(usize, usize, [u32; 2]) -> bool,
     ) {
+        if self.status != Status::Recording {
+            return;
+        }
+        if ms.saturating_sub(self.last) > MAX_GAP {
+            self.sums = [0; 2];
+            self.count = 0;
+        }
+        self.last = ms;
+        self.sums[0] += mv;
+        self.sums[1] += ma;
+        self.count += 1;
         if !self.due(ms) {
             return;
         }
+        let [mv, ma] = self.sums.map(|sum| (sum + self.count / 2) / self.count);
         let elapsed = ms - self.start;
         let Ok(seconds) = u16::try_from(elapsed / 1000) else {
             self.status = Status::Full;
@@ -160,6 +188,8 @@ impl Recorder {
             return;
         }
         self.row += 1;
+        self.sums = [0; 2];
+        self.count = 0;
         self.next = self.start + (elapsed / PERIOD + 1) * PERIOD;
         if self.row == ROWS && self.free == 0 {
             self.status = Status::Full;

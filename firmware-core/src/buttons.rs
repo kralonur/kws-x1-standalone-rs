@@ -1233,7 +1233,7 @@ pub struct Navigation<const LOGS: bool = true> {
     snapshot_shortcut: u8,
     help_chord: bool,
     #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
-    pub event_target: u32,
+    pub event_target: crate::lab::Target,
     // Separate the impersonated cable from a routine PD refresh.
     test_chord: u8,
     release_after_scan: bool,
@@ -2193,7 +2193,7 @@ impl<const LOGS: bool> Navigation<LOGS> {
             Page::Open(Open::Dips) => {
                 #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
                 if !repeat || input.lab.panel == crate::lab::Panel::Events && input.lab.edit != 0 {
-                    input.lab.step(forward, (self.event_target >> 24) as u8);
+                    input.lab.step(forward, self.event_target);
                 }
             }
             #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
@@ -2357,20 +2357,15 @@ impl<const LOGS: bool> Navigation<LOGS> {
             }
             #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
             page @ Page::Open(Open::Dips) if input.lab.panel == crate::lab::Panel::Events => {
-                let t = self.event_target;
+                let target = self.event_target;
                 if input.lab.edit == 0 {
                     input.lab.edit = 1;
-                    input.lab.event = 0;
+                    input.lab.event = target.newest;
                     (page, None)
-                } else if (t >> 16) as u8 != input.lab.event || t & 0x7fff == 0 {
-                    (page, None)
-                } else {
-                    let pos = (t & 0x7fff) as u16 - 1;
-                    input.graph_trace = if t & 0x8000 != 0 {
-                        GraphTrace::Current
-                    } else {
-                        GraphTrace::Voltage
-                    };
+                } else if let Some(pos) = target.point
+                    && target.event == input.lab.event
+                {
+                    input.graph_trace = target.trace;
                     input.voltage_zoom = false;
                     input.select_detail(false);
                     input.graph_window = GraphWindow::Auto;
@@ -2384,6 +2379,8 @@ impl<const LOGS: bool> Navigation<LOGS> {
                     });
                     input.lab.edit = 0;
                     (Page::Open(Open::Graph(GraphFocus::CursorA)), None)
+                } else {
+                    (page, None)
                 }
             }
             #[cfg(not(feature = "charging-logs"))]

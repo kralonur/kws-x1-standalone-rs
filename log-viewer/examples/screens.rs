@@ -624,6 +624,16 @@ fn csv_graph(canvas: &mut Canvas) -> Result<()> {
     Ok(())
 }
 
+fn csv_mark<const OVERVIEW: bool, const STALLED: bool>(canvas: &mut Canvas) -> Result<()> {
+    if OVERVIEW {
+        overview(canvas)?;
+    } else {
+        csv_graph(canvas)?;
+    }
+    ui::logger::csv_recording(canvas, OVERVIEW, STALLED);
+    Ok(())
+}
+
 fn graph_auto_mixed(canvas: &mut Canvas) -> Result<()> {
     let mut strip = Vec::new();
     let mut history = History::default();
@@ -1848,6 +1858,8 @@ fn main() -> Result<()> {
         ("graph_2h", graph_two_hours),
         ("graph_3h", graph_three_hours),
         ("csv_graph", csv_graph),
+        ("csv_no_data", csv_mark::<true, true>),
+        ("csv_no_data_page", csv_mark::<false, true>),
         ("graph_auto_mixed", graph_auto_mixed),
         ("graph_auto", graph_auto::<2244>),
         ("graph_auto_long", graph_auto::<7199>),
@@ -3157,6 +3169,43 @@ mod tests {
         ripple_fft(&mut fft).unwrap();
         assert!(fft.0[55 * 240..100 * 240].contains(&bars));
         assert!(!fft.0[55 * 240..100 * 240].contains(&trace));
+    }
+
+    #[test]
+    fn a_recording_without_readings_is_yellow_and_clear_of_the_header() {
+        let yellow = Rgb565::new(31, 58, 4);
+        for (page, saving, stalled) in [
+            (
+                overview as Draw,
+                csv_mark::<true, false> as Draw,
+                csv_mark::<true, true> as Draw,
+            ),
+            (csv_graph, csv_mark::<false, false>, csv_mark::<false, true>),
+        ] {
+            let paint = |draw: Draw| {
+                let mut canvas = Canvas::new();
+                draw(&mut canvas).unwrap();
+                canvas.0
+            };
+            let page = paint(page);
+            for (mark, color, other) in [
+                (saving, Rgb565::RED, yellow),
+                (stalled, yellow, Rgb565::RED),
+            ] {
+                // Only blank header pixels change, and to the state's color.
+                let changed: Vec<_> = page
+                    .iter()
+                    .zip(paint(mark))
+                    .enumerate()
+                    .filter(|(_, (before, after))| **before != *after)
+                    .map(|(at, (before, after))| (at / 240, *before, after))
+                    .collect();
+                assert!(changed.iter().any(|(_, _, after)| *after == color));
+                for (row, before, after) in changed {
+                    assert!(row < 20 && before == Rgb565::BLACK && after != other);
+                }
+            }
+        }
     }
 
     #[test]

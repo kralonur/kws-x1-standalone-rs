@@ -186,7 +186,7 @@ pub async fn button_task(
         navigation.set_auto_seconds(super::AUTO_SECONDS.load(Ordering::Relaxed));
         #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
         {
-            navigation.event_target = super::EVENT_TARGET.load(Ordering::Relaxed);
+            navigation.event_target = super::EVENT_TARGET.lock(|shared| shared.get());
         }
         let (input, command) =
             navigation.update(if restart_pending || switching { 0 } else { raw });

@@ -10,7 +10,7 @@ affiliated with or endorsed by KOWSI.
 
 **This fork defaults to Lite.** Live monitoring, PD Sniff, the three-hour graph,
 Energy Memory and USB firmware installation remain available. [CSV Lite](docs/meter-guide.md#csv-lite)
-records one session at three-second intervals and exports MEDIDAS.CSV over USB.
+records one session as three-second averages and exports MEDIDAS.CSV over USB.
 The optional `charging-logs` feature selects the multi-session logger with PD events and snapshots.
 See [build options](docs/development.md#build-and-validation).
 

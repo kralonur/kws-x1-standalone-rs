@@ -85,18 +85,86 @@ fn newest_sixteen_events_and_no_jump_after_history_reset() {
     assert_eq!(s.count, 16);
     assert_eq!(s.event(15).unwrap().ms, 3400);
     assert!(s.event(16).is_none());
-    let t = s.target(4, &h);
-    assert_eq!(t >> 24, 16);
-    assert_eq!((t >> 16) & 255, 4);
-    assert_ne!(t & 0x7fff, 0);
+    // 32 dips so far, so number 28 is the fifth newest.
+    let t = s.target(28, &h);
+    assert_eq!((t.newest, t.count, t.event), (32, 16, 28));
+    assert_eq!(t.trace, GraphTrace::Voltage);
     assert_eq!(
         h.auto_span()
-            .age_ms((t as usize & 0x7fff) - 1, h.block_phase()),
+            .age_ms(usize::from(t.point.unwrap()), h.block_phase()),
         800
     );
     let mut fresh = History::default();
     fresh.sample(6500, Some(load(30)));
-    assert_eq!(s.target(0, &fresh) & 0x7fff, 0);
+    assert_eq!(s.target(0, &fresh).point, None);
+}
+#[test]
+fn a_new_event_never_replaces_the_selected_one() {
+    let mut s = Session::default();
+    let h = History::default();
+    let mut c = Controls {
+        panel: Panel::Events,
+        edit: 1,
+        ..Controls::default()
+    };
+    // One dip every 200 ms: number n starts at n * 200 ms.
+    let dips = |s: &mut Session, range: core::ops::RangeInclusive<u64>| {
+        for n in range {
+            s.sample(n * 200 - 100, Some(load(30)), Config::default(), false);
+            s.sample(n * 200, Some(load(30)), Config::default(), true);
+        }
+    };
+    let shown = |s: &Session, c: Controls| s.event(s.position(c.event).unwrap()).unwrap().ms;
+    assert_eq!(s.position(0), None);
+    c.step(false, s.target(c.event, &h));
+    assert_eq!(c.event, 0);
+
+    dips(&mut s, 1..=5);
+    assert_eq!(shown(&s, c), 1000);
+    c.step(false, s.target(c.event, &h));
+    c.step(false, s.target(c.event, &h));
+    assert_eq!((c.event, shown(&s, c)), (3, 600));
+    dips(&mut s, 6..=18);
+    assert_eq!((s.position(c.event), shown(&s, c)), (Some(15), 600));
+    // Once dropped, the oldest one kept takes its place and stays reachable.
+    dips(&mut s, 19..=25);
+    assert_eq!(shown(&s, c), 2000);
+    c.step(false, s.target(c.event, &h));
+    assert_eq!((c.event, shown(&s, c)), (10, 2000));
+    c.step(true, s.target(c.event, &h));
+    assert_eq!(shown(&s, c), 2200);
+    for _ in 0..30 {
+        c.step(true, s.target(c.event, &h));
+    }
+    assert_eq!((c.event, shown(&s, c)), (25, 5000));
+}
+#[test]
+fn a_dip_keeps_its_lowest_reading() {
+    let mut s = Session::default();
+    let mut read = |ms, mv, dip| {
+        let sample = Some(Sample { mv, ma: 30, mw: 0 });
+        s.sample(ms, sample, Config::default(), dip);
+    };
+    for (ms, mv, dip) in [
+        (100, 5000, false),
+        (200, 4400, true),
+        (300, 3700, true),
+        (400, 4200, true),
+        (500, 5000, false),
+        (600, 4450, true),
+        (700, 5000, false),
+    ] {
+        read(ms, mv, dip);
+    }
+    let dip = |ms, value| Event {
+        ms,
+        kind: Kind::Dip,
+        value,
+        before: 5000,
+    };
+    assert_eq!(s.count, 2);
+    assert_eq!(s.event(0), Some(dip(600, 4450)));
+    assert_eq!(s.event(1), Some(dip(300, 3700)));
 }
 #[test]
 fn transient_and_persistent_events_are_distinct() {
@@ -171,7 +239,13 @@ fn dim_can_be_disabled_and_recovers_on_a_key() {
 #[test]
 fn events_jump_freezes_auto_and_sends_no_pd_request() {
     let mut n = Navigation::<false>::for_build(Page::Tabs(Tab::Stats), Settings::default());
-    n.event_target = 0x0100800b;
+    n.event_target = Target {
+        newest: 1,
+        count: 1,
+        event: 1,
+        trace: GraphTrace::Current,
+        point: Some(10),
+    };
     let mut tap = |key| {
         let mut v = Input::default();
         for b in [key, 0] {
@@ -207,8 +281,8 @@ fn event_stays_in_its_bin_at_every_resolution() {
         if [30_050, 91_050, 660_050].contains(&ms) {
             assert_eq!(session.event(0).unwrap().ms, 28_950);
             let target = session.target(0, &h);
-            assert_ne!(target & 0x8000, 0);
-            let offset = (target & 0x7fff) as usize - 1;
+            assert_eq!(target.trace, GraphTrace::Current);
+            let offset = usize::from(target.point.unwrap());
             let peak = h
                 .recent(GraphWindow::Auto)
                 .nth(GraphWindow::Auto.points() - 1 - offset)
@@ -228,9 +302,9 @@ fn expired_partial_block_does_not_jump_to_a_neighbour() {
         session.sample(ms, s, Config::default(), false);
         h.sample(ms, s);
         if ms == 10_800_050 {
-            assert_ne!(session.target(0, &h) & 0x7fff, 0);
+            assert!(session.target(0, &h).point.is_some());
         }
     }
     // The rolling block ring has reused the block starting at zero.
-    assert_eq!(session.target(0, &h) & 0x7fff, 0);
+    assert_eq!(session.target(0, &h).point, None);
 }

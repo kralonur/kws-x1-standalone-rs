@@ -20,7 +20,7 @@ test = false
 bench = false
 
 [features]
-instruments = ["pd-only", "meter-ui/instruments"]
+instruments = ["pd-only", "meter-ui/instruments", "dep:git-version"]
 pd-only = ["meter-ui/pd-only"]
 # Optional persistent charging sessions, page snapshots and USB disk export.
 charging-logs = ["meter-ui/charging-logs", "dep:git-version"]

@@ -132,8 +132,12 @@ fn armed_position(orientation: Orientation) -> u8 {
 }
 
 #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
-pub(super) static EVENT_TARGET: core::sync::atomic::AtomicU32 =
-    core::sync::atomic::AtomicU32::new(0);
+pub(super) static EVENT_TARGET: embassy_sync::blocking_mutex::Mutex<
+    embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex,
+    core::cell::Cell<firmware_core::lab::Target>,
+> = embassy_sync::blocking_mutex::Mutex::new(core::cell::Cell::new(
+    firmware_core::lab::Target::NONE,
+));
 
 #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
 static KEY_AT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);

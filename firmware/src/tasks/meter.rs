@@ -516,13 +516,9 @@ pub async fn meter_task(
             #[cfg(not(feature = "charging-logs"))]
             {
                 #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
-                if page == Page::Open(button_logic::Open::Dips)
-                    && input.lab.panel == firmware_core::lab::Panel::Events
                 {
-                    super::EVENT_TARGET.store(
-                        session.target(input.lab.event, &power_history),
-                        Ordering::Relaxed,
-                    );
+                    let target = session.target(input.lab.event, &power_history);
+                    super::EVENT_TARGET.lock(|shared| shared.set(target));
                 }
                 let new_value =
                     graph_readout.update(read_ms, power_history.live(), input.graph_trace);
@@ -903,7 +899,10 @@ fn draw_view(
                         header,
                         state.session,
                         input.lab,
-                        super::EVENT_TARGET.load(Ordering::Relaxed) & 0x7fff != 0,
+                        super::EVENT_TARGET
+                            .lock(|shared| shared.get())
+                            .point
+                            .is_some(),
                     );
                     return None;
                 }
@@ -1338,6 +1337,14 @@ fn draw_view(
     }
 }
 
+/// The commit this build came from, with `+` when built with uncommitted
+/// changes. `--exclude=*` keeps tags out, so `git describe` gives the hash.
+#[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+const BUILD: &str = git_version::git_version!(
+    args = ["--always", "--abbrev=12", "--exclude=*", "--dirty=+"],
+    fallback = "UNKNOWN"
+);
+
 #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
 pub fn runtime_lines(fps: u16, key_ms: Option<u32>, now: u64) -> ui::Lines {
     use crate::render::{decimal, put};
@@ -1377,6 +1384,9 @@ pub fn runtime_lines(fps: u16, key_ms: Option<u32>, now: u64) -> ui::Lines {
     if let Some(dt) = key_ms {
         decimal(&mut r[6], 10, 4, dt.min(9999));
     }
-    put(&mut r[7], b"BASE 0F8635C + COMPACT");
+    put(&mut r[7], b"BUILD");
+    for (cell, &byte) in r[7][6..].iter_mut().zip(BUILD.as_bytes()) {
+        *cell = byte;
+    }
     r
 }

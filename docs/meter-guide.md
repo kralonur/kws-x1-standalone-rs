@@ -514,8 +514,11 @@ from left to right and reset once full.
 #### CSV Lite
 
 Hold **Left + Right** for 0.5 s to start or stop recording. Look for red REC
-on Overview and a red mark on other screens. One calibrated sample is saved
-every three seconds. Missing readings leave gaps in elapsed time. The journal
+on Overview and a red mark on other screens. The first calibrated reading is
+saved, then every three seconds the average of the readings since the last row.
+Missing readings leave gaps in elapsed time. Yellow **NO DATA** on Overview, or
+a yellow mark elsewhere, means that readings stopped and nothing is being saved.
+The journal
 holds 5,115 samples with all five sectors available. Old log sectors are skipped.
 Recording never resumes automatically or replaces a saved session.
 
@@ -523,7 +526,8 @@ Stop and disconnect the meter. Leave its output empty and set OFF/PASS.
 Hold **Left + Right** while plugging into a 5 V PC data port. Copy
 `MEDIDAS.CSV` from the read-only **KWS CSV** volume, then eject and unplug.
 The file uses a semicolon delimiter and decimal comma. Its columns are elapsed
-seconds, volts, absolute amps and watts. Excel can open it with Spanish locale.
+seconds, volts, absolute amps and watts (average volts times average amps).
+Excel can open it with Spanish locale.
 
 To erase only the Lite session after copying it, use the same setup but hold
 **OK + Right** at plug-in. Release both, then hold OK alone for two seconds
@@ -591,8 +595,8 @@ from the live plot. Arrows select power, voltage or current. OK or Back
 restores the original live view. Recording continues while browsing if it
 was active. The record shortcut is disabled inside this read-only view.
 
-This uses the same validated rows as USB export. Each point is a reading
-at the recorded time, nominally every three seconds. Missing intervals
+This uses the same validated rows as USB export. Each point is the average
+up to the recorded time, nominally every three seconds. Missing intervals
 appear as gaps. After power loss an unfinished row can be lost. Recording
 does not resume automatically. The 200 ms live history is RAM-only.
 

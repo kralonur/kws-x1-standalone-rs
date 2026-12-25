@@ -74,8 +74,8 @@ fn excel_csv_has_real_time_and_matches_display_power() {
     assert!(Disk::new(slices(&f)).empty());
     r.toggle(555, slices(&f));
     sample(&mut r, &mut f, 600, 5096, 22);
-    sample(&mut r, &mut f, 3554, 12, 12);
-    sample(&mut r, &mut f, 3620, 5000, 0);
+    sample(&mut r, &mut f, 3554, 5002, 2);
+    sample(&mut r, &mut f, 3620, 4998, 0);
     sample(&mut r, &mut f, 9750, 20000, 3250);
     r.toggle(9900, slices(&f));
     assert!(r.status == Status::Saved);
@@ -83,7 +83,7 @@ fn excel_csv_has_real_time_and_matches_display_power() {
     let content = csv(&f);
     assert_eq!(
         content,
-        "Tiempo_s;Voltaje_V;Corriente_A;Potencia_W\r\n00000;05,096;00,022;0000,112\r\n00003;05,000;00,000;0000,000\r\n00009;20,000;03,250;0065,000\r\n"
+        "Tiempo_s;Voltaje_V;Corriente_A;Potencia_W\r\n00000;05,096;00,022;0000,112\r\n00003;05,000;00,001;0000,005\r\n00009;20,000;03,250;0065,000\r\n"
     );
     let saved = Disk::new(slices(&f));
     assert_eq!(
@@ -92,17 +92,63 @@ fn excel_csv_has_real_time_and_matches_display_power() {
     );
     assert_eq!(
         saved.curve(GraphTrace::Current).collect::<Vec<_>>(),
-        [(0, 22), (3, 0), (9, 3250)]
+        [(0, 22), (3, 1), (9, 3250)]
     );
     assert_eq!(
         saved.curve(GraphTrace::Power).collect::<Vec<_>>(),
-        [(0, 112), (3, 0), (9, 65000)]
+        [(0, 112), (3, 5), (9, 65000)]
     );
     let mut reboot = Recorder::default();
     reboot.toggle(0, slices(&f));
     assert!(reboot.status == Status::Saved);
     sample(&mut reboot, &mut f, 9000, 5, 5);
     assert_eq!(content, csv(&f));
+}
+
+#[test]
+fn rows_average_every_reading_since_the_last_row() {
+    let mut f = [[255; SECTOR]; SECTORS];
+    let mut r = Recorder::default();
+    r.toggle(0, slices(&f));
+    // 0.4 s of every second at 2 A. A single reading per row would save
+    // either 2 A or nothing.
+    for ms in (0..=9000).step_by(100) {
+        let on = ms % 1000 < 400;
+        let (mv, ma) = if on { (4900, 2000) } else { (5000, 0) };
+        sample(&mut r, &mut f, ms, mv, ma);
+    }
+    let disk = Disk::new(slices(&f));
+    let current: Vec<_> = disk.curve(GraphTrace::Current).collect();
+    assert_eq!(current, [(0, 2000), (3, 800), (6, 800), (9, 800)]);
+    let voltage: Vec<_> = disk.curve(GraphTrace::Voltage).collect();
+    assert_eq!(voltage, [(0, 4900), (3, 4960), (6, 4960), (9, 4960)]);
+}
+
+#[test]
+fn an_outage_marks_the_recording_and_never_mixes_both_sides() {
+    let mut f = [[255; SECTOR]; SECTORS];
+    let mut r = Recorder::default();
+    assert!(!r.stalled(60_000));
+    r.toggle(1000, slices(&f));
+    assert!(!r.stalled(2000));
+    assert!(r.stalled(2001));
+    for ms in (1000..=5000).step_by(100) {
+        sample(&mut r, &mut f, ms, 9000, 3000);
+        assert!(!r.stalled(ms));
+    }
+    assert!(r.stalled(12_000));
+    // The 9 V readings taken since the last row end with the outage.
+    for ms in (12_900..=13_000).step_by(100) {
+        sample(&mut r, &mut f, ms, 5000, 100);
+        assert!(!r.stalled(ms));
+    }
+    let disk = Disk::new(slices(&f));
+    assert_eq!(
+        disk.curve(GraphTrace::Voltage).collect::<Vec<_>>(),
+        [(0, 9000), (3, 9000), (11, 5000), (12, 5000)]
+    );
+    r.toggle(13_100, slices(&f));
+    assert!(r.status == Status::Saved && !r.stalled(60_000));
 }
 
 #[test]

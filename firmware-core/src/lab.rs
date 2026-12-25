@@ -49,11 +49,33 @@ pub struct Controls {
     pub config: Config,
     pub panel: Panel,
     pub edit: u8,
-    pub event: u8,
+    /// Number of the selected event; 0 follows the newest.
+    pub event: u32,
     pub reset: u8,
 }
+/// What EVENTS can pick and open. The meter task publishes it for the buttons.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Target {
+    /// The newest event's number, and how many events are kept.
+    pub newest: u32,
+    pub count: u8,
+    /// The selection that `trace` and `point` belong to.
+    pub event: u32,
+    pub trace: GraphTrace,
+    /// The AUTO point containing the event, while the history still has it.
+    pub point: Option<u16>,
+}
+impl Target {
+    pub const NONE: Self = Self {
+        newest: 0,
+        count: 0,
+        event: 0,
+        trace: GraphTrace::Power,
+        point: None,
+    };
+}
 impl Controls {
-    pub fn step(&mut self, right: bool, count: u8) {
+    pub fn step(&mut self, right: bool, events: Target) {
         if self.edit == 0 {
             use Panel::*;
             self.panel = cycle(
@@ -63,11 +85,18 @@ impl Controls {
             );
             self.event = 0;
         } else if self.panel == Panel::Events {
-            self.event = if right {
-                self.event.saturating_sub(1)
+            let oldest = events.newest - u32::from(events.count.saturating_sub(1));
+            let from = if self.event == 0 {
+                events.newest
             } else {
-                (self.event + 1).min(count.saturating_sub(1))
+                self.event
             };
+            self.event = if right {
+                from.saturating_add(1)
+            } else {
+                from.saturating_sub(1)
+            }
+            .clamp(oldest, events.newest);
         } else {
             let c = &mut self.config;
             match self.edit {
@@ -110,6 +139,8 @@ pub struct Event {
 pub struct Session {
     log: [Event; SLOTS],
     pub count: u8,
+    /// Events ever recorded, which is also the newest one's number.
+    added: u32,
     last: Option<(u64, Sample)>,
     pub started: u64,
     pub measured: u64,
@@ -139,6 +170,16 @@ impl Session {
     pub fn event(&self, offset: u8) -> Option<Event> {
         (offset < self.count).then(|| self.log[offset as usize])
     }
+    /// Offset of event `number` from the newest, so later events cannot
+    /// replace the one on screen. 0 is the newest; a dropped event gives the
+    /// oldest one kept.
+    pub fn position(&self, number: u32) -> Option<u8> {
+        let oldest = self.count.checked_sub(1)?;
+        Some(match number {
+            0 => 0,
+            _ => (self.added.saturating_sub(number)).min(oldest.into()) as u8,
+        })
+    }
     fn add(&mut self, ms: u64, kind: Kind, value: u16, before: u16) {
         self.log.rotate_right(1);
         self.log[0] = Event {
@@ -148,6 +189,7 @@ impl Session {
             before,
         };
         self.count = (self.count + 1).min(SLOTS as u8);
+        self.added += 1;
     }
     pub fn avg_mw(&self) -> u32 {
         self.total.checked_div(self.measured).unwrap_or(0) as u32
@@ -222,8 +264,15 @@ impl Session {
         if r.ma >= cutoff && p.ma >= cutoff {
             self.active += dt;
         }
+        // One record per dip, moved to its lowest reading so far.
         if dip && !self.dipping {
             self.add(ms, Kind::Dip, r.mv, p.mv);
+        } else if dip
+            && let Some(event) = self.log.iter_mut().find(|e| e.kind == Kind::Dip)
+            && r.mv < event.value
+        {
+            event.value = r.mv;
+            event.ms = ms;
         }
         self.dipping = dip;
         // A step must persist for 300 ms. Transient dips are recorded separately.
@@ -282,32 +331,34 @@ impl Session {
             self.low = 0;
         }
     }
-    // Count, selected index, trace and containing AUTO bucket. A zero
-    // low word indicates an event outside the history, never a fake point.
-    pub fn target(&self, index: u8, h: &History) -> u32 {
-        let meta = u32::from(self.count) << 24 | u32::from(index) << 16;
-        let Some(e) = self.event(index) else {
-            return meta;
+    /// The selected event's trace and containing AUTO bucket. An event outside
+    /// the history has no point, never a fake one.
+    pub fn target(&self, number: u32, h: &History) -> Target {
+        let mut target = Target {
+            newest: self.added,
+            count: self.count,
+            event: number,
+            ..Target::NONE
         };
+        let Some(e) = self.position(number).and_then(|at| self.event(at)) else {
+            return target;
+        };
+        target.trace = e.kind.trace();
         let now = h.newest_ms(GraphWindow::Auto);
         let span = h.auto_span();
         let age = now.saturating_sub(e.ms);
         if age > u64::from(span.width_ms) || e.ms < h.first_timestamp() {
-            return meta;
+            return target;
         }
         let phase = h.block_phase();
         let lo = span.lower_bound(age as u32, phase);
         // A timestamp labels the START of a bucket, so the first bucket at
         // least this old contains the event. Never round into the next bin,
         // or move an expired event to the oldest remaining neighbour.
-        if h.reader(GraphWindow::Auto)(lo).is_none() {
-            return meta;
+        if h.reader(GraphWindow::Auto)(lo).is_some() {
+            target.point = Some(lo as u16);
         }
-        meta | if e.kind.trace() == GraphTrace::Current {
-            0x8000
-        } else {
-            0
-        } | (lo + 1) as u32
+        target
     }
 }
 

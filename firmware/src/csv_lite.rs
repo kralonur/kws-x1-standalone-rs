@@ -66,12 +66,17 @@ impl Writer {
     }
 
     pub async fn sample(&mut self, now: u64, mv: u32, ma: u32) -> bool {
-        if !self.recorder.due(now) {
+        if self.recorder.status != Status::Recording {
             return false;
         }
-        // As with the full logger, the last frame DMA is complete and no
-        // I2C transaction can begin during the short word-program operations.
-        let _bus = I2C3.lock().await;
+        // Between rows a reading only joins the average. To save a row, as
+        // with the full logger, the last frame DMA is complete and no I2C
+        // transaction can begin during the short word-program operations.
+        let _bus = if self.recorder.due(now) {
+            Some(I2C3.lock().await)
+        } else {
+            None
+        };
         self.recorder.sample(now, mv, ma, commit);
         if self.recorder.status == Status::Recording {
             return false;
@@ -83,7 +88,7 @@ impl Writer {
     pub fn overlay(&self, canvas: &mut Canvas<'_>, overview: bool, now: u64) {
         let status = self.recorder.status;
         if status == Status::Recording {
-            ui::logger::csv_recording(canvas, overview);
+            ui::logger::csv_recording(canvas, overview, self.recorder.stalled(now));
         }
         if now < self.toast_until {
             ui::logger::draw_toast(
