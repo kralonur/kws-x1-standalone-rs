@@ -83,7 +83,7 @@ fn graph_row<D: Target>(target: &mut D, now: Option<Sample>, max: Option<Sample>
         target,
         &SMALL,
         "/MAX",
-        label + Point::new(width(&SMALL, "NOW"), 0),
+        label + Point::new(SMALL.width("NOW"), 0),
         HorizontalAlignment::Left,
         MAGENTA,
     );
@@ -91,7 +91,7 @@ fn graph_row<D: Target>(target: &mut D, now: Option<Sample>, max: Option<Sample>
     let right = area.top_left.x + area.size.width as i32 - PAD;
     let widths = values
         .each_ref()
-        .map(|value| width(&GRAPH_VALUES, value.as_str()));
+        .map(|value| GRAPH_VALUES.width(value.as_str()));
     let gap = (right - left - widths.iter().sum::<i32>()) / (widths.len() as i32 - 1);
     let mut x = left;
     for ((value, width), color) in values.iter().zip(widths).zip([VOLTS, AMPS, WATTS]) {
@@ -167,7 +167,7 @@ pub fn draw_graph<D: Target>(
         }
     };
     let span = framed(window.label(), focus == Some(GraphFocus::Window));
-    let span_width = width(&PLAIN, span.as_str());
+    let span_width = PLAIN.width(span.as_str());
     text(
         target,
         &PLAIN,

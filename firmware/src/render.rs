@@ -5,8 +5,9 @@ use core::sync::atomic::Ordering;
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::pixelcolor::raw::RawU16;
 use embedded_graphics::prelude::*;
+use embedded_graphics::primitives::Rectangle;
 
-use crate::ui::Lines;
+use crate::ui::{self, Lines, Target};
 use crate::{BUTTON_GAP_MS, FRAME_MS};
 use firmware_core::snapshot::Snapshot;
 
@@ -34,9 +35,19 @@ pub fn clear(frame: &mut Frame) {
 /// outside the panel are dropped.
 pub struct Canvas<'a>(pub &'a mut Frame, pub Option<&'a mut Snapshot>);
 
-impl crate::ui::Target for Canvas<'_> {
+impl ui::Target for Canvas<'_> {
     fn snapshot(&mut self) -> Option<&mut Snapshot> {
         self.1.as_deref_mut()
+    }
+
+    fn run(&mut self, start: Point, length: u32, rgb: Rgb565) {
+        let (left, right) = (start.x.max(0), start.x.saturating_add_unsigned(length));
+        let right = right.min(WIDTH as i32);
+        if (0..HEIGHT as i32).contains(&start.y) && left < right {
+            let row = start.y as usize * WIDTH;
+            self.0[row + left as usize..row + right as usize]
+                .fill(color(RawU16::from(rgb).into_inner()));
+        }
     }
 }
 
@@ -61,6 +72,14 @@ impl DrawTarget for Canvas<'_> {
             {
                 self.0[y * WIDTH + x] = color(RawU16::from(rgb).into_inner());
             }
+        }
+        Ok(())
+    }
+
+    /// Row by row, instead of the default's pixel by pixel.
+    fn fill_solid(&mut self, area: &Rectangle, rgb: Rgb565) -> Result<(), Self::Error> {
+        for y in area.rows() {
+            self.run(Point::new(area.top_left.x, y), area.size.width, rgb);
         }
         Ok(())
     }

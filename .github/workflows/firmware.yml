@@ -52,6 +52,7 @@ jobs:
           cargo test --locked -p firmware-pack --test cli
           cargo test --locked -p fusb302-session --lib --tests
           cargo test --locked -p firmware-core --lib --tests
+          cargo test --locked -p meter-ui --lib
           cargo test --locked -p log-viewer --lib --example screens
       - name: Build firmware and both unpackers
         if: matrix.task == 'firmware'
