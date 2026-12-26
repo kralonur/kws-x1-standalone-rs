@@ -8,6 +8,7 @@ use crate::register::{FIFOS, INTERRUPTS, STATUS1, interrupt, interrupta, interru
 use embedded_hal_async::i2c::I2c;
 use fusb302_driver::{Address, Fusb302, register::Readable};
 use fusb302_wire::{FrameError, MAX_FRAME_BYTES, ReadError, read_nonempty};
+use pd_message::{HEADER_LEN, OBJECT_LEN};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error<E> {
@@ -22,25 +23,63 @@ pub enum Error<E> {
     Frame(pd_rx::Error),
 }
 
+// One FIFO token (DS Table 42) precedes the PD header.
+const DATA_START: usize = 1 + HEADER_LEN;
+// Both the FIFO length and the checked data length fit in a byte.
+const _: () = assert!(MAX_FRAME_BYTES <= u8::MAX as usize);
+
 /// Owned, CRC-checked packet. No public constructor or mutable byte access.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Packet {
     bytes: [u8; MAX_FRAME_BYTES],
-    length: usize,
+    length: u8,
+    header: u16,
+    data_len: u8,
+    source_caps: bool,
 }
 impl Packet {
     /// A frame that the FIFO reader has already checked, with its token and CRC.
     pub(crate) fn new(frame: &[u8]) -> Option<Self> {
-        pd_rx::decode_with(frame, true, true).ok()?;
         let mut bytes = [0; MAX_FRAME_BYTES];
         bytes.get_mut(..frame.len())?.copy_from_slice(frame);
-        Some(Self {
+        Self::checked(bytes, frame.len(), true, true).ok()
+    }
+    fn checked(
+        bytes: [u8; MAX_FRAME_BYTES],
+        length: usize,
+        cable: bool,
+        partner: bool,
+    ) -> Result<Self, pd_rx::Error> {
+        let (frame, _) = pd_rx::decode_with(&bytes[..length], cable, partner)?;
+        // The borrowed Frame cannot move with its backing bytes. Retain only
+        // the checked facts needed by the sniffer, including SOP/type gating.
+        Ok(Self {
+            length: length as u8,
+            header: frame.header(),
+            data_len: frame.data().len() as u8,
+            source_caps: frame.source_capabilities().is_ok(),
             bytes,
-            length: frame.len(),
         })
     }
     pub fn bytes(&self) -> &[u8] {
-        &self.bytes[..self.length]
+        &self.bytes[..usize::from(self.length)]
+    }
+    pub fn header(&self) -> u16 {
+        self.header
+    }
+    /// Checked PD data, excluding token, header, CRC and any trailing bytes.
+    pub fn data(&self) -> &[u8] {
+        &self.bytes[DATA_START..DATA_START + usize::from(self.data_len)]
+    }
+    /// Raw PDOs only for frames accepted by [`pd_rx::Frame::source_capabilities`].
+    pub fn source_capabilities(
+        &self,
+    ) -> Result<impl ExactSizeIterator<Item = u32> + '_, pd_rx::Error> {
+        if !self.source_caps {
+            return Err(pd_rx::Error::NotSourceCapabilities);
+        }
+        let objects = self.data().as_chunks::<OBJECT_LEN>().0;
+        Ok(objects.iter().map(|b| u32::from_le_bytes(*b)))
     }
     /// Invariant: a `Packet` is only built after its bytes decoded. Admitting
     /// extended frames on every address cannot reject them again: the flags
@@ -221,13 +260,10 @@ impl Receiver {
                 Ok(frame) => {
                     // Enforce the session's extended-address opt-ins as well.
                     let length = frame.fifo_len();
-                    pd_rx::decode_with(
-                        &bytes[..length],
-                        self.cable_extended,
-                        self.partner_extended,
-                    )
-                    .map_err(Error::Frame)?;
-                    Outcome::Packet(Packet { bytes, length })
+                    let packet =
+                        Packet::checked(bytes, length, self.cable_extended, self.partner_extended)
+                            .map_err(Error::Frame)?;
+                    Outcome::Packet(packet)
                 }
                 // Ignore invalid chunk numbers (PD Table 6.57). Only this error
                 // preserves CRC and framing, so keep any coalesced GoodCRC.

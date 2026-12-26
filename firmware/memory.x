@@ -15,13 +15,12 @@ MEMORY
   /* SRAMH (32 KiB) upper half + SRAM1 (64 KiB). The origin leaves the original
    * firmware's clock bookkeeping words at 0x1FFF82A4/0x1FFF8C54 outside this image's
    * .bss, and the length stops 256 bytes short of SRAM1's exclusive end so the
-   * initial stack pointer is strictly inside SRAM1. The 64.8 KiB frame buffer
-   * plus stack fit comfortably; SRAM3 is left untouched.
+   * initial stack pointer is strictly inside SRAM1. SRAM3 is left untouched.
    */
   RAM : ORIGIN = 0x1FFF9000, LENGTH = 0x15F00
-  /* SRAM2 (64 KiB) holds only the 64.8 KiB frame buffer, so .bss shrinks and
-   * the stack at the top of RAM gets ~72 KiB instead of ~7.9 KiB (the deepest
-   * PD paths overflowed into the timer queue; see docs/SAFETY.md). SRAM1 and
+  /* SRAM2 (64 KiB) holds only the 64,800-byte frame buffer, leaving the
+   * space above __euninit in RAM for the stack (the deepest PD paths
+   * overflowed into the timer queue; see docs/SAFETY.md). SRAM1 and
    * SRAM2 share the SRAM12 wait-state field (SRAM_WTCR), so the timing is the
    * same as SRAM1. SRAM3 (ECC errata) stays unused.
    */
@@ -41,11 +40,18 @@ SECTIONS
 _stack_end = __euninit;
 __sheap = __euninit;
 
-/* The PD stack, protocol crates and FFT tables (selected by their v0
- * crate/module roots in per-symbol section names) run from the upper region.
- * Only FFT tables belong here: keeping FFT code in main leaves room for PD
- * below the charging log. Inserted before .text to claim these sections first. Nothing
- * may call into it until startup has checked the installed region (`upper.rs`).
+/* LTO can share a core generic (e.g. RefCell::borrow_mut) between SysTick
+ * and PD, leaving the PD type in its mangled name. Claim core code before
+ * the protocol patterns below: startup and export need it even without a
+ * valid upper image. INSERT places it after the vector-adjacent .text. */
+SECTIONS
+{
+  .shared : ALIGN(4) { *(.text.*_4core*) } > FLASH
+} INSERT AFTER .text;
+
+/* Select protocol and snapshot sections by their Rust v0 mangled names
+ * before .text claims the rest. Nothing may call into the upper region
+ * until startup has checked it (`upper.rs`).
  */
 SECTIONS
 {
@@ -54,16 +60,8 @@ SECTIONS
     __supper = .;
     *(.text.*_10pd_inspect* .text.*_11pd_protocol* .text.*_7pd_sink* .text.*_10pd_message* .text.*_6pd_phy* .text.*_10fusb302_pd* .text.*_14fusb302_driver* .text.*_8firmware7pd_task* .text.*_11qc_protocol* .text.*_21single_wire_protocols*);
     *(.rodata.*_10pd_inspect* .rodata.*_11pd_protocol* .rodata.*_7pd_sink* .rodata.*_10pd_message* .rodata.*_6pd_phy* .rodata.*_10fusb302_pd* .rodata.*_14fusb302_driver* .rodata.*_8firmware7pd_task* .rodata.*_8microfft* .rodata.*_11qc_protocol* .rodata.*_21single_wire_protocols*);
-    /* Single-wire sessions run only in the line task, after the upper check. */
-    *(.text.*_8firmware17single_wire_drive*7Session*);
-    /* The PD task alone ends a session with this. */
-    *(.text.*_8firmware8pd_trial6settle*);
-    /* These logger RX entry points are called only by the verified upper PD task. */
-    *(.text.*_8firmware6logger9pd_packet* .text.*_8firmware6logger10pd_stopped*);
-    /* Recording, page snapshots and the button task run only after the upper
-     * check; the export boot only decompresses. */
+    /* Page snapshots run only after the upper check. */
     *(.text.*_13firmware_core8snapshot* .text.*_8firmware6logger8snapshot* .text.*_8meter_ui6logger10draw_toast* .text.*_8meter_ui6record* .text.*_8meter_ui6values*);
-    *(.text.*_13firmware_core12charging_log4seal* .text.*_13firmware_core12charging_log10block_tail* .text.*_13firmware_core12charging_log13snapshot_tail* .text.*_10heatshrink7encoder* .text.*_13firmware_core7buttons*10Navigation5chord* .text.*_13firmware_core7buttons*10Navigation4step* .text.*_13firmware_core7buttons*10Navigation10finish_afc* .text.*_13firmware_core7buttons*10Navigation10finish_scp* .text.*_13firmware_core7buttons*10Navigation11finish_scan* .text.*_13firmware_core7buttons*10Navigation10skip_to_pd*);
     . = ALIGN(4);
     __eupper = .;
     /* Logger builds reserve the erase sectors starting at LOGGER_UPPER_END. */

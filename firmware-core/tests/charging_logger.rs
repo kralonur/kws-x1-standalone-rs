@@ -91,7 +91,7 @@ fn put(dst: &mut [u8], record: [u32; 4]) {
     }
 }
 
-fn export(disk: &storage::Disk<'_>, name: &[u8; 11]) -> Vec<u8> {
+fn layout(disk: &storage::Disk<'_>) -> (u32, u32, u32, u32) {
     let mut block = [0; storage::BLOCK_BYTES];
     disk.read(0, &mut block);
     assert_eq!(&block[54..62], b"FAT12   ");
@@ -100,7 +100,12 @@ fn export(disk: &storage::Disk<'_>, name: &[u8; 11]) -> Vec<u8> {
     let root = fat + u32::from(block[16]) * u32::from(u16::from_le_bytes([block[22], block[23]]));
     let root_blocks = (u16::from_le_bytes([block[17], block[18]]) as usize * 32)
         .div_ceil(storage::BLOCK_BYTES) as u32;
-    let data = root + root_blocks;
+    (fat, root, root + root_blocks, cluster_blocks)
+}
+
+fn export(disk: &storage::Disk<'_>, name: &[u8; 11]) -> Vec<u8> {
+    let mut block = [0; storage::BLOCK_BYTES];
+    let (fat, root, data, cluster_blocks) = layout(disk);
     let (mut cluster, size) = (root..data)
         .find_map(|lba| {
             disk.read(lba, &mut block);
@@ -116,6 +121,7 @@ fn export(disk: &storage::Disk<'_>, name: &[u8; 11]) -> Vec<u8> {
         })
         .unwrap_or_else(|| panic!("file not found: {name:?}"));
     let mut remaining = size.div_ceil(storage::BLOCK_BYTES) as u32;
+    let mut reader = disk.reader();
     let mut bytes = Vec::with_capacity(size);
     while remaining != 0 {
         assert!((2..0xff8).contains(&cluster));
@@ -123,7 +129,7 @@ fn export(disk: &storage::Disk<'_>, name: &[u8; 11]) -> Vec<u8> {
         assert!(first + cluster_blocks <= storage::BLOCKS);
         let count = remaining.min(cluster_blocks);
         for lba in first..first + count {
-            disk.read(lba, &mut block);
+            reader.read(lba, &mut block);
             bytes.extend_from_slice(&block);
         }
         remaining -= count;
@@ -200,7 +206,12 @@ fn journal_round_trips_to_read_only_disk() {
     );
     put(&mut old[16..32], storage::record(71, 256, 0x70003));
     assert!(storage::legacy(&old));
-    let disk = storage::Disk::new([&vi, &pd, &old, &blank, &blank]);
+    let sectors: [&[u8]; storage::SECTORS] = [&vi, &pd, &old, &blank, &blank];
+    let recovery = storage::recover(sectors);
+    assert_eq!(recovery.latest, 3);
+    assert_eq!(recovery.vi, Some((0, 3)));
+    assert_eq!(recovery.pd, Some((1, at)));
+    let disk = storage::Disk::new(sectors);
     let vi_header =
         "session,elapsed_ms,avg_voltage_mV,avg_current_mA,min_voltage_mV,peak_current_mA\r\n";
     assert_eq!(
@@ -287,6 +298,19 @@ fn full_compressed_pd_journal_fits_on_the_export_disk() {
     let disk = storage::Disk::new(sectors.each_ref().map(|sector| &sector[..]));
     let pd = export(&disk, b"PD000101CSV");
     assert!(pd.len() > 256 * 1024);
+    // The first file is PD, followed by VI. A host can reread a split row,
+    // jump past a compressed block, switch files, and seek backwards.
+    let (_, _, first, cluster_blocks) = layout(&disk);
+    let blocks = pd.len().div_ceil(storage::BLOCK_BYTES) as u32;
+    let vi = blocks.next_multiple_of(cluster_blocks);
+    let mut reader = disk.reader();
+    for offset in [0, 1, 1, blocks - 1, 0, vi, 1, 2, 0] {
+        let mut expected = [0; storage::BLOCK_BYTES];
+        let mut actual = [0; storage::BLOCK_BYTES];
+        disk.read(first + offset, &mut expected);
+        reader.read(first + offset, &mut actual);
+        assert_eq!(actual, expected, "data block {offset}");
+    }
     assert_eq!(
         pd.split(|&byte| byte == b'\n').count() - 2,
         (packet - 1) as usize * 6
@@ -324,7 +348,7 @@ fn clear_only_selects_valid_logger_headers() {
 fn torn_record_exports_only_committed_prefix() {
     let mut vi = [0xff; storage::SECTOR];
     let blank = [0xff; storage::SECTOR];
-    put(&mut vi[..16], storage::header(1, 0, false));
+    put(&mut vi[..16], storage::header(1, 1, false));
     put(
         &mut vi[16..32],
         storage::extrema_record(10, 5000, 0, 5000, 0),
@@ -337,6 +361,12 @@ fn torn_record_exports_only_committed_prefix() {
     assert_eq!(storage::committed_slots(&vi), 1);
     assert_eq!(storage::latest_session(&vi), 1);
     assert_eq!(storage::reusable_tail(&vi), None);
+    // A torn newest segment must not cause a write into an older one.
+    let mut earlier = blank;
+    put(&mut earlier, storage::header(1, 0, false));
+    let recovery = storage::recover([&vi, &earlier, &blank, &blank, &blank]);
+    assert_eq!(recovery.latest, 1);
+    assert_eq!(recovery.vi, None);
     let disk = storage::Disk::new([&vi, &blank, &blank, &blank, &blank]);
     assert_eq!(
         export(&disk, b"VI000102CSV").split(|&b| b == b'\n').count(),

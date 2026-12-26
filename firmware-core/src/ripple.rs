@@ -192,7 +192,7 @@ pub struct Reading {
     /// The capture's timebase, so a held trace keeps its own label.
     pub timebase: Timebase,
     pub trace: [Envelope; TRACE_COLUMNS],
-    /// The whole capture's spectrum, set by the caller ([`Spectrum::new`]).
+    /// The whole capture's spectrum, empty with statistics-only [`analyze`].
     pub spectrum: Spectrum,
 }
 
@@ -300,9 +300,71 @@ impl PeakHistory {
     }
 }
 
+/// Integer square root, one bit per round: `u64::isqrt` takes 0.5 KB.
+fn isqrt(value: u64) -> u32 {
+    (0..u32::BITS).rev().fold(0, |root, bit| {
+        let larger = root | 1 << bit;
+        if u64::from(larger).pow(2) <= value {
+            larger
+        } else {
+            root
+        }
+    })
+}
+
+/// One workspace for successive ADC captures and in-place transforms.
+/// Fill `samples()` before each analysis; the transform consumes them.
+pub struct Capture([f32; SAMPLE_COUNT]);
+
+impl Capture {
+    pub const EMPTY: Self = Self([0.0; SAMPLE_COUNT]);
+
+    pub fn samples(&mut self) -> &mut [u16; SAMPLE_COUNT] {
+        const { assert!(SAMPLE_COUNT.is_multiple_of(2) && align_of::<f32>() >= align_of::<u16>()) };
+        let tail = &mut self.0[SAMPLE_COUNT / 2..];
+        // SAFETY: the second half holds exactly SAMPLE_COUNT aligned u16s.
+        // Both types permit every bit pattern. This exclusive reborrow ends
+        // before the workspace is accessed as floats again.
+        unsafe { &mut *tail.as_mut_ptr().cast() }
+    }
+
+    pub fn analyze(&mut self, timebase: Timebase, window: usize) -> Reading {
+        let (mut reading, sum) = analyze_capture(self.samples(), timebase, window);
+        let mut hann = Spectrum::hann(sum);
+        for i in 0..SAMPLE_COUNT {
+            // Read halfword N+i before writing 2i and 2i+1. Even the last
+            // write ends at or before N+i, so no unread sample is touched.
+            let sample = self.samples()[i];
+            self.0[i] = hann(sample);
+        }
+        reading.spectrum = Spectrum::from_windowed(&mut self.0);
+        reading
+    }
+}
+
 /// Statistics over the whole capture, trace over the first `window`
 /// samples from the trigger ([`Sampling::window`]).
 pub fn analyze(samples: &[u16; SAMPLE_COUNT], timebase: Timebase, window: usize) -> Reading {
+    analyze_capture(samples, timebase, window).0
+}
+
+/// Like [`analyze`], also computing the spectrum from the same capture.
+pub fn analyze_with_spectrum(
+    samples: &[u16; SAMPLE_COUNT],
+    timebase: Timebase,
+    window: usize,
+    scratch: &mut [f32; SAMPLE_COUNT],
+) -> Reading {
+    let (mut reading, sum) = analyze_capture(samples, timebase, window);
+    reading.spectrum = Spectrum::from_sum(samples, scratch, sum);
+    reading
+}
+
+fn analyze_capture(
+    samples: &[u16; SAMPLE_COUNT],
+    timebase: Timebase,
+    window: usize,
+) -> (Reading, u32) {
     let window = window.clamp(TRACE_COLUMNS, MAX_WINDOW);
     let mut min = u16::MAX;
     let mut max = 0;
@@ -318,7 +380,7 @@ pub fn analyze(samples: &[u16; SAMPLE_COUNT], timebase: Timebase, window: usize)
     // Cauchy-Schwarz guarantees nonnegative variance. Even u16 samples at
     // this fixed capture length fit u64, including the fractional scale.
     let variance = SAMPLE_COUNT as u64 * square_sum - u64::from(sum).pow(2);
-    let rms_counts_x16 = ((variance * RMS_FRACTION.pow(2)).isqrt() / SAMPLE_COUNT as u64) as u32;
+    let rms_counts_x16 = isqrt(variance * RMS_FRACTION.pow(2)) / SAMPLE_COUNT as u32;
     let mean = (sum / SAMPLE_COUNT as u32) as u16;
     // Rising crossing only, and only where a whole trace window remains.
     // Never wrap the capture: its end and start are not adjacent in time.
@@ -346,7 +408,7 @@ pub fn analyze(samples: &[u16; SAMPLE_COUNT], timebase: Timebase, window: usize)
         }
         bin
     });
-    Reading {
+    let reading = Reading {
         min,
         max,
         mean,
@@ -356,15 +418,60 @@ pub fn analyze(samples: &[u16; SAMPLE_COUNT], timebase: Timebase, window: usize)
         timebase,
         trace,
         spectrum: Spectrum::EMPTY,
-    }
+    };
+    (reading, sum)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn square_root_rounds_down() {
+        let mut value = 1u64;
+        for _ in 0..100_000 {
+            // Xorshift64, over all magnitudes.
+            value ^= value << 13;
+            value ^= value >> 7;
+            value ^= value << 17;
+            let value = value >> (value % 64);
+            assert_eq!(u64::from(isqrt(value)), value.isqrt());
+            let square = value.isqrt().pow(2);
+            assert_eq!(u64::from(isqrt(square)), square.isqrt());
+            assert_eq!(
+                u64::from(isqrt(square.wrapping_sub(1))),
+                square.wrapping_sub(1).isqrt()
+            );
+        }
+        assert_eq!(isqrt(0), 0);
+        assert_eq!(isqrt(u64::MAX), u32::MAX);
+    }
+
     /// A half-capture trace window, which these cases were written for.
     const WINDOW: usize = SAMPLE_COUNT / 2;
+
+    #[test]
+    fn in_place_spectrum_preserves_unread_samples_across_captures() {
+        let mut capture = Capture::EMPTY;
+        // Opposing ramps give every halfword a distinct value, including
+        // the last pair where input and output overlap.
+        let mut samples = core::array::from_fn(|i| {
+            if i.is_multiple_of(2) {
+                i as u16
+            } else {
+                FULL_SCALE - i as u16
+            }
+        });
+        for window in [TRACE_COLUMNS, MAX_WINDOW] {
+            samples.reverse();
+            capture.samples().copy_from_slice(&samples);
+            let mut scratch = [0.0; SAMPLE_COUNT];
+            let expected =
+                analyze_with_spectrum(&samples, Timebase::default(), window, &mut scratch);
+            assert_eq!(capture.analyze(Timebase::default(), window), expected);
+            assert_eq!(capture.0, scratch);
+        }
+    }
 
     #[test]
     fn timebases_stay_near_their_label_within_adc_limits() {

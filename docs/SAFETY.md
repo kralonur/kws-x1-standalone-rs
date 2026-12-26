@@ -203,7 +203,10 @@ The portable PHY uses a DWT-derived microsecond clock, not the millisecond
 Embassy tick. Transmit overruns, slow samples, invalid sync, ping, parity,
 CRC or ACK get up to three attempts per register, each after a 100 UI idle
 gap or a completed closing ping, then fail; every attempt releases the data
-line. A NACK is an answer and is not retried.
+line. A NACK is an answer and is not retried. During a released 100 UI
+recovery gap the transport restores the incoming interrupt mask. The gap
+still runs for at least 16 ms. Timed exchanges, including the driven AFC reset
+pulse of the same length, keep the transaction mask.
 Only valid programmable-adapter type responses produce an SCP finding.
 The compact finding uses the two formerly reserved settings bits with a
 new record tag (0x5f). The QC-only 0x5e records retain their field positions

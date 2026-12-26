@@ -1,6 +1,6 @@
 //! Graphical pages: overview, line voltages, PD profile, PPS and AVS selectors,
 //! Quick Charge trigger, settings and the scrolling detail lists, drawn with
-//! `embedded-graphics` primitives and `u8g2-fonts` text on any RGB565 target.
+//! `embedded-graphics` primitives and `u8g2-fonts`' fonts on any RGB565 target.
 //! The renderer gathers the values; nothing here touches hardware.
 
 #![no_std]
@@ -10,13 +10,12 @@ use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, Rectangle};
 use firmware_core::buttons::{Detail, Level, RESET_STEPS, Tab};
 use firmware_core::dcp::Dcp;
-use u8g2_fonts::FontRenderer;
 use u8g2_fonts::fonts;
-use u8g2_fonts::types::{FontColor, HorizontalAlignment, VerticalPosition};
 
 mod charger;
 pub mod control_values;
 mod detail;
+mod font;
 mod graph;
 pub mod logger;
 mod overview;
@@ -25,6 +24,8 @@ mod ripple;
 mod settings;
 pub mod values;
 mod wire_triggers;
+
+use font::{Font, HorizontalAlignment};
 
 pub use charger::{
     afc_charger_lines, fcp_charger_lines, qc_charger_lines, qc_charger_sections, scp_charger_lines,
@@ -40,28 +41,29 @@ pub use wire_triggers::{
     draw_scp,
 };
 
+// Resolve each font's array length at compile time, before erasing it to a slice.
+macro_rules! font {
+    ($name:ty) => {{
+        const DATA: &[u8] = <$name as u8g2_fonts::Font>::DATA;
+        Font::new(DATA, &font::raster::<{ font::raster_size(DATA) }>(DATA))
+    }};
+}
+
 /// Voltage and current: Inconsolata Bold 19 px, numerals only.
-const READING: FontRenderer =
-    FontRenderer::new::<fonts::u8g2_font_inb19_mn>().with_ignore_unknown_chars(true);
+const READING: Font = font!(fonts::u8g2_font_inb19_mn);
 /// Power: Inconsolata Bold 27 px, numerals only.
-const POWER: FontRenderer =
-    FontRenderer::new::<fonts::u8g2_font_inb27_mn>().with_ignore_unknown_chars(true);
+const POWER: Font = font!(fonts::u8g2_font_inb27_mn);
 /// Titles, units and profile voltages: t0 16 px bold.
-const BOLD: FontRenderer =
-    FontRenderer::new::<fonts::u8g2_font_t0_16b_mr>().with_ignore_unknown_chars(true);
+const BOLD: Font = font!(fonts::u8g2_font_t0_16b_mr);
 /// Settings rows: t0 14 px bold.
-const ROW: FontRenderer =
-    FontRenderer::new::<fonts::u8g2_font_t0_14b_mr>().with_ignore_unknown_chars(true);
+const ROW: Font = font!(fonts::u8g2_font_t0_14b_mr);
 /// The graph's now/max values, which must fit one line: 6x13, monospaced.
-const GRAPH_VALUES: FontRenderer =
-    FontRenderer::new::<fonts::u8g2_font_6x13_mr>().with_ignore_unknown_chars(true);
+const GRAPH_VALUES: Font = font!(fonts::u8g2_font_6x13_mr);
 /// Labels, hints, peaks and the page counter: ProFont 12 px.
-const PLAIN: FontRenderer =
-    FontRenderer::new::<fonts::u8g2_font_profont12_mr>().with_ignore_unknown_chars(true);
+const PLAIN: Font = font!(fonts::u8g2_font_profont12_mr);
 /// Outlined cards' labels: Nokia Small, proportional, so its digits are
 /// narrow.
-const SMALL: FontRenderer =
-    FontRenderer::new::<fonts::u8g2_font_NokiaSmallPlain_tr>().with_ignore_unknown_chars(true);
+const SMALL: Font = font!(fonts::u8g2_font_NokiaSmallPlain_tr);
 
 const BLACK: Rgb565 = Rgb565::BLACK;
 const WHITE: Rgb565 = Rgb565::new(30, 61, 30);
@@ -488,6 +490,12 @@ fn ascii(bytes: &[u8]) -> &str {
 /// A frame to draw on, which may also record the page for a snapshot.
 pub trait Target: DrawTarget<Color = Rgb565> {
     fn snapshot(&mut self) -> Option<&mut firmware_core::snapshot::Snapshot>;
+
+    /// Color `length` pixels from `start` to the right, except those off the
+    /// frame. Text is drawn with it, so it is worth a fast one.
+    fn run(&mut self, start: Point, length: u32, color: Rgb565) {
+        fill(self, Rectangle::new(start, Size::new(length, 1)), color);
+    }
 }
 
 /// Add a string [`text`] draws to `snapshot`. Kept out of line, so the
@@ -495,18 +503,17 @@ pub trait Target: DrawTarget<Color = Rgb565> {
 #[inline(never)]
 fn record(
     snapshot: &mut firmware_core::snapshot::Snapshot,
-    font: &FontRenderer,
+    font: &Font,
     content: &str,
     position: Point,
     horizontal: HorizontalAlignment,
     color: Rgb565,
 ) {
-    let font_box = font.get_font_bounding_box(VerticalPosition::Baseline).size;
     snapshot.text(
         position.x,
         position.y,
         color.into_storage(),
-        (font_box.width, font_box.height),
+        font.size(),
         horizontal as u8,
         content,
     );
@@ -516,7 +523,7 @@ fn record(
 /// it in the target's snapshot, if any.
 fn text<D: Target>(
     target: &mut D,
-    font: &FontRenderer,
+    font: &Font,
     content: &str,
     position: Point,
     horizontal: HorizontalAlignment,
@@ -525,22 +532,12 @@ fn text<D: Target>(
     if let Some(snapshot) = target.snapshot() {
         record(snapshot, font, content, position, horizontal, color);
     }
-    // Glyph lookups cannot fail (unknown characters are skipped) and drawing
-    // into the frame is infallible.
-    font.render_aligned(
-        content,
-        position,
-        VerticalPosition::Baseline,
-        horizontal,
-        FontColor::Transparent(color),
-        target,
-    )
-    .ok()
-    .flatten()
-    .map_or(position.x, |area| area.top_left.x + area.size.width as i32)
+    font.draw(content, position, horizontal, |start, length| {
+        target.run(start, length, color);
+    })
 }
 
-fn fill<D: Target>(target: &mut D, area: Rectangle, color: Rgb565) {
+fn fill<D: Target + ?Sized>(target: &mut D, area: Rectangle, color: Rgb565) {
     target.fill_solid(&area, color).ok();
 }
 
@@ -645,7 +642,7 @@ fn sweep<D: Target>(target: &mut D, area: Rectangle, steps: u8) {
 /// A number followed by its unit.
 fn value_with_unit<D: Target>(
     target: &mut D,
-    font: &FontRenderer,
+    font: &Font,
     value: &Label,
     unit: &str,
     position: Point,
@@ -701,10 +698,7 @@ fn draw_header<D: Target>(target: &mut D, header: &Header<'_>) {
         let (label, color) = tab_style(*tab, passthrough);
         let shown = index == current;
         let width = if shown {
-            let label_width = BOLD
-                .get_rendered_dimensions(label, Point::zero(), VerticalPosition::Baseline)
-                .map_or(0, |dimensions| dimensions.advance.x);
-            (label_width + 2 * TAB_PADDING) as u32
+            (BOLD.width(label) + 2 * TAB_PADDING) as u32
         } else {
             FOLDED_TAB
         };
@@ -966,7 +960,7 @@ fn labelled_outline<D: Target>(
         target,
         Rectangle::new(
             Point::new(left - 2, area.top_left.y),
-            Size::new((width(&SMALL, label) + 4) as u32, 1),
+            Size::new((SMALL.width(label) + 4) as u32, 1),
         ),
         BLACK,
     );
@@ -978,12 +972,6 @@ fn labelled_outline<D: Target>(
         HorizontalAlignment::Left,
         color,
     );
-}
-
-/// How far `content` advances in `font`, in pixels.
-fn width(font: &FontRenderer, content: &str) -> i32 {
-    font.get_rendered_dimensions(content, Point::zero(), VerticalPosition::Baseline)
-        .map_or(0, |dimensions| dimensions.advance.x)
 }
 
 /// How the PD side of the port stands, for the Quick Charge hints.

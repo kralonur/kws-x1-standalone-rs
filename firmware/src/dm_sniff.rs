@@ -3,7 +3,7 @@
 //! [`LineAdc`](crate::line_adc::LineAdc) owns the pin and decides when its
 //! edges are watched.
 
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicBool, Ordering};
 use cortex_m::interrupt::InterruptNumber;
 use cortex_m::peripheral::{DWT, NVIC};
@@ -34,7 +34,7 @@ static STORM: AtomicBool = AtomicBool::new(false);
 pub static TRANSACTIONS: Channel<CriticalSectionRawMutex, Transaction, QUEUE> = Channel::new();
 
 /// The decoder and its µs clock, `None` while edges are not watched.
-static SNIFFER: Mutex<CriticalSectionRawMutex, RefCell<Option<Sniffer>>> =
+static SNIFFER: Mutex<CriticalSectionRawMutex, RefCell<Option<Cell<Sniffer>>>> =
     Mutex::new(RefCell::new(None));
 
 struct Sniffer {
@@ -93,7 +93,7 @@ pub fn start() -> bool {
         }
     });
     let started = sniffer.is_some();
-    SNIFFER.lock(|cell| cell.replace(sniffer));
+    SNIFFER.lock(|cell| cell.replace(sniffer.map(Cell::new)));
     started
 }
 
@@ -101,7 +101,8 @@ pub fn start() -> bool {
 /// that wrapped since the last edge only delays a pause by [`QUIET_US`].
 pub fn quiet() -> bool {
     SNIFFER.lock(|cell| {
-        cell.borrow().as_ref().is_none_or(|sniffer| {
+        cell.borrow_mut().as_mut().is_none_or(|sniffer| {
+            let sniffer = sniffer.get_mut();
             DWT::cycle_count().wrapping_sub(sniffer.last_edge)
                 >= QUIET_US.saturating_mul(sniffer.cycles_per_us)
         })
@@ -131,7 +132,7 @@ pub fn on_interrupt(line: impl InterruptNumber) {
     let high = hc32f460_hal::gpio::read_port(Port::B) & 1 != 0;
     let (storm, transaction) = SNIFFER.lock(|cell| {
         let mut cell = cell.borrow_mut();
-        let Some(sniffer) = cell.as_mut() else {
+        let Some(sniffer) = cell.as_mut().map(Cell::get_mut) else {
             return (false, None);
         };
         (sniffer.storm(cycles), sniffer.edge(cycles, high))

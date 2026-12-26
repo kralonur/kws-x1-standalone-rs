@@ -54,6 +54,8 @@ pub const INIT: &[(u8, &[u8])] = &[
         ],
     ),
     (CMD_INVERSION_ON, &[]),
+    (CMD_DISPLAY_ON, &[]),
+    (CMD_MEMORY_ACCESS_CONTROL, &[MADCTL]),
 ];
 
 /// Command codes (ST 9.1).

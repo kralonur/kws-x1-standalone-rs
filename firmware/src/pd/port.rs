@@ -27,14 +27,15 @@ enum Section {
     Ufp,
 }
 
-fn partner(observation: &Observation) -> Option<PartnerInfo> {
+fn partner(observation: &Observation) -> Option<&PartnerInfo> {
     observation
         .spr
+        .as_ref()
         .filter(|_| {
             observation.sniff.is_none()
                 && observation.capabilities.is_some_and(|caps| caps.count > 0)
         })
-        .map(|spr| spr.partner)
+        .map(|spr| &spr.partner)
 }
 
 /// The partner's first Source PDO when it is the Fixed 5V PDO it must be
