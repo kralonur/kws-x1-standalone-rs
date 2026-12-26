@@ -57,8 +57,8 @@ pub const PD_DROP_TAG: u32 = 8;
 /// PD CSV fragment kind (`event_tag & 0xff`) marking passive RX stop.
 pub const PD_STOP_KIND: u32 = 9;
 const ID_STEP: u8 = 1 << 3;
-// Bits 12..14 of a PD header: the number of data objects.
-fn data_objects(word0: u32) -> usize {
+/// Bits 12..14 of a PD header: the number of data objects.
+pub fn data_objects(word0: u32) -> usize {
     (word0 >> 12 & 7) as usize
 }
 /// The legacy three-sector allocation footer reserves even blank padding.

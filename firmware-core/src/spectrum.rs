@@ -63,16 +63,29 @@ impl Spectrum {
         scratch: &mut [f32; SAMPLE_COUNT],
         sum: u32,
     ) -> Self {
-        let mean = sum as f32 / SAMPLE_COUNT as f32;
-        // `(cos, sin)` of sample n's window phase.
-        let (mut cos, mut sin) = (1.0_f32, 0.0_f32);
+        let mut window = Self::hann(sum);
         for (value, &sample) in scratch.iter_mut().zip(samples) {
-            *value = (f32::from(sample) - mean) * (0.5 - 0.5 * cos);
+            *value = window(sample);
+        }
+        Self::from_windowed(scratch)
+    }
+
+    /// Window samples in capture order, using the same phase recurrence
+    /// whether the input is separate or being expanded in place.
+    pub(crate) fn hann(sum: u32) -> impl FnMut(u16) -> f32 {
+        let mean = sum as f32 / SAMPLE_COUNT as f32;
+        let (mut cos, mut sin) = (1.0_f32, 0.0_f32);
+        move |sample| {
+            let value = (f32::from(sample) - mean) * (0.5 - 0.5 * cos);
             (cos, sin) = (
                 cos * STEP_COS - sin * STEP_SIN,
                 sin * STEP_COS + cos * STEP_SIN,
             );
+            value
         }
+    }
+
+    pub(crate) fn from_windowed(scratch: &mut [f32; SAMPLE_COUNT]) -> Self {
         crate::fft::real(scratch);
         // Magnitudes in place of the real parts. Bin 0 packs DC (removed
         // above) and Nyquist, neither of which is ripple to show.

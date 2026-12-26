@@ -1,11 +1,13 @@
-//! Index U8g2 glyphs and decode their bitmaps at compile time. The packer
-//! compresses similar rows across fonts; drawing only scans set runs.
+//! Index U8g2 glyphs and decode their bitmaps at compile time. Monospaced
+//! glyphs share one set of metrics; drawing only scans set runs.
 
 use embedded_graphics::prelude::Point;
 
 pub(crate) struct Font {
     width: u8,
     height: u8,
+    after_space: u8,
+    fixed: bool,
     stride: usize,
     records: &'static [u8],
 }
@@ -21,6 +23,9 @@ pub(crate) enum HorizontalAlignment {
 // U8g2 header and record layout:
 // <https://github.com/olikraus/u8g2/wiki/u8g2fontformat>
 const HEADER: usize = 23;
+// U8g2 bounding-box mode 2 gives every glyph the same cell.
+const BOX_MODE: usize = 1;
+const MONOSPACED: u8 = 2;
 const BACKGROUND_BITS: usize = 2;
 const FOREGROUND_BITS: usize = 3;
 const FIELD_BITS: usize = 4;
@@ -28,23 +33,43 @@ const BOX_WIDTH: usize = 9;
 const BOX_HEIGHT: usize = 10;
 const FIRST: u8 = b' ';
 // Width, height, left bearing, bottom bearing and advance. Zero advance
-// marks holes in the character range, especially in the numeric fonts.
+// marks holes in a proportional font's character range.
 const METRICS: usize = 5;
-// Read each byte-aligned row as a word and mask off any following bits.
-// Pad the last row so even a single-byte row allows a complete word read.
+// Rows share bytes. Pad the last glyph so every row can start a word read.
 const PAD: usize = size_of::<u32>() - 1;
+const BYTE_BITS: usize = u8::BITS as usize;
 
-const fn row_bytes(width: u8) -> usize {
-    (width as usize).div_ceil(u8::BITS as usize)
+// Record zero is space. The numeric fonts then jump straight to '*',
+// so start the remaining range at the second U8g2 record.
+const fn after_space(data: &[u8]) -> u8 {
+    assert!(data[HEADER] == FIRST);
+    data[HEADER + data[HEADER + 1] as usize]
+}
+
+const fn slot(code: usize, after_space: u8) -> Option<usize> {
+    if code == FIRST as usize {
+        Some(0)
+    } else if code >= after_space as usize {
+        Some(1 + code - after_space as usize)
+    } else {
+        None
+    }
+}
+
+const fn bitmap_bytes(data: &[u8]) -> usize {
+    let pixels = data[BOX_WIDTH] as usize * data[BOX_HEIGHT] as usize;
+    pixels.div_ceil(BYTE_BITS)
 }
 
 const fn stride(data: &[u8]) -> usize {
-    let row = row_bytes(data[BOX_WIDTH]);
-    METRICS + row * data[BOX_HEIGHT] as usize
+    let bitmap = bitmap_bytes(data);
+    if data[BOX_MODE] == MONOSPACED {
+        bitmap
+    } else {
+        METRICS + bitmap
+    }
 }
 
-/// U8g2 records start with a character code and their length in bytes.
-/// Index the whole range, up to the zero-length terminator.
 pub(crate) const fn raster_size(data: &[u8]) -> usize {
     let mut at = HEADER;
     let mut last = FIRST;
@@ -52,7 +77,10 @@ pub(crate) const fn raster_size(data: &[u8]) -> usize {
         last = data[at];
         at += data[at + 1] as usize;
     }
-    (last - FIRST + 1) as usize * stride(data) + PAD
+    // Every bitmap starts METRICS bytes into its slot, even when those
+    // metrics are shared at the front and later slots contain only pixels.
+    let last = slot(last as usize, after_space(data)).expect("last glyph has a slot");
+    last * stride(data) + METRICS + bitmap_bytes(data) + PAD
 }
 
 struct Bits<'a> {
@@ -72,9 +100,17 @@ impl Bits<'_> {
 
 pub(crate) const fn raster<const N: usize>(data: &[u8]) -> [u8; N] {
     let mut out = [0; N];
+    let fixed = data[BOX_MODE] == MONOSPACED;
     let mut at = HEADER;
+    let mut previous = FIRST;
     while data[at + 1] != 0 {
-        let start = (data[at] - FIRST) as usize * stride(data);
+        let code = data[at];
+        // Fixed cells have no per-glyph advance to mark a missing character.
+        assert!(!fixed || previous == FIRST || code == previous + 1);
+        previous = code;
+        let index = slot(code as usize, after_space(data)).expect("glyph has a slot");
+        let start = index * stride(data);
+        let metrics = if fixed { 0 } else { start };
         let mut bits = Bits {
             data,
             bit: (at + 2) * 8,
@@ -85,15 +121,17 @@ pub(crate) const fn raster<const N: usize>(data: &[u8]) -> [u8; N] {
         while field < METRICS {
             let count = data[FIELD_BITS + field];
             let bias = if field < 2 { 0 } else { 1 << (count - 1) };
-            out[start + field] = bits.read(count).wrapping_sub(bias);
+            let value = bits.read(count).wrapping_sub(bias);
+            assert!(!fixed || index == 0 || out[field] == value);
+            out[metrics + field] = value;
             field += 1;
         }
-        let width = out[start] as usize;
-        let height = out[start + 1] as usize;
-        // The draw loop shifts a u32 by a full run and uses advance 0 for gaps.
-        assert!(width <= data[BOX_WIDTH] as usize && width < u32::BITS as usize);
-        assert!(height <= data[BOX_HEIGHT] as usize && out[start + METRICS - 1] != 0);
-        let row = row_bytes(data[BOX_WIDTH]);
+        let width = out[metrics] as usize;
+        let height = out[metrics + 1] as usize;
+        // Even a row starting at the last bit of a byte must fit in one word.
+        assert!(width + BYTE_BITS - 1 <= u32::BITS as usize);
+        assert!(width <= data[BOX_WIDTH] as usize && height <= data[BOX_HEIGHT] as usize);
+        assert!(out[metrics + METRICS - 1] != 0);
         let mut pixel = 0;
         while pixel < width * height {
             let background = bits.read(data[BACKGROUND_BITS]) as usize;
@@ -103,8 +141,7 @@ pub(crate) const fn raster<const N: usize>(data: &[u8]) -> [u8; N] {
                 pixel += background;
                 let end = pixel + foreground;
                 while pixel < end && pixel < width * height {
-                    let x = pixel % width;
-                    out[start + METRICS + pixel / width * row + x / 8] |= 1 << (x % 8);
+                    out[start + METRICS + pixel / BYTE_BITS] |= 1 << (pixel % BYTE_BITS);
                     pixel += 1;
                 }
                 if pixel >= width * height || bits.read(1) == 0 {
@@ -131,6 +168,8 @@ impl Font {
         Self {
             width: data[BOX_WIDTH],
             height: data[BOX_HEIGHT],
+            after_space: after_space(data),
+            fixed: data[BOX_MODE] == MONOSPACED,
             stride: stride(data),
             records,
         }
@@ -141,11 +180,13 @@ impl Font {
     }
 
     fn glyph(&self, character: char) -> Option<Glyph> {
-        let index = (character as usize).checked_sub(FIRST as usize)?;
-        let record = self.records.get(index * self.stride..)?;
-        let &[width, height, left, bottom, advance, ref bitmap @ ..] = record else {
+        let start = slot(character as usize, self.after_space)? * self.stride;
+        let metrics = if self.fixed { 0 } else { start };
+        let &[width, height, left, bottom, advance] = self.records.get(metrics..)?.first_chunk()?;
+        let bitmap = self.records.get(start + METRICS..)?;
+        if bitmap.len() <= PAD {
             return None;
-        };
+        }
         (advance != 0).then_some(Glyph {
             width: width.into(),
             height: height.into(),
@@ -205,13 +246,12 @@ impl Font {
             end = end.max(Some(left + glyph.width));
             let top = position.y - glyph.bottom - glyph.height;
             let mask = (1_u32 << glyph.width) - 1;
-            let mut bitmap = glyph.bitmap;
             for y in 0..glyph.height {
-                let Some(bytes) = bitmap.first_chunk::<4>() else {
+                let bit = (y * glyph.width) as usize;
+                let Some(bytes) = glyph.bitmap[bit / BYTE_BITS..].first_chunk() else {
                     break;
                 };
-                let mut row = u32::from_le_bytes(*bytes) & mask;
-                bitmap = &bitmap[row_bytes(self.width)..];
+                let mut row = (u32::from_le_bytes(*bytes) >> (bit % BYTE_BITS)) & mask;
                 let mut x = left;
                 while row != 0 {
                     let skip = row.trailing_zeros();

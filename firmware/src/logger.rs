@@ -42,11 +42,12 @@ pub async fn prepare_restart() {
 }
 static RECORDING: AtomicBool = AtomicBool::new(false);
 static DROPPED: AtomicU32 = AtomicU32::new(0);
+// A packet's first word uses only the 16-bit header and three SOP bits.
+// An impossible header marks a stop in the queue only, not in the journal.
+const STOP: u32 = u32::MAX;
 struct Event {
     at: u64,
     words: [u32; format::PACKET_WORDS],
-    count: usize,
-    kind: u32,
 }
 static EVENTS: Channel<CriticalSectionRawMutex, Event, QUEUE_CAPACITY> = Channel::new();
 
@@ -74,7 +75,7 @@ pub fn pd_packet(bytes: &[u8]) {
         return;
     };
     let header = u16::from_le_bytes(*header);
-    let count = usize::from((header >> 12) & 7);
+    let count = format::data_objects(u32::from(header));
     let Some(objects) = objects.get(..count * size_of::<u32>()) else {
         return;
     };
@@ -86,8 +87,6 @@ pub fn pd_packet(bytes: &[u8]) {
     enqueue(Event {
         at: embassy_time::Instant::now().as_millis(),
         words,
-        count: count + 1,
-        kind: 0,
     });
 }
 #[inline(never)]
@@ -95,9 +94,7 @@ pub fn pd_stopped() {
     if RECORDING.load(Ordering::Relaxed) {
         enqueue(Event {
             at: embassy_time::Instant::now().as_millis(),
-            words: [1; format::PACKET_WORDS],
-            count: 1,
-            kind: format::PD_STOP_KIND,
+            words: [STOP; format::PACKET_WORDS],
         });
     }
 }
@@ -287,12 +284,17 @@ impl Writer {
             }
             self.event_id += 1;
             // Assign IDs before suppression to preserve the journal numbering.
-            // Only complete checked PD packets use kind 0.
-            let packet = &event.words[..event.count];
-            if event.kind == 0 && selective_log::routine(packet) {
-                continue;
-            }
-            let tag = (self.event_id << format::PD_PACKET_ID_SHIFT) | event.kind;
+            let (kind, packet) = if event.words[0] == STOP {
+                // A passive RX stop has always been one journal word, 1.
+                (format::PD_STOP_KIND, &[1][..])
+            } else {
+                let packet = &event.words[..=format::data_objects(event.words[0])];
+                if selective_log::routine(packet) {
+                    continue;
+                }
+                (0, packet)
+            };
+            let tag = (self.event_id << format::PD_PACKET_ID_SHIFT) | kind;
             if !self.push_pd(elapsed, tag, packet).await {
                 return;
             }

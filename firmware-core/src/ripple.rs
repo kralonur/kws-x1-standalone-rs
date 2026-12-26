@@ -312,10 +312,40 @@ fn isqrt(value: u64) -> u32 {
     })
 }
 
+/// One workspace for successive ADC captures and in-place transforms.
+/// Fill `samples()` before each analysis; the transform consumes them.
+pub struct Capture([f32; SAMPLE_COUNT]);
+
+impl Capture {
+    pub const EMPTY: Self = Self([0.0; SAMPLE_COUNT]);
+
+    pub fn samples(&mut self) -> &mut [u16; SAMPLE_COUNT] {
+        const { assert!(SAMPLE_COUNT.is_multiple_of(2) && align_of::<f32>() >= align_of::<u16>()) };
+        let tail = &mut self.0[SAMPLE_COUNT / 2..];
+        // SAFETY: the second half holds exactly SAMPLE_COUNT aligned u16s.
+        // Both types permit every bit pattern. This exclusive reborrow ends
+        // before the workspace is accessed as floats again.
+        unsafe { &mut *tail.as_mut_ptr().cast() }
+    }
+
+    pub fn analyze(&mut self, timebase: Timebase, window: usize) -> Reading {
+        let (mut reading, sum) = analyze_capture(self.samples(), timebase, window);
+        let mut hann = Spectrum::hann(sum);
+        for i in 0..SAMPLE_COUNT {
+            // Read halfword N+i before writing 2i and 2i+1. Even the last
+            // write ends at or before N+i, so no unread sample is touched.
+            let sample = self.samples()[i];
+            self.0[i] = hann(sample);
+        }
+        reading.spectrum = Spectrum::from_windowed(&mut self.0);
+        reading
+    }
+}
+
 /// Statistics over the whole capture, trace over the first `window`
 /// samples from the trigger ([`Sampling::window`]).
 pub fn analyze(samples: &[u16; SAMPLE_COUNT], timebase: Timebase, window: usize) -> Reading {
-    analyze_capture(samples, timebase, window, None)
+    analyze_capture(samples, timebase, window).0
 }
 
 /// Like [`analyze`], also computing the spectrum from the same capture.
@@ -325,15 +355,16 @@ pub fn analyze_with_spectrum(
     window: usize,
     scratch: &mut [f32; SAMPLE_COUNT],
 ) -> Reading {
-    analyze_capture(samples, timebase, window, Some(scratch))
+    let (mut reading, sum) = analyze_capture(samples, timebase, window);
+    reading.spectrum = Spectrum::from_sum(samples, scratch, sum);
+    reading
 }
 
 fn analyze_capture(
     samples: &[u16; SAMPLE_COUNT],
     timebase: Timebase,
     window: usize,
-    scratch: Option<&mut [f32; SAMPLE_COUNT]>,
-) -> Reading {
+) -> (Reading, u32) {
     let window = window.clamp(TRACE_COLUMNS, MAX_WINDOW);
     let mut min = u16::MAX;
     let mut max = 0;
@@ -377,7 +408,7 @@ fn analyze_capture(
         }
         bin
     });
-    Reading {
+    let reading = Reading {
         min,
         max,
         mean,
@@ -386,11 +417,9 @@ fn analyze_capture(
         triggered: trigger.is_some(),
         timebase,
         trace,
-        spectrum: match scratch {
-            Some(scratch) => Spectrum::from_sum(samples, scratch, sum),
-            None => Spectrum::EMPTY,
-        },
-    }
+        spectrum: Spectrum::EMPTY,
+    };
+    (reading, sum)
 }
 
 #[cfg(test)]
@@ -420,6 +449,29 @@ mod tests {
 
     /// A half-capture trace window, which these cases were written for.
     const WINDOW: usize = SAMPLE_COUNT / 2;
+
+    #[test]
+    fn in_place_spectrum_preserves_unread_samples_across_captures() {
+        let mut capture = Capture::EMPTY;
+        // Opposing ramps give every halfword a distinct value, including
+        // the last pair where input and output overlap.
+        let mut samples = core::array::from_fn(|i| {
+            if i.is_multiple_of(2) {
+                i as u16
+            } else {
+                FULL_SCALE - i as u16
+            }
+        });
+        for window in [TRACE_COLUMNS, MAX_WINDOW] {
+            samples.reverse();
+            capture.samples().copy_from_slice(&samples);
+            let mut scratch = [0.0; SAMPLE_COUNT];
+            let expected =
+                analyze_with_spectrum(&samples, Timebase::default(), window, &mut scratch);
+            assert_eq!(capture.analyze(Timebase::default(), window), expected);
+            assert_eq!(capture.0, scratch);
+        }
+    }
 
     #[test]
     fn timebases_stay_near_their_label_within_adc_limits() {

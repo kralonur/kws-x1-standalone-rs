@@ -4,7 +4,7 @@
 use embassy_time::{Duration, Timer};
 use firmware_core::buttons::View;
 use firmware_core::ripple::{
-    MIN_SAMPLE_CYCLES, PeakHistory, SAMPLE_COUNT, Sampling, Timebase, analyze_with_spectrum,
+    Capture, MIN_SAMPLE_CYCLES, PeakHistory, SAMPLE_COUNT, Sampling, Timebase,
 };
 use hc32f460_hal::adc::{Adc1, AmplifiedPin, CaptureError, SampleTime};
 use hc32f460_hal::dma::{self, Unit};
@@ -55,10 +55,7 @@ pub async unsafe fn new() -> Result<Adc1, CaptureError> {
 #[embassy_executor::task]
 pub async fn run(mut adc: Option<Adc1>, clock_hz: u32) {
     let sender = &crate::RIPPLE;
-    let mut samples = [0u16; SAMPLE_COUNT];
-    // The spectrum's working buffer, kept with the task rather than on the
-    // stack.
-    let mut scratch = [0f32; SAMPLE_COUNT];
+    let mut workspace = Capture::EMPTY;
     let mut sample_cycles = MIN_SAMPLE_CYCLES;
     let mut timebase = Timebase::default();
     let mut history = PeakHistory::default();
@@ -75,15 +72,14 @@ pub async fn run(mut adc: Option<Adc1>, clock_hz: u32) {
                 }
                 let window = match (adc.as_mut(), timebase.sampling(clock_hz)) {
                     (Some(adc), Some(sampling)) => {
-                        capture(adc, &mut samples, &mut sample_cycles, sampling)
+                        capture(adc, workspace.samples(), &mut sample_cycles, sampling)
                             .await
                             .map(|()| sampling.window)
                     }
                     _ => None,
                 };
                 sender.send(window.map(|window| {
-                    let mut reading =
-                        analyze_with_spectrum(&samples, timebase, window, &mut scratch);
+                    let mut reading = workspace.analyze(timebase, window);
                     history.add(&mut reading);
                     reading
                 }));
