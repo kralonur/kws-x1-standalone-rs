@@ -251,7 +251,7 @@ You can start a new recording without unplugging.
 
 ### Upgrading from older firmware
 
-Firmware v0.15.0 uses the same log format and storage area as v0.14.0.
+Firmware v0.16.0 uses the same log format and storage area as v0.14.0 and v0.15.0.
 If you're upgrading from v0.13.x or earlier, the update can overwrite log
 data because the first of the six original log sectors now holds code.
 Firmware v0.14.0 and newer cannot export PD logs recorded before that change.
