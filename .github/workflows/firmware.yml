@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     tags: ['firmware-v[0-9]+.*']
+    paths-ignore: ['release-notes/**']
   pull_request:
   workflow_dispatch:
 

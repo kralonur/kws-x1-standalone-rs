@@ -216,10 +216,23 @@ never fetches or runs renderer code named by a snapshot.
 
 ## Release automation
 
+### Correcting published release notes
+
+To correct a published description, edit [`release-notes/<tag>.md`](../release-notes/)
+in a pull request. Use the exact tag, including any prerelease suffix. On a push
+to `main`, the [sync workflow](../.github/workflows/release-notes.yml) updates
+only the body of the matching published release. It never changes tags or assets.
+Adding, renaming or deleting a file does not publish, update or remove a release.
+
+Keep the notes nonempty and under 10,000 characters. If someone edited the
+description directly on GitHub, first bring the file in line with the live
+text in a separate merge. Then submit the correction.
+
 ### Firmware builds and release downloads
 
-`.github/workflows/firmware.yml` runs on pull requests, pushes to `main`, manual
-runs and **`firmware-v*` tags**, independently of flasher releases. It checks
+`.github/workflows/firmware.yml` runs on pull requests, pushes to `main` (except
+release-note-only changes), manual runs and **`firmware-v*` tags**, independently
+of flasher releases. It checks
 formatting, firmware Clippy (including diagnostics), and the offline packaging
 regressions, then builds release firmware **without diagnostic features**
 for `thumbv7em-none-eabihf`.
@@ -292,8 +305,9 @@ notarized; packaging does not replace hardware validation.
 ### Web viewer deployment
 
 [`.github/workflows/deploy-pages.yml`](../.github/workflows/deploy-pages.yml)
-builds the viewer on pushes to `main` or runs started manually. It uses the
-`wasm-bindgen` version in `Cargo.lock` and the pnpm version in `web/package.json`.
+builds the viewer on pushes to `main` (except release-note-only changes) or
+runs started manually. It uses the `wasm-bindgen` version in `Cargo.lock` and
+the pnpm version in `web/package.json`.
 After the build, format, lint and type checks pass, it publishes `web/dist` to
 [GitHub Pages](https://kralonur.github.io/kws-x1-standalone-rs/). In the repo's
 Pages settings, the source is **GitHub Actions**. No firmware tag is required;
