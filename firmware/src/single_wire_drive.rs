@@ -636,13 +636,17 @@ fn communicate<R>(
     operation(&mut phy).map_err(Failure::Control)
 }
 
-/// BASEPRI while a transaction runs: masks every NVIC line (priorities 1
+/// BASEPRI during timed exchanges: masks every NVIC line (priorities 1
 /// and above, `NVIC_PRIO_BITS` = 4) so no handler stretches a bit; SysTick
 /// (priority 0) still runs. Unmasked, handlers delayed single samples by
 /// 33 µs against the 8 µs budget on hardware. Masked lines stay pending and
-/// run on restore; thread-mode tasks already wait for this busy loop, and
-/// one poll is at most three attempts of about 25 ms each.
+/// run on restore, including during a released recovery gap. Thread-mode
+/// tasks still wait for this busy loop.
 const TRANSACTION_BASEPRI: u8 = 1 << (8 - hc32f460_pac::NVIC_PRIO_BITS);
+
+/// The pinned transport's 100-UI retry gap (also before an AFC reset).
+/// Its only other delay this long is the *driven* AFC reset pulse.
+const RECOVERY_US: u32 = 100 * single_wire_protocols::UI_US;
 
 struct Phy<'a> {
     drive: &'a mut DataDrive,
@@ -650,6 +654,8 @@ struct Phy<'a> {
     receiver: DmInput<'a>,
     /// Any sampled D− high, even a malformed or incomplete response ping.
     saw_high: bool,
+    /// Only an explicit D− release can start an interruptible recovery gap.
+    released: bool,
     start: u32,
     cycles_per_us: u32,
     basepri: u8,
@@ -657,9 +663,7 @@ struct Phy<'a> {
 
 impl Drop for Phy<'_> {
     fn drop(&mut self) {
-        // SAFETY: restores the BASEPRI read in `Phy::new`; this thread-mode
-        // owner raised it and no critical section relies on its value.
-        unsafe { cortex_m::register::basepri::write(self.basepri) };
+        self.restore_mask();
     }
 }
 
@@ -697,10 +701,17 @@ impl<'a> Phy<'a> {
             dp,
             receiver,
             saw_high: false,
+            released: false,
             start,
             cycles_per_us,
             basepri,
         })
+    }
+
+    fn restore_mask(&self) {
+        // SAFETY: this thread-mode owner raised BASEPRI solely for wire
+        // timing. No critical section relies on it; restore the incoming mask.
+        unsafe { cortex_m::register::basepri::write(self.basepri) };
     }
 }
 
@@ -708,6 +719,7 @@ impl Transport for Phy<'_> {
     type Error = Infallible;
     fn drive(&mut self, high: Option<bool>) -> Result<(), Infallible> {
         self.drive.wire(self.dp, high);
+        self.released = high.is_none();
         Ok(())
     }
     fn sample(&mut self) -> Result<bool, Infallible> {
@@ -720,9 +732,18 @@ impl Transport for Phy<'_> {
         DWT::cycle_count().wrapping_sub(self.start) / self.cycles_per_us
     }
     fn delay_us(&mut self, us: u32) {
+        // Keep RX waits and all driven pulses masked. During recovery no
+        // edge is timed; an interrupt may lengthen but never shorten the gap.
+        let recovery = us == RECOVERY_US && self.released;
+        if recovery {
+            self.restore_mask();
+        }
         let start = DWT::cycle_count();
         while DWT::cycle_count().wrapping_sub(start) < us * self.cycles_per_us {
             core::hint::spin_loop();
+        }
+        if recovery {
+            cortex_m::register::basepri_max::write(TRANSACTION_BASEPRI);
         }
     }
 }

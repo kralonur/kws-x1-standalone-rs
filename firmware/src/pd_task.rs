@@ -79,17 +79,26 @@ pub async fn run(
     } else if let Some(released) = passthrough(&mut observation).await {
         sniff(&mut observation, released).await;
     }
+    // Publish the terminal state on entry and after any failed restart.
+    // Otherwise only these three fields can change while waiting.
+    let idle_state = |o: &pd::Observation| (o.irq_high, o.irq_count, o.silent_settled);
+    let mut publish = true;
     loop {
+        let previous = idle_state(&observation);
         observation.irq_high = input.is_high();
         observation.irq_count = PD_IRQ_COUNT.load(Ordering::Relaxed);
         observation.silent_settled = Instant::now().as_millis() >= SILENT_SETTLED.as_millis();
-        store_observation(&observation);
-        // The timeout also publishes the input's level, without an edge.
+        if publish || idle_state(&observation) != previous {
+            store_observation(&observation);
+            publish = false;
+        }
+        // The timeout also samples the input's level, without an edge.
         let asked = crate::PD_COMMANDS.wait_restart();
         let asked = embassy_time::with_timeout(crate::METER_READ_PERIOD, asked).await;
         if asked.is_ok() && sink_mode {
             if let Some(report) = startup {
                 restart_charger(&mut observation, report).await;
+                publish = true;
             }
             // Nothing was sent, so the charger needs no reset: start over alone.
             if startup.is_none() || observation.phase == pd::Phase::Guarded {
@@ -242,7 +251,7 @@ async fn sniff(observation: &mut pd::Observation, released: pd::Snapshot) {
                     }
                     if let pd_service::Outcome::Packet(packet) = outcome {
                         crate::logger::pd_packet(packet.bytes());
-                        view.record(&packet.frame());
+                        view.record(&packet);
                         changed = true;
                     }
                 }

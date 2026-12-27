@@ -151,6 +151,16 @@ impl Meter<'_> {
         Timer::after_millis(1_000).await;
     }
 
+    async fn port_identity(&self) {
+        self.until("identity", 5_000, |m| {
+            m.spr()
+                .partner
+                .port
+                .is_some_and(|p| !p.identity.is_pending())
+        })
+        .await;
+    }
+
     async fn select(&self, commands: &[PdCommand]) {
         for &command in commands {
             self.selection.apply(command);
@@ -464,15 +474,32 @@ fn scans_the_port() {
     completes(Chip::new(), 65, async |meter| {
         meter.settled().await;
         meter.selection.apply(PdCommand::QueryPort);
+        meter.port_identity().await;
+        println!("{:?}", meter.spr().partner.port);
+        no_resets(meter);
+    });
+}
+
+#[test]
+fn port_scan_survives_a_new_offer_during_settling() {
+    // QUERY_SETTLE in the sink policy. RX cancels the command wait before
+    // this gate opens; the scan must resume without a second button press.
+    const SETTLE_MS: u64 = 500;
+    completes(Chip::new(), 65, async |meter| {
+        meter.settled().await;
+        let start = Instant::now();
+        meter.selection.apply(PdCommand::QueryPort);
+        let before = meter.events.borrow().len();
+        meter.commands.borrow_mut().push_back(Command::UpdateOffer);
         meter
-            .until("identity", 5_000, |m| {
-                m.spr()
-                    .partner
-                    .port
-                    .is_some_and(|p| !matches!(p.identity, Answer::Pending))
+            .until("renewed contract", SETTLE_MS, |m| {
+                m.events.borrow()[before..]
+                    .iter()
+                    .any(|e| matches!(e, Event::Contract(_)))
             })
             .await;
-        println!("{:?}", meter.spr().partner.port);
+        meter.port_identity().await;
+        assert!(start.elapsed() >= Duration::from_millis(SETTLE_MS));
         no_resets(meter);
     });
 }

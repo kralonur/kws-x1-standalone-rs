@@ -270,5 +270,15 @@ fn thumb_bl_filtered_stream_inflates_exact_sectors_across_sliding_window() -> Re
     .map_err(|error| anyhow::anyhow!("Inflate failed: {error:?}"))?;
     assert_eq!(total, expected.len());
     assert_eq!(inflated, expected);
+
+    // Neither a missing LZMA2 end marker nor trailing bytes count as
+    // success, even if the decoder has already emitted the entire image.
+    let trailing = [packed.as_slice(), &[0]].concat();
+    for bad in [&packed[..packed.len() - 1], trailing.as_slice()] {
+        assert_eq!(
+            inflate_sectors(bad, &mut window, |_| true),
+            Err(firmware_image::ImageError::BadStream)
+        );
+    }
     Ok(())
 }

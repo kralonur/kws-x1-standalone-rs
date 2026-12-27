@@ -72,10 +72,6 @@ impl Observation {
             listen: None,
         }
     }
-    /// Replace transport telemetry without dropping slider/sniffer/boot history.
-    pub fn with_phy(self, phy: fusb302_pd::observation::Observation) -> Self {
-        Self { phy, ..self }
-    }
 }
 
 // Construct a fresh rendering view; existing board state must use with_phy.
@@ -169,7 +165,7 @@ impl SniffObservation {
     }
     /// Log one CRC-checked SOP frame. Source_Capabilities replace the stored
     /// PDOs first, so a later Request decodes against the newest offer.
-    pub fn record(&mut self, frame: &firmware_core::pd_rx::Frame<'_>) {
+    pub fn record(&mut self, frame: &fusb302_pd::service::Packet) {
         if frame.header() & fusb302_pd::header::EXTENDED == 0
             && let Ok(objects) = frame.source_capabilities()
         {
@@ -565,7 +561,7 @@ fn phase_line(row: &mut [u8; 24], observation: &Observation) {
         ),
         Phase::Negotiating if observation.quick_charge => put(row, b"RESTARTING PD"),
         Phase::Negotiating => {
-            if let Some(spr) = observation.spr.filter(|s| s.psrdy_seen) {
+            if let Some(spr) = observation.spr.as_ref().filter(|s| s.psrdy_seen) {
                 put(row, b"--V CONTRACT LIVE");
                 decimal_voltage(row, 0, spr.target_mv);
                 if let Some(tag) = apdo_tag(spr.supply) {
@@ -578,7 +574,7 @@ fn phase_line(row: &mut [u8; 24], observation: &Observation) {
             } else {
                 put(
                     row,
-                    match observation.spr.map(|spr| spr.supply) {
+                    match observation.spr.as_ref().map(|spr| spr.supply) {
                         Some(SessionSupply::Pps(_)) => b"PPS NEGOTIATING",
                         Some(SessionSupply::Avs(_)) => b"AVS NEGOTIATING",
                         _ => b"SPR NEGOTIATING",
@@ -616,13 +612,13 @@ fn phase_line(row: &mut [u8; 24], observation: &Observation) {
 /// Fixed-width CC diagnostic lines. PRE and POST are distinct; missing POST
 /// never implies restoration. No renderer ownership, MMIO or bus access.
 pub fn lines(observation: &Observation) -> [[u8; 24]; 8] {
-    if let Some(sniff) = observation.sniff {
+    if let Some(sniff) = &observation.sniff {
         return sniff_lines(sniff);
     }
     if observation.phase == Phase::Passive {
         return passive_lines(observation);
     }
-    if let Some(spr) = observation.spr {
+    if let Some(spr) = &observation.spr {
         return spr_lines(observation, spr);
     }
     if observation.selected_cc.is_some() || observation.rx_error != 0 {
@@ -698,7 +694,7 @@ fn passive_lines(observation: &Observation) -> [[u8; 24]; 8] {
 }
 
 /// Passthrough page: status row, then the latest messages, oldest first.
-fn sniff_lines(sniff: SniffObservation) -> [[u8; 24]; 8] {
+fn sniff_lines(sniff: &SniffObservation) -> [[u8; 24]; 8] {
     use firmware_core::pd_sniff::{Row, Rp, describe};
     let mut rows = [[b' '; 24]; 8];
     let mut head = Row::new();
@@ -822,11 +818,12 @@ pub fn startup_lines(observation: &Observation) -> Option<[[u8; 24]; 8]> {
 pub fn caps_lines(observation: &Observation) -> Option<[[u8; 24]; 8]> {
     observation
         .sniff
+        .as_ref()
         .filter(|sniff| sniff.caps_count > 0)
         .map(sniff_caps_lines)
 }
 
-fn sniff_caps_lines(sniff: SniffObservation) -> [[u8; 24]; 8] {
+fn sniff_caps_lines(sniff: &SniffObservation) -> [[u8; 24]; 8] {
     use firmware_core::pd_sniff::{Row, describe_pdo};
     let mut rows = [[b' '; 24]; 8];
     let mut head = Row::new();
@@ -915,7 +912,7 @@ fn rx_lines(observation: &Observation) -> [[u8; 24]; 8] {
     phase_line(&mut rows[7], observation);
     rows
 }
-fn spr_lines(observation: &Observation, spr: SprObservation) -> [[u8; 24]; 8] {
+fn spr_lines(observation: &Observation, spr: &SprObservation) -> [[u8; 24]; 8] {
     let mut rows = [[b' '; 24]; 8];
     put(
         &mut rows[0],

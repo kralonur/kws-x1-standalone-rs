@@ -2,7 +2,7 @@
 //! the charger and the cable. [`Selection`] is the policy of the `pd-sink` engine.
 use core::cell::Cell;
 
-use embassy_time::{Duration, Instant, Timer};
+use embassy_time::{Duration, Instant, with_deadline};
 use fusb302_pd::{
     observation::{Observation, SprObservation},
     port::Shared,
@@ -34,8 +34,6 @@ const STATUS_MIN_INTERVAL: Duration = Duration::from_millis(200);
 const RETRY_DELAY: Duration = Duration::from_millis(100);
 /// How often to try a question that the charger does not let through.
 const MAX_ATTEMPTS: u8 = 3;
-/// How often the engine asks for something to do. Buttons and pages change slower.
-const COMMAND_POLL: Duration = Duration::from_millis(5);
 
 /// Maximum requested voltage in mV, from the rated input range.
 pub const MAX_REQUEST_MV: u32 = 30_000;
@@ -433,6 +431,7 @@ impl<'a> Selection<'a> {
             && !self.has_pending()
         {
             self.pending.set(Some(FIVE_VOLTS));
+            self.port.wake_policy();
         }
     }
 
@@ -440,6 +439,7 @@ impl<'a> Selection<'a> {
     pub fn request_epr_offer(&self) {
         if self.epr_capable() && self.established.get().is_some() && self.in_spr() {
             self.epr_offer.set(EprOffer::Asked);
+            self.port.wake_policy();
         }
     }
 
@@ -459,6 +459,7 @@ impl<'a> Selection<'a> {
             && !self.port_requested.get();
         if possible {
             self.cable.set(Some(mode));
+            self.port.wake_policy();
         }
         possible
     }
@@ -487,6 +488,7 @@ impl<'a> Selection<'a> {
         self.port_requested.set(true);
         self.attempts.set(0);
         self.query_at.set(Instant::now() + QUERY_SETTLE);
+        self.port.wake_policy();
         true
     }
 
@@ -811,6 +813,7 @@ impl<'a> Selection<'a> {
             && self.candidate.get() != self.target.get();
         if possible {
             self.pending.set(Some(self.candidate.get()));
+            self.port.wake_policy();
         }
         possible
     }
@@ -890,6 +893,25 @@ impl<'a> Selection<'a> {
             self.target.set(established);
         }
         self.cool_down();
+    }
+
+    /// Only time gates can open without a control request or a new engine event.
+    fn deadline(&self, now: Instant) -> Option<Instant> {
+        if self.established.get().is_none() || self.job.get().is_some() || self.cable_active() {
+            return None;
+        }
+        if let Some(until) = self.wait_until.get().filter(|&at| at > now) {
+            return Some(until);
+        }
+        if !self.is_pd3() {
+            return None;
+        }
+        self.pps_status_at
+            .get()
+            .into_iter()
+            .chain([self.query_at.get()])
+            .filter(|&at| at > now)
+            .min()
     }
 
     /// What to do next, if nothing is going on.
@@ -1307,10 +1329,21 @@ impl pd_sink::Policy for &Selection<'_> {
 
     async fn command(&mut self) -> Command {
         loop {
+            // Sample before checking the gates: a deadline crossing during
+            // `next` must still wake us if the gate was closed when checked.
+            let now = Instant::now();
             if let Some(command) = self.next() {
                 return command;
             }
-            Timer::after(COMMAND_POLL).await;
+            // RX or maintenance may cancel this wait. Requests stay latched
+            // above and the next command future checks them before sleeping.
+            let changed = self.port.policy_changed();
+            match self.deadline(now) {
+                Some(at) => {
+                    let _ = with_deadline(at, changed).await;
+                }
+                None => changed.await,
+            }
         }
     }
 }

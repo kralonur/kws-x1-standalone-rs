@@ -4,9 +4,8 @@
 use embassy_time::{Duration, Timer};
 use firmware_core::buttons::View;
 use firmware_core::ripple::{
-    MIN_SAMPLE_CYCLES, PeakHistory, Reading, SAMPLE_COUNT, Sampling, Timebase, analyze,
+    Capture, MIN_SAMPLE_CYCLES, PeakHistory, SAMPLE_COUNT, Sampling, Timebase,
 };
-use firmware_core::spectrum::Spectrum;
 use hc32f460_hal::adc::{Adc1, AmplifiedPin, CaptureError, SampleTime};
 use hc32f460_hal::dma::{self, Unit};
 use hc32f460_hal::gpio::Port;
@@ -55,17 +54,14 @@ pub async unsafe fn new() -> Result<Adc1, CaptureError> {
 /// `clock_hz` is ADC1's clock, which sets each timebase's sampling.
 #[embassy_executor::task]
 pub async fn run(mut adc: Option<Adc1>, clock_hz: u32) {
-    let sender = crate::RIPPLE.sender();
-    let mut samples = [0u16; SAMPLE_COUNT];
-    // The spectrum's working buffer, kept with the task rather than on the
-    // stack.
-    let mut scratch = [0f32; SAMPLE_COUNT];
+    let sender = &crate::RIPPLE;
+    let mut workspace = Capture::EMPTY;
     let mut sample_cycles = MIN_SAMPLE_CYCLES;
     let mut timebase = Timebase::default();
     let mut history = PeakHistory::default();
     loop {
         let live = crate::BUTTON_STATE
-            .try_get()
+            .get()
             .filter(|input| input.page.view() == View::Ripple && !input.ripple_hold);
         match live {
             Some(input) => {
@@ -74,19 +70,19 @@ pub async fn run(mut adc: Option<Adc1>, clock_hz: u32) {
                     timebase = input.ripple_timebase;
                     history.clear();
                 }
-                let reading = match (adc.as_mut(), timebase.sampling(clock_hz)) {
+                let window = match (adc.as_mut(), timebase.sampling(clock_hz)) {
                     (Some(adc), Some(sampling)) => {
-                        capture(adc, &mut samples, &mut sample_cycles, timebase, sampling)
+                        capture(adc, workspace.samples(), &mut sample_cycles, sampling)
                             .await
-                            .map(|mut reading| {
-                                history.add(&mut reading);
-                                reading.spectrum = Spectrum::new(&samples, &mut scratch);
-                                reading
-                            })
+                            .map(|()| sampling.window)
                     }
                     _ => None,
                 };
-                sender.send(reading);
+                sender.send(window.map(|window| {
+                    let mut reading = workspace.analyze(timebase, window);
+                    history.add(&mut reading);
+                    reading
+                }));
             }
             // A smoothed readout restarts with the next live capture.
             None => history.clear(),
@@ -100,9 +96,8 @@ async fn capture(
     adc: &mut Adc1,
     samples: &mut [u16; SAMPLE_COUNT],
     sample_cycles: &mut u8,
-    timebase: Timebase,
     sampling: Sampling,
-) -> Option<Reading> {
+) -> Option<()> {
     if *sample_cycles != sampling.sample_cycles {
         let sample_time = SampleTime::new(sampling.sample_cycles)?;
         adc.set_sample_time(sample_time).ok()?;
@@ -110,6 +105,5 @@ async fn capture(
     }
     // SAFETY: always awaited, never leaked; no access to the task-owned
     // buffer until capture has quiesced DMA.
-    unsafe { adc.capture(samples).await }.ok()?;
-    Some(analyze(samples, timebase, sampling.window))
+    unsafe { adc.capture(samples).await }.ok().map(|_| ())
 }

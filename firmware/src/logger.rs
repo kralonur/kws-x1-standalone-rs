@@ -21,6 +21,8 @@ const PC_VBUS_MV: core::ops::RangeInclusive<u32> = 4400..=5500;
 // Queue capacity and per-meter-pass drain bound for asynchronous PD RX.
 const QUEUE_CAPACITY: usize = 32;
 const DRAIN_LIMIT: usize = 4;
+/// One millisecond tick for other bus users after programming a PD block.
+const PD_WRITE_PAUSE_MS: u64 = 1;
 // PD tags use the top 24 bits for the packet ID.
 const MAX_EVENT_ID: u32 = 0x00ff_ffff;
 const FULL: &str = "LOGGER FULL - EXPORT";
@@ -40,11 +42,12 @@ pub async fn prepare_restart() {
 }
 static RECORDING: AtomicBool = AtomicBool::new(false);
 static DROPPED: AtomicU32 = AtomicU32::new(0);
+// A packet's first word uses only the 16-bit header and three SOP bits.
+// An impossible header marks a stop in the queue only, not in the journal.
+const STOP: u32 = u32::MAX;
 struct Event {
     at: u64,
     words: [u32; format::PACKET_WORDS],
-    count: usize,
-    kind: u32,
 }
 static EVENTS: Channel<CriticalSectionRawMutex, Event, QUEUE_CAPACITY> = Channel::new();
 
@@ -72,7 +75,7 @@ pub fn pd_packet(bytes: &[u8]) {
         return;
     };
     let header = u16::from_le_bytes(*header);
-    let count = usize::from((header >> 12) & 7);
+    let count = format::data_objects(u32::from(header));
     let Some(objects) = objects.get(..count * size_of::<u32>()) else {
         return;
     };
@@ -84,8 +87,6 @@ pub fn pd_packet(bytes: &[u8]) {
     enqueue(Event {
         at: embassy_time::Instant::now().as_millis(),
         words,
-        count: count + 1,
-        kind: 0,
     });
 }
 #[inline(never)]
@@ -93,9 +94,7 @@ pub fn pd_stopped() {
     if RECORDING.load(Ordering::Relaxed) {
         enqueue(Event {
             at: embassy_time::Instant::now().as_millis(),
-            words: [1; format::PACKET_WORDS],
-            count: 1,
-            kind: format::PD_STOP_KIND,
+            words: [STOP; format::PACKET_WORDS],
         });
     }
 }
@@ -157,15 +156,13 @@ impl Writer {
         }
     }
     pub fn start(&mut self, now: u64) {
-        let vi = tail();
+        let format::Recovery { latest, vi, pd } = format::recover(sectors());
         // Give VI first claim on a free sector if it has no reusable tail.
         let mut free = free_sectors();
         if vi.is_none() && free.next().is_none() {
             self.fail_full(FULL);
             return;
         }
-        let pd = pd_tail();
-        let latest = latest_session();
         if latest >= format::MAX_SESSIONS {
             self.fail_full(SESSION_LIMIT);
             return;
@@ -175,12 +172,13 @@ impl Writer {
         self.full = false;
         self.stopping = false;
         self.pd_full = pd.is_none() && free.next().is_none();
-        (self.pd_base, self.pd_end) = pd.unwrap_or((0, 0));
+        let position = |(i, offset)| (START + i * flash::SECTOR, offset);
+        (self.pd_base, self.pd_end) = pd.map(position).unwrap_or((0, 0));
         self.pd = format::PdBlock::new(session);
         self.event_id = 0;
         self.session = session;
         self.segment = 0;
-        (self.base, self.index) = vi.unwrap_or((0, 0));
+        (self.base, self.index) = vi.map(position).unwrap_or((0, 0));
         self.vi_pending = vi.is_some();
         self.start = now;
         {
@@ -238,7 +236,8 @@ impl Writer {
             },
         );
         render::put(&mut lines[2], b"SESSIONS: 00/00");
-        render::decimal(&mut lines[2], 10, 2, latest_session());
+        let format::Recovery { latest, vi, pd } = format::recover(sectors());
+        render::decimal(&mut lines[2], 10, 2, latest);
         render::decimal(&mut lines[2], 13, 2, format::MAX_SESSIONS);
         let free = free_sectors().count();
         render::put(&mut lines[3], b"FREE SECTORS: 0/0");
@@ -246,14 +245,13 @@ impl Writer {
         render::decimal(&mut lines[3], 16, 1, format::SECTORS as u32);
         // A new session may reuse partially filled sectors. Give VI first
         // claim on an unused sector, just as when starting.
-        let vi_tail = tail().is_some();
-        if !vi_tail && free == 0 {
+        if vi.is_none() && free == 0 {
             render::put(&mut lines[4], b"VOLT/CURRENT FULL");
         }
         if if self.active {
             self.pd_full
         } else {
-            free <= usize::from(!vi_tail) && pd_tail().is_none()
+            free <= usize::from(vi.is_none()) && pd.is_none()
         } {
             render::put(&mut lines[5], b"PD STORAGE FULL");
         }
@@ -286,19 +284,21 @@ impl Writer {
             }
             self.event_id += 1;
             // Assign IDs before suppression to preserve the journal numbering.
-            // Only complete checked PD packets use kind 0.
-            if event.kind == 0 && selective_log::routine(&event.words[..event.count]) {
-                continue;
-            }
-            let bus = I2C3.lock().await;
-            let tag = (self.event_id << format::PD_PACKET_ID_SHIFT) | event.kind;
-            if !self.push_pd(elapsed, tag, &event.words[..event.count]) {
+            let (kind, packet) = if event.words[0] == STOP {
+                // A passive RX stop has always been one journal word, 1.
+                (format::PD_STOP_KIND, &[1][..])
+            } else {
+                let packet = &event.words[..=format::data_objects(event.words[0])];
+                if selective_log::routine(packet) {
+                    continue;
+                }
+                (0, packet)
+            };
+            let tag = (self.event_id << format::PD_PACKET_ID_SHIFT) | kind;
+            if !self.push_pd(elapsed, tag, packet).await {
                 return;
             }
-            drop(bus);
-            embassy_time::Timer::after_millis(1).await;
         }
-        let _bus = I2C3.lock().await;
         let dropped = DROPPED.swap(0, Ordering::Relaxed);
         let Ok(elapsed) = u32::try_from(now - self.start) else {
             self.fail("LOGGER TIME LIMIT");
@@ -308,28 +308,20 @@ impl Writer {
             self.fail("LOGGER TIME LIMIT");
             return;
         }
-        if dropped != 0 && !self.push_pd(elapsed, format::PD_DROP_TAG, &[dropped]) {
+        if dropped != 0 && !self.push_pd(elapsed, format::PD_DROP_TAG, &[dropped]).await {
             return;
         }
-        if self.stopping {
-            if !EVENTS.is_empty() || !self.seal_pd() {
+        let summary = if self.stopping {
+            if !EVENTS.is_empty() {
+                // flush() immediately runs another drain, even for RAM-only batches.
+                embassy_futures::yield_now().await;
                 return;
             }
-            if let Some(summary) = self.window.finish()
-                && !self.save_summary(summary)
-            {
+            if !self.seal_pd().await {
                 return;
             }
-            self.active = false;
-            self.stopping = false;
-            self.message = if self.pd_full {
-                "VI STOPPED - PD FULL"
-            } else {
-                "RECORDING STOPPED"
-            };
-            return;
-        }
-        {
+            self.window.finish()
+        } else {
             let reading = match reading {
                 Some((mv, ma)) => {
                     let (Ok(mv), Ok(ma)) = (u16::try_from(mv), i16::try_from(ma)) else {
@@ -340,25 +332,46 @@ impl Writer {
                 }
                 None => None,
             };
-            if let Some(summary) = self.window.observe(elapsed, reading) {
-                self.save_summary(summary);
+            self.window.observe(elapsed, reading)
+        };
+        if let Some(s) = summary.filter(|s| s.keep(self.last_summary)) {
+            let _bus = I2C3.lock().await;
+            if !self.append(format::extrema_record(
+                s.at, s.avg_mv, s.avg_ma, s.min_mv, s.peak_ma,
+            )) {
+                return;
             }
+            self.last_summary = Some(s);
+        }
+        if self.stopping {
+            self.active = false;
+            self.stopping = false;
+            self.message = if self.pd_full {
+                "VI STOPPED - PD FULL"
+            } else {
+                "RECORDING STOPPED"
+            };
         }
     }
     /// Buffer one PD packet, first writing the block if it is full.
-    fn push_pd(&mut self, at: u32, tag: u32, words: &[u32]) -> bool {
+    async fn push_pd(&mut self, at: u32, tag: u32, words: &[u32]) -> bool {
         if self.pd_full || self.pd.push(at, tag, words) {
             return true;
         }
-        if !self.seal_pd() {
+        if !self.seal_pd().await {
             return false;
         }
+        if self.pd_full {
+            return true;
+        }
         // An empty block holds any single packet.
-        self.pd_full || self.pd.push(at, tag, words)
+        let pushed = self.pd.push(at, tag, words);
+        Timer::after_millis(PD_WRITE_PAUSE_MS).await;
+        pushed
     }
     /// Compress and write the buffered PD block, if any. Returns false only
     /// when the logger failed; running out of PD space stops PD capture.
-    fn seal_pd(&mut self) -> bool {
+    async fn seal_pd(&mut self) -> bool {
         if self.pd_full || self.pd.is_empty() {
             return true;
         }
@@ -367,6 +380,7 @@ impl Writer {
             self.fail("LOGGER COMPRESS FAILED");
             return false;
         };
+        let _bus = I2C3.lock().await;
         if self.pd_base == 0 || self.pd_end + 4 * len > format::SECTOR {
             // Take a new sector without taking the last free one from VI if
             // it has no writable tail.
@@ -391,17 +405,6 @@ impl Writer {
         }
         self.pd_end += 4 * len;
         self.pd = format::PdBlock::new(self.session);
-        true
-    }
-    fn save_summary(&mut self, s: selective_log::Summary) -> bool {
-        if s.keep(self.last_summary) {
-            if !self.append(format::extrema_record(
-                s.at, s.avg_mv, s.avg_ma, s.min_mv, s.peak_ma,
-            )) {
-                return false;
-            }
-            self.last_summary = Some(s);
-        }
         true
     }
     fn append(&mut self, words: [u32; 4]) -> bool {
@@ -455,40 +458,16 @@ fn free_sectors() -> impl Iterator<Item = usize> {
         .step_by(flash::SECTOR)
         .filter(|&base| format::sector_free(sectors(), (base - START) / flash::SECTOR))
 }
-/// The latest sector of each stream is the only append candidate. A torn tail
-/// seals that sector; a later header starts a fresh segment without overwriting it.
-fn latest(stream: format::Stream) -> Option<usize> {
-    (START..END)
-        .step_by(flash::SECTOR)
-        .filter(|&b| format::stream(bytes(b)) == Some(stream))
-        .max_by_key(|&b| {
-            (
-                format::latest_session(bytes(b)),
-                flash::read(b + 4),
-                flash::read(b + 8),
-                b,
-            )
-        })
-}
-fn tail() -> Option<(usize, usize)> {
-    let base = latest(format::Stream::Extrema)?;
-    format::reusable_tail(bytes(base)).map(|index| (base, index))
-}
-fn pd_tail() -> Option<(usize, usize)> {
-    let base = latest(format::Stream::Pd)?;
-    format::pd_tail(bytes(base)).map(|end| (base, end))
-}
-fn latest_session() -> u32 {
-    (START..END)
-        .step_by(flash::SECTOR)
-        .map(|b| format::latest_session(bytes(b)))
-        .max()
-        .unwrap_or(0)
-}
 fn ready_message() -> &'static str {
-    if latest_session() >= format::MAX_SESSIONS {
+    // With boot capture armed the meter calls start() before displaying a
+    // message. Let start() scan once and apply its own failure precedence.
+    if RECORDING.load(Ordering::Relaxed) {
+        return "READY";
+    }
+    let recovery = format::recover(sectors());
+    if recovery.latest >= format::MAX_SESSIONS {
         SESSION_LIMIT
-    } else if tail().is_some() || free_sectors().next().is_some() {
+    } else if recovery.vi.is_some() || free_sectors().next().is_some() {
         "READY"
     } else {
         FULL

@@ -19,18 +19,19 @@ fn in_session(observation: &Observation) -> bool {
 
 /// Startup creates a session placeholder even for a non-PD charger. Its
 /// pending information queries are not meaningful until a PD offer arrives.
-fn partner_info(observation: &Observation) -> Option<firmware_core::pd_partner::PartnerInfo> {
+fn partner_info(observation: &Observation) -> Option<&firmware_core::pd_partner::PartnerInfo> {
     observation
         .spr
+        .as_ref()
         .filter(|_| {
             in_session(observation) && observation.capabilities.is_some_and(|caps| caps.count > 0)
         })
-        .map(|spr| spr.partner)
+        .map(|spr| &spr.partner)
 }
 
 /// The Source's extended capabilities report a Battery, so the battery
 /// requests are asked (`pd_partner::PartnerInfo::battery_query`).
-fn reports_battery(partner: firmware_core::pd_partner::PartnerInfo) -> bool {
+fn reports_battery(partner: &firmware_core::pd_partner::PartnerInfo) -> bool {
     matches!(partner.source_extended, firmware_core::pd_partner::Answer::Value(source)
         if source.first_battery().is_some())
 }
@@ -365,7 +366,7 @@ pub(super) fn answer_caption<T>(answer: &firmware_core::pd_partner::Answer<T>) -
 /// Third charger section: Source_Info and the latest Status.
 fn status_rows(
     mut rows: [[u8; 24]; 8],
-    partner: firmware_core::pd_partner::PartnerInfo,
+    partner: &firmware_core::pd_partner::PartnerInfo,
 ) -> [[u8; 24]; 8] {
     use firmware_core::pd_partner::Answer;
     put(&mut rows[1], b"SRC INFO:");
@@ -454,7 +455,7 @@ fn status_rows(
 /// Battery_Capabilities and Battery_Status describe it (capacities in 0.1 Wh).
 fn battery_rows(
     mut rows: [[u8; 24]; 8],
-    partner: firmware_core::pd_partner::PartnerInfo,
+    partner: &firmware_core::pd_partner::PartnerInfo,
 ) -> [[u8; 24]; 8] {
     use firmware_core::pd_partner::{Answer, Capacity, Charging};
     // "----.-WH" from 0.1 Wh, or "UNKNOWN".

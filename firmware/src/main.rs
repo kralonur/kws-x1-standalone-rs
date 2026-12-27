@@ -17,9 +17,11 @@ mod flash;
 #[cfg(feature = "flash-probe")]
 mod flash_probe;
 mod ina226;
+mod latest;
 mod line_adc;
 mod lis3dh;
 mod logger;
+mod mem;
 mod usb_bus;
 mod usb_export;
 // The application presents MSC; the unpacker uses the same controller for HID.
@@ -48,10 +50,10 @@ mod upper;
 use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use crate::latest::Latest;
 use embassy_executor::{InterruptExecutor, Spawner};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
-use embassy_sync::watch::Watch;
 use hc32f460_hal::gpio::{self, AlternateMode, AlternatePin, InputPin, Port};
 // The `#[cortex_m_rt::interrupt]` expansion checks `interrupt::INT0xx`, and the
 // PAC exposes the generated `Interrupt` enum through that path.
@@ -166,9 +168,9 @@ static mut FRAMEBUFFER: core::mem::MaybeUninit<Frame> = core::mem::MaybeUninit::
 static PULSES: AtomicU32 = AtomicU32::new(0);
 /// `button_task` sends the input state when it changes; the renderer and PD
 /// trial read it.
-static BUTTON_STATE: Watch<CriticalSectionRawMutex, button_logic::Input, 1> = Watch::new();
+static BUTTON_STATE: Latest<button_logic::Input> = Latest::new();
 /// Last settings-save result, published by the input task for its status line.
-static SETTINGS_SAVE: Watch<CriticalSectionRawMutex, settings_store::Status, 1> = Watch::new();
+static SETTINGS_SAVE: Latest<settings_store::Status> = Latest::new();
 /// Non-blocking PD command bus: coalesces preview steps, reserves space for
 /// Confirm/queries, and guarantees `PdCommand::Restart` delivery.
 struct PdCommandBus {
@@ -222,28 +224,70 @@ static PD_COMMANDS: PdCommandBus = PdCommandBus::new();
 static CABLE_ASKED: AtomicBool = AtomicBool::new(false);
 /// How the renderer laid out the shown detail list: `button_task` limits
 /// scrolling to it and the PD trial reads the cable section in view.
-static DETAIL_VIEW: Watch<CriticalSectionRawMutex, (Detail, ui::ListView), 1> = Watch::new();
-// One bitmap, outside both observations and async futures.
+static DETAIL_VIEW: Latest<(Detail, ui::ListView)> = Latest::new();
+// One bitmap, outside both observations and async futures. Keep the smallest
+// IDs sorted so the summary and first mode pages never scan 8 KiB under
+// interrupt exclusion. Discover SVIDs holds six pairs (PD 3.3 §6.4.12.4).
+const SVID_PREFIX: usize = 12;
+struct CableSvids {
+    all: firmware_core::pd_svids::Svids,
+    first: [u16; SVID_PREFIX],
+}
+impl CableSvids {
+    // Keep only the smallest IDs in ascending order. Zero terminates a
+    // reply and doubles as an empty slot. The bitmap checks uniqueness.
+    fn insert(&mut self, mut id: u16) {
+        for slot in &mut self.first {
+            if id == 0 {
+                break;
+            }
+            if *slot == 0 || id < *slot {
+                core::mem::swap(slot, &mut id);
+            }
+        }
+    }
+}
 static CABLE_SVIDS: embassy_sync::blocking_mutex::Mutex<
-    embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex,
-    core::cell::RefCell<firmware_core::pd_svids::Svids>,
-> = embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new(
-    firmware_core::pd_svids::Svids::EMPTY,
-));
+    CriticalSectionRawMutex,
+    core::cell::RefCell<CableSvids>,
+> = embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new(CableSvids {
+    all: firmware_core::pd_svids::Svids::EMPTY,
+    first: [0; SVID_PREFIX],
+}));
 struct CableSvidStore;
 static CABLE_SVID_STORE: CableSvidStore = CableSvidStore;
 impl firmware_core::pd_svids::Store for CableSvidStore {
     fn clear(&self) {
-        CABLE_SVIDS.lock(|cell| cell.borrow_mut().clear());
+        CABLE_SVIDS.lock(|cell| {
+            let mut ids = cell.borrow_mut();
+            ids.all.clear();
+            ids.first.fill(0);
+        });
     }
     fn response(&self, objects: &[u32]) -> Option<firmware_core::pd_svids::Progress> {
-        CABLE_SVIDS.lock(|cell| cell.borrow_mut().response(objects))
+        CABLE_SVIDS.lock(|cell| {
+            let mut ids = cell.borrow_mut();
+            let progress = ids.all.response(objects)?;
+            if !progress.repeated {
+                for &pair in &objects[1..] {
+                    ids.insert((pair >> 16) as u16);
+                    ids.insert(pair as u16);
+                }
+            }
+            Some(progress)
+        })
     }
     fn at(&self, index: u16) -> Option<u16> {
-        CABLE_SVIDS.lock(|cell| cell.borrow().at(index))
+        CABLE_SVIDS.lock(|cell| {
+            let ids = cell.borrow();
+            match ids.first.get(usize::from(index)) {
+                Some(&id) => (id != 0).then_some(id),
+                None => ids.all.at(index),
+            }
+        })
     }
     fn contains(&self, svid: u16) -> bool {
-        CABLE_SVIDS.lock(|cell| cell.borrow().contains(svid))
+        CABLE_SVIDS.lock(|cell| cell.borrow().all.contains(svid))
     }
 }
 /// The longest panel refresh in the last full [`PEAK_WINDOW`], in nominal
@@ -285,22 +329,24 @@ impl WindowPeak {
 }
 static PD_IRQ_COUNT: AtomicU32 = AtomicU32::new(0);
 /// Latest PD observation: the PD task sends it, the renderer reads it.
-static PD_OBSERVATION: Watch<CriticalSectionRawMutex, pd::Observation, 1> =
-    Watch::new_with(pd::Observation::new());
+static PD_OBSERVATION: Latest<pd::Observation> = Latest::new();
 
 /// Send the PD observation to the renderer without a flash log entry.
 #[inline(never)]
 fn publish_observation(observation: &pd::Observation) {
     #[cfg(any(feature = "pd-boot-diagnostic", feature = "cable-log"))]
     flash_log::note_progress(observation);
-    PD_OBSERVATION.sender().send(*observation);
+    PD_OBSERVATION.send(*observation);
 }
 
 /// The last published PD observation.
 fn latest_observation() -> pd::Observation {
-    PD_OBSERVATION
-        .try_get()
-        .unwrap_or_else(pd::Observation::new)
+    PD_OBSERVATION.get().unwrap_or_else(pd::Observation::new)
+}
+
+/// Read a little of the last published PD observation, without copying it.
+fn with_observation<R>(read: impl FnOnce(&pd::Observation) -> R) -> Option<R> {
+    PD_OBSERVATION.with(read)
 }
 
 /// Store the PD observation for the renderer. `pd-boot-diagnostic` also keeps
@@ -370,34 +416,29 @@ mod stall {
 }
 
 /// Screen orientation: `tilt_task` sends it, `meter_task` applies it.
-static ORIENTATION: Watch<CriticalSectionRawMutex, Orientation, 1> = Watch::new();
+static ORIENTATION: Latest<Orientation> = Latest::new();
 /// Line voltages: `line_task` sends each scan (`None` when one fails) while
 /// the lines page is shown; `meter_task` draws them.
-static LINE_VOLTAGES: Watch<CriticalSectionRawMutex, Option<line_adc::LineVoltages>, 1> =
-    Watch::new();
+static LINE_VOLTAGES: Latest<Option<line_adc::LineVoltages>> = Latest::new();
 /// Experimental thermistor estimate. `line_task` is the only writer and
 /// publishes `None` outside the System page or when its scan fails.
-static TEMPERATURE: Watch<CriticalSectionRawMutex, Option<i16>, 1> = Watch::new();
+static TEMPERATURE: Latest<Option<i16>> = Latest::new();
 /// ADC2 reference count; cleared when scans are idle or fail, never replaced
 /// with a nominal supply voltage for the ripple estimate.
-static ADC_REFERENCE: Watch<CriticalSectionRawMutex, Option<u16>, 1> = Watch::new();
+static ADC_REFERENCE: Latest<Option<u16>> = Latest::new();
 /// Quick Charge trigger state: `line_task` sends it, `meter_task` draws it.
-static QC_STATUS: Watch<CriticalSectionRawMutex, qc_drive::Status, 1> = Watch::new();
+static QC_STATUS: Latest<qc_drive::Status> = Latest::new();
 // Terminal SCP evidence must survive a fast transition back to an idle driver.
-static SCP_RESULT: Watch<CriticalSectionRawMutex, (u8, single_wire_drive::Status), 1> =
-    Watch::new();
+static SCP_RESULT: Latest<(u8, single_wire_drive::Status)> = Latest::new();
 /// Every FCP status, kept after the trigger goes idle so its result shows.
-static FCP_RESULT: Watch<CriticalSectionRawMutex, (u8, single_wire_drive::Status), 1> =
-    Watch::new();
+static FCP_RESULT: Latest<(u8, single_wire_drive::Status)> = Latest::new();
 /// The same for AFC.
-static AFC_RESULT: Watch<CriticalSectionRawMutex, (u8, single_wire_drive::Status), 1> =
-    Watch::new();
+static AFC_RESULT: Latest<(u8, single_wire_drive::Status)> = Latest::new();
 /// The meter's averaged raw reading: `meter_task` sends it, the button task
 /// hands it to the calibration steps.
-static METER_MEAN: Watch<CriticalSectionRawMutex, Option<Mean>, 1> = Watch::new();
+static METER_MEAN: Latest<Option<Mean>> = Latest::new();
 /// Ripple captures: acquisition task publishes, display task consumes.
-static RIPPLE: Watch<CriticalSectionRawMutex, Option<firmware_core::ripple::Reading>, 1> =
-    Watch::new();
+static RIPPLE: Latest<Option<firmware_core::ripple::Reading>> = Latest::new();
 
 /// Startup exits after spawning tasks, but these routes belong to the firmware
 /// until reset. Dropping a route would disable its NVIC line.
@@ -773,7 +814,7 @@ async fn main(spawner: Spawner) {
     // Compaction may erase the inactive sector. Never start it in the
     // read-only export or before the upper image has been verified.
     let cleared = upper_installed && store.save(settings);
-    SETTINGS_SAVE.sender().send(store.status());
+    SETTINGS_SAVE.send(store.status());
     // The cable test runs only on a boot after a power-up (the restart's power
     // cycle), with its request verifiably cleared first. A reset during that
     // clear, or any other reset without power loss, cannot repeat it: that

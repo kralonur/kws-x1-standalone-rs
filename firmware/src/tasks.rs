@@ -66,7 +66,7 @@ pub async fn tilt_task(input: InputPin) {
     // needs INT1 to stay high for `SETTLE_MS`: a turn holds the new position,
     // a jolt does not.
     const REFRACTORY_MS: u64 = 1500;
-    let orientation_sender = ORIENTATION.sender();
+    let orientation_sender = &ORIENTATION;
     let mut orientation = Orientation::Normal;
     loop {
         if !tilt.is_high() {

@@ -5,6 +5,7 @@ use firmware_core::settings::EnergyMemory;
 
 /// Everything the overview page shows. `reading` is `None` before the first
 /// sample and while the bus is latched.
+#[derive(Default, PartialEq, Eq)]
 pub struct Meter {
     pub reading: Option<Reading>,
     pub peaks: Peaks,
@@ -260,8 +261,8 @@ fn flow<D: Target>(target: &mut D, ma: i32, flipped: bool, pulses: u32) {
     } else {
         step
     };
-    let pitch = width(&BOLD, "> ");
-    let first = FLOW_RIGHT - (FLOW_CHEVRONS as i32 - 1) * pitch - width(&BOLD, chevron);
+    let pitch = BOLD.width("> ");
+    let first = FLOW_RIGHT - (FLOW_CHEVRONS as i32 - 1) * pitch - BOLD.width(chevron);
     for index in 0..FLOW_CHEVRONS as i32 {
         text(
             target,

@@ -270,7 +270,7 @@ fn split(elf_bytes: &[u8]) -> Result<(Vec<u8>, Vec<u8>, bool)> {
     Ok((app, upper, logger))
 }
 
-/// Filter Thumb-2 `BL` displacements and compress as a raw LZMA2 stream.
+/// Filter Thumb-2 `BL` and `B.W` displacements and compress as a raw LZMA2 stream.
 fn deflate(bytes: &[u8]) -> Result<Vec<u8>> {
     let mut filtered = bytes.to_vec();
     filter_thumb_bl(&mut filtered, 0, true);
@@ -440,7 +440,7 @@ fn release(
     };
     ensure!(
         fill_record(&mut content, &PACKED_MAGIC, PACKED_UNSET, &fields)?,
-        "The unpacker has no record"
+        "No compatible unpacker record; rebuild the unpacker and packer together"
     );
     content.resize((record.data - APP_BASE) as usize, 0);
     content.extend_from_slice(&upper_packed);

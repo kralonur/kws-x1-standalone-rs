@@ -1,6 +1,8 @@
 //! Parse a meter's `STORAGE.BIN` into structured storage status, charging log
 //! sessions (VI extrema + PD events), and redrawn page snapshots.
 
+use std::{str::FromStr, sync::OnceLock};
+
 use anyhow::{Context, Result, bail};
 use firmware_core::charging_log as log;
 use firmware_core::pd_spr::{Advertised, advertised};
@@ -44,6 +46,20 @@ pub struct PdRow {
     pub elapsed_ms: u32,
     pub tag: u32,
     pub raw_u32: u32,
+}
+
+impl PdRow {
+    fn packet_id(self) -> u32 {
+        self.tag >> log::PD_PACKET_ID_SHIFT
+    }
+
+    fn kind(self) -> u32 {
+        self.tag & 0xff
+    }
+
+    fn is_marker(self) -> bool {
+        self.tag == log::PD_DROP_TAG || self.kind() == log::PD_STOP_KIND
+    }
 }
 
 /// Consecutive PD CSV rows grouped into a single PD packet or marker event.
@@ -124,7 +140,7 @@ struct StoredPdSession {
     summary: LogSessionSummary,
     csv: String,
     rows: Vec<PdRow>,
-    packets: Vec<PdPacket>,
+    packets: OnceLock<Vec<PdPacket>>,
 }
 
 /// Parsed `STORAGE.BIN` held in memory for fast querying and lazy WebP encoding.
@@ -156,10 +172,17 @@ impl Archive {
         let disk_sectors: [&[u8]; log::SECTORS] =
             core::array::from_fn(|i| raw_sectors.get(i).copied().unwrap_or(&blank));
 
+        let disk = log::Disk::new(disk_sectors);
+        let mut latest_session = 0;
         let sectors = raw_sectors
             .iter()
             .enumerate()
             .map(|(i, sector)| {
+                // Older archives can have more sectors than the virtual disk.
+                let (slots, latest) = disk
+                    .sector_stats(i)
+                    .unwrap_or_else(|| (log::committed_slots(sector), log::latest_session(sector)));
+                latest_session = latest_session.max(latest);
                 let free = if i < log::SECTORS {
                     log::sector_free(disk_sectors, i)
                 } else {
@@ -181,38 +204,27 @@ impl Archive {
                     index: i + 1,
                     kind,
                     first_session: log::valid_header(sector).unwrap_or(0),
-                    slots: log::committed_slots(sector),
+                    slots,
                     free,
                 }
             })
             .collect();
 
-        let latest_session = raw_sectors
-            .iter()
-            .map(|sector| log::latest_session(sector))
-            .max()
-            .unwrap_or(0);
-
-        let disk = log::Disk::new(disk_sectors);
-        let exported = read_disk_files(&disk);
         let mut status_txt = String::new();
         let mut vi_sessions = Vec::new();
         let mut pd_sessions = Vec::new();
 
-        for (filename, content) in exported {
+        for (filename, csv) in read_disk_files(&disk) {
             if filename == "STATUS.TXT" {
-                status_txt = String::from_utf8_lossy(&content).trim_end().to_owned();
+                status_txt = csv;
+                status_txt.truncate(status_txt.trim_end().len());
                 continue;
             }
-            if filename == "STORAGE.BIN" || !filename.ends_with(".CSV") {
-                continue;
-            }
-            let csv = String::from_utf8_lossy(&content).into_owned();
+            let session = parse_session_from_csv(&csv)
+                .or_else(|| parse_session_from_filename(&filename))
+                .unwrap_or(0);
             if filename.starts_with("VI") {
                 let rows = parse_vi_csv(&csv);
-                let session = parse_session_from_csv(&csv)
-                    .or_else(|| parse_session_from_filename(&filename))
-                    .unwrap_or(0);
                 let duration_ms = rows.last().map_or(0, |r| r.elapsed_ms);
                 vi_sessions.push(StoredViSession {
                     summary: LogSessionSummary {
@@ -229,10 +241,6 @@ impl Archive {
                 });
             } else if filename.starts_with("PD") || filename.starts_with("LOG") {
                 let rows = parse_pd_csv(&csv);
-                let packets = decode_pd_packets(&rows);
-                let session = parse_session_from_csv(&csv)
-                    .or_else(|| parse_session_from_filename(&filename))
-                    .unwrap_or(0);
                 let duration_ms = rows.last().map_or(0, |r| r.elapsed_ms);
                 pd_sessions.push(StoredPdSession {
                     summary: LogSessionSummary {
@@ -240,13 +248,13 @@ impl Archive {
                         stream: "pd",
                         filename,
                         row_count: rows.len(),
-                        packet_count: packets.len(),
+                        packet_count: pd_packet_groups(&rows).count(),
                         duration_ms,
                         csv_bytes: csv.len(),
                     },
                     csv,
                     rows,
-                    packets,
+                    packets: OnceLock::new(),
                 });
             }
         }
@@ -329,7 +337,11 @@ impl Archive {
         self.pd_sessions
             .iter()
             .find(|s| s.summary.session == session)
-            .map(|s| s.packets.as_slice())
+            .map(|s| {
+                s.packets
+                    .get_or_init(|| decode_pd_packets(&s.rows))
+                    .as_slice()
+            })
     }
 
     pub fn pd_rows(&self, session: u32) -> Option<&[PdRow]> {
@@ -491,8 +503,9 @@ fn extract_snapshots(raw_sectors: &[&[u8]]) -> Vec<StoredSnapshot> {
         .collect()
 }
 
-/// Read every regular file from the charging log's virtual FAT12 disk.
-fn read_disk_files(disk: &log::Disk<'_>) -> Vec<(String, Vec<u8>)> {
+/// Read only the status and CSV files from the charging log's virtual FAT12 disk.
+fn read_disk_files(disk: &log::Disk<'_>) -> impl Iterator<Item = (String, String)> {
+    let mut disk = disk.reader();
     let mut block = [0u8; log::BLOCK_BYTES];
     disk.read(0, &mut block);
     let cluster_blocks = u32::from(block[13]).max(1);
@@ -511,19 +524,19 @@ fn read_disk_files(disk: &log::Disk<'_>) -> Vec<(String, Vec<u8>)> {
             }
             let stem = std::str::from_utf8(&entry[..8]).unwrap_or("").trim_end();
             let ext = std::str::from_utf8(&entry[8..11]).unwrap_or("").trim_end();
-            let name = if ext.is_empty() {
-                stem.to_owned()
-            } else {
-                format!("{stem}.{ext}")
-            };
+            if ext != "CSV" && (stem, ext) != ("STATUS", "TXT") {
+                continue;
+            }
+            let name = format!("{stem}.{ext}");
             let first_cluster = u32::from(u16::from_le_bytes([entry[26], entry[27]]));
             let size = u32::from_le_bytes([entry[28], entry[29], entry[30], entry[31]]) as usize;
             entries.push((name, first_cluster, size));
         }
     }
 
-    let mut files = Vec::with_capacity(entries.len());
-    for (name, mut cluster, size) in entries {
+    let mut fat_block = [0; log::BLOCK_BYTES];
+    let mut fat_lba = None;
+    entries.into_iter().map(move |(name, mut cluster, size)| {
         let mut remaining = size.div_ceil(log::BLOCK_BYTES) as u32;
         let mut bytes = Vec::with_capacity(size);
         while remaining != 0 && (2..0xff8).contains(&cluster) {
@@ -531,25 +544,38 @@ fn read_disk_files(disk: &log::Disk<'_>) -> Vec<(String, Vec<u8>)> {
             let count = remaining.min(cluster_blocks);
             for lba in first..first + count {
                 disk.read(lba, &mut block);
-                bytes.extend_from_slice(&block);
+                let len = (size - bytes.len()).min(log::BLOCK_BYTES);
+                bytes.extend_from_slice(&block[..len]);
             }
             remaining -= count;
+            if remaining == 0 {
+                break;
+            }
             let offset = cluster as usize * 3 / 2;
             let [lo, hi] = [offset, offset + 1].map(|i| {
                 let lba = fat + (i / log::BLOCK_BYTES) as u32;
-                disk.read(lba, &mut block);
-                block[i % log::BLOCK_BYTES]
+                if fat_lba != Some(lba) {
+                    disk.read(lba, &mut fat_block);
+                    fat_lba = Some(lba);
+                }
+                fat_block[i % log::BLOCK_BYTES]
             });
             cluster = (u32::from(u16::from_le_bytes([lo, hi])) >> (cluster % 2 * 4)) & 0xfff;
         }
-        bytes.truncate(size);
-        files.push((name, bytes));
-    }
-    files
+        let text = String::from_utf8(bytes)
+            .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned());
+        (name, text)
+    })
+}
+
+// The meter emits unpadded or zero-padded numbers. Only pay for trimming
+// on the fallback path for CSVs with whitespace around a field.
+fn csv_number<T: FromStr>(field: &str) -> Option<T> {
+    field.parse().or_else(|_| field.trim().parse()).ok()
 }
 
 fn parse_session_from_csv(csv: &str) -> Option<u32> {
-    csv.lines().nth(1)?.split(',').next()?.trim().parse().ok()
+    csv_number(csv.lines().nth(1)?.split(',').next()?)
 }
 
 fn parse_session_from_filename(name: &str) -> Option<u32> {
@@ -570,12 +596,12 @@ pub fn parse_vi_csv(csv: &str) -> Vec<ViRow> {
         ) else {
             continue;
         };
-        if let (Ok(elapsed_ms), Ok(avg_mv), Ok(avg_ma), Ok(min_mv), Ok(peak_ma)) = (
-            at.trim().parse(),
-            avg_mv.trim().parse(),
-            avg_ma.trim().parse(),
-            min_mv.trim().parse(),
-            peak_ma.trim().parse(),
+        if let (Some(elapsed_ms), Some(avg_mv), Some(avg_ma), Some(min_mv), Some(peak_ma)) = (
+            csv_number(at),
+            csv_number(avg_mv),
+            csv_number(avg_ma),
+            csv_number(min_mv),
+            csv_number(peak_ma),
         ) {
             rows.push(ViRow {
                 elapsed_ms,
@@ -598,8 +624,8 @@ pub fn parse_pd_csv(csv: &str) -> Vec<PdRow> {
         else {
             continue;
         };
-        if let (Ok(elapsed_ms), Ok(tag), Ok(raw_u32)) =
-            (at.trim().parse(), tag.trim().parse(), raw.trim().parse())
+        if let (Some(elapsed_ms), Some(tag), Some(raw_u32)) =
+            (csv_number(at), csv_number(tag), csv_number(raw))
         {
             rows.push(PdRow {
                 elapsed_ms,
@@ -611,63 +637,43 @@ pub fn parse_pd_csv(csv: &str) -> Vec<PdRow> {
     rows
 }
 
+// Headers (kind zero) start a packet even if the ID repeats. Markers stand alone.
+fn pd_packet_groups(rows: &[PdRow]) -> impl Iterator<Item = &[PdRow]> {
+    rows.chunk_by(|prev, next| {
+        next.kind() != 0
+            && prev.packet_id() == next.packet_id()
+            && !prev.is_marker()
+            && !next.is_marker()
+    })
+}
+
 /// Group PD CSV word rows into packets and decode USB PD headers and offers
 /// via `fusb302-pd`, `pd-message`, and `firmware-core::pd_spr`.
 pub fn decode_pd_packets(rows: &[PdRow]) -> Vec<PdPacket> {
-    let mut packets: Vec<PdPacket> = Vec::new();
-    for &row in rows {
-        if row.tag == log::PD_DROP_TAG {
-            packets.push(PdPacket {
-                elapsed_ms: row.elapsed_ms,
-                packet_id: 0,
-                sop: "-",
-                message: "RX Dropped".to_owned(),
-                summary: format!("{} events dropped", row.raw_u32),
-                words: vec![row.raw_u32],
-            });
-            continue;
-        }
-        let packet_id = row.tag >> log::PD_PACKET_ID_SHIFT;
-        let kind = row.tag & 0xff;
-        if kind == log::PD_STOP_KIND {
-            packets.push(PdPacket {
-                elapsed_ms: row.elapsed_ms,
-                packet_id,
-                sop: "-",
-                message: "RX Stopped".to_owned(),
-                summary: format!("0x{:08x}", row.raw_u32),
-                words: vec![row.raw_u32],
-            });
-            continue;
-        }
+    pd_packet_groups(rows).map(decode_pd_packet).collect()
+}
 
-        if kind == 0
-            || packets
-                .last()
-                .is_none_or(|p| p.packet_id != packet_id || p.sop == "-")
-        {
-            packets.push(PdPacket {
-                elapsed_ms: row.elapsed_ms,
-                packet_id,
-                sop: "",
-                message: String::new(),
-                summary: String::new(),
-                words: vec![row.raw_u32],
-            });
-        } else if let Some(last) = packets.last_mut() {
-            last.words.push(row.raw_u32);
-        }
-    }
-
-    for packet in &mut packets {
-        if !packet.message.is_empty() || packet.words.is_empty() {
-            continue;
-        }
-        let word0 = packet.words[0];
+fn decode_pd_packet(group: &[PdRow]) -> PdPacket {
+    let row = group[0]; // chunk_by never yields an empty group.
+    let words: Vec<_> = group.iter().map(|r| r.raw_u32).collect();
+    let (sop, message, summary) = if row.tag == log::PD_DROP_TAG {
+        (
+            "-",
+            "RX Dropped".to_owned(),
+            format!("{} events dropped", row.raw_u32),
+        )
+    } else if row.kind() == log::PD_STOP_KIND {
+        (
+            "-",
+            "RX Stopped".to_owned(),
+            format!("0x{:08x}", row.raw_u32),
+        )
+    } else {
+        let word0 = row.raw_u32;
         let header = PdHeader(word0 as u16);
         let sop_code = ((word0 >> log::PD_SOP_SHIFT) & log::PD_SOP_MASK) as u8;
         let sop = sop_from_code(sop_code);
-        packet.sop = match sop {
+        let name = match sop {
             Ok(Sop::Partner) => "SOP",
             Ok(Sop::Cable) => "SOP'",
             Ok(Sop::CableDoublePrime) => "SOP''",
@@ -676,17 +682,27 @@ pub fn decode_pd_packets(rows: &[PdRow]) -> Vec<PdPacket> {
             Err(_) => "SOP?",
         };
         let msg_type = header.message_type();
-        packet.message = match msg_type {
+        let message = match msg_type {
             // The web page filters by this name.
             MessageType::Control(ControlType::GoodCrc) => "GoodCRC".to_owned(),
             MessageType::Control(kind) => format!("{kind:?}"),
             MessageType::Data(kind) => format!("{kind:?}"),
             MessageType::Extended(kind) => format!("{kind:?}"),
         };
-        packet.summary = decode_pd_summary(header, sop.ok(), &packet.words[1..]);
+        (
+            name,
+            message,
+            decode_pd_summary(header, sop.ok(), &words[1..]),
+        )
+    };
+    PdPacket {
+        elapsed_ms: row.elapsed_ms,
+        packet_id: row.packet_id(),
+        sop,
+        message,
+        summary,
+        words,
     }
-
-    packets
 }
 
 fn format_pdo(pdo: u32) -> String {
@@ -844,18 +860,38 @@ mod tests {
         assert_eq!(packets[0].summary, "PD 3.x #0 (0 obj)");
     }
 
+    // A repeated header or a standalone marker must split even equal packet IDs.
+    #[test]
+    fn pd_packet_boundaries_preserve_markers_and_orphan_words() {
+        let rows = [0, 1, 0, log::PD_DROP_TAG, 1, log::PD_STOP_KIND, 2].map(|tag| PdRow {
+            elapsed_ms: 0,
+            tag,
+            raw_u32: tag,
+        });
+        let packets = decode_pd_packets(&rows);
+        assert_eq!(packets.len(), 6);
+        assert_eq!(packets[0].words, [0, 1]);
+        assert_eq!(packets[2].message, "RX Dropped");
+        assert_eq!(packets[4].message, "RX Stopped");
+    }
+
     // Verify end-to-end parsing of a synthetic STORAGE.BIN containing
     // VI extrema, compressed PD packets, and a detail snapshot.
     #[test]
     fn archive_parses_logs_and_redraws_snapshot_webp() {
         let mut sectors = [[0xffu8; log::SECTOR]; log::SECTORS];
 
-        // Sector 0: VI extrema session 1
+        // Fill the VI sector so CSV reads cross multiple FAT clusters and end mid-block.
         put(&mut sectors[0], log::header(1, 0, false));
-        put(
-            &mut sectors[0][log::HEADER..],
-            log::extrema_record(1000, 9000, 1500, 8950, 1620),
-        );
+        let (records, _) = sectors[0][log::HEADER..].as_chunks_mut::<{ log::RECORD }>();
+        let vi_count = records.len();
+        for (i, record) in records.iter_mut().enumerate() {
+            let elapsed_ms = (i as u32 + 1) * 1000;
+            put(
+                record,
+                log::extrema_record(elapsed_ms, 9000, 1500, 8950, 1620),
+            );
+        }
 
         // Sector 1: PD events session 1 (SOP token 7, PD 3.x SourceCapabilities with 2 PDOs)
         put(&mut sectors[1], log::header(1, 0, true));
@@ -904,6 +940,9 @@ mod tests {
         let summary = archive.summary();
         assert_eq!(summary.free_sectors, 2);
         assert_eq!(summary.sessions.len(), 2);
+        let pd = &summary.sessions[0];
+        assert_eq!((pd.stream, pd.packet_count, pd.row_count), ("pd", 1, 3));
+        assert_eq!(archive.csv_text(&pd.filename).unwrap().len(), pd.csv_bytes);
         assert_eq!(summary.snapshots.len(), 1);
         assert_eq!(summary.snapshots[0].status, "ok");
         assert_eq!(summary.snapshots[0].page_name, "Charger Info");
@@ -917,7 +956,11 @@ mod tests {
         assert_eq!(&full_webp[..4], b"RIFF");
 
         let vi = archive.vi_rows(1).unwrap();
-        assert_eq!(vi.len(), 1);
+        assert_eq!(vi.len(), vi_count);
+        for (i, row) in vi.iter().enumerate() {
+            assert_eq!(row.elapsed_ms, (i as u32 + 1) * 1000);
+        }
+        assert!(archive.csv_text("VI000102.CSV").unwrap().ends_with("\r\n"));
         assert_eq!((vi[0].avg_mv, vi[0].peak_ma), (9000, 1620));
 
         let pd_packets = archive.pd_packets(1).unwrap();

@@ -78,6 +78,46 @@ fn ignored_chunk_keeps_the_next_fifo_boundary_only_with_valid_crc() {
 }
 
 #[test]
+fn sniffer_metadata_preserves_address_and_extended_frame_boundaries() {
+    // Identical Source_Capabilities bytes at SOP and SOP', then an extended
+    // SOP Chunk with the same type code. CRCs from zlib, excluding the token.
+    let mut bus = Bus(&[
+        (0x3e, &[0]),
+        (0x3f, &[0]),
+        (0x42, &[0x10]),
+        (0x41, &[8]),
+        (0x43, &[0xe0, 0x81, 0x10]),
+        (0x43, &[0x2c, 0x91, 1, 0, 0x5c, 2, 0xe0, 0x0b]),
+        (0x3e, &[0]),
+        (0x3f, &[0]),
+        (0x42, &[0]),
+        (0x41, &[8]),
+        (0x43, &[0xc0, 0x81, 0x10]),
+        (0x43, &[0x2c, 0x91, 1, 0, 0x5c, 2, 0xe0, 0x0b]),
+        (0x3e, &[0]),
+        (0x3f, &[0]),
+        (0x42, &[0]),
+        (0x41, &[8]),
+        (0x43, &[0xe0, 0x81, 0x90]),
+        (0x43, &[2, 0x80]),
+        (0x43, &[1, 2, 0xa8, 0xc2, 1, 9]),
+    ]);
+    let mut rx = Receiver::for_sniffer();
+    for is_offer in [true, false, false] {
+        let Ok(Outcome::Packet(packet)) = poll(&mut rx, &mut bus) else {
+            panic!("missing checked packet")
+        };
+        let frame = packet.frame();
+        assert_eq!(packet.header(), frame.header());
+        assert_eq!(packet.data(), frame.data());
+        assert_eq!(packet.source_capabilities().is_ok(), is_offer);
+        if let Ok(objects) = packet.source_capabilities() {
+            assert!(objects.eq(frame.source_capabilities().unwrap()));
+        }
+    }
+}
+
+#[test]
 fn partial_interrupt_read_preserves_evidence_and_halts() {
     let mut bus = Bus(&[(0x3e, &[4]), (0x3f, &[1])]);
     let mut rx = Receiver::for_spr_boundary();

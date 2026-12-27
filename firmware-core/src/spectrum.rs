@@ -54,23 +54,51 @@ impl Spectrum {
     /// `scratch` holds the windowed capture, then the transform.
     pub fn new(samples: &[u16; SAMPLE_COUNT], scratch: &mut [f32; SAMPLE_COUNT]) -> Self {
         let sum: u32 = samples.iter().map(|&sample| u32::from(sample)).sum();
-        let mean = sum as f32 / SAMPLE_COUNT as f32;
-        // `(cos, sin)` of sample n's window phase.
-        let (mut cos, mut sin) = (1.0_f32, 0.0_f32);
+        Self::from_sum(samples, scratch, sum)
+    }
+
+    /// Use the exact sum from the statistics pass, not its truncated mean.
+    pub(crate) fn from_sum(
+        samples: &[u16; SAMPLE_COUNT],
+        scratch: &mut [f32; SAMPLE_COUNT],
+        sum: u32,
+    ) -> Self {
+        let mut window = Self::hann(sum);
         for (value, &sample) in scratch.iter_mut().zip(samples) {
-            *value = (f32::from(sample) - mean) * (0.5 - 0.5 * cos);
+            *value = window(sample);
+        }
+        Self::from_windowed(scratch)
+    }
+
+    /// Window samples in capture order, using the same phase recurrence
+    /// whether the input is separate or being expanded in place.
+    pub(crate) fn hann(sum: u32) -> impl FnMut(u16) -> f32 {
+        let mean = sum as f32 / SAMPLE_COUNT as f32;
+        let (mut cos, mut sin) = (1.0_f32, 0.0_f32);
+        move |sample| {
+            let value = (f32::from(sample) - mean) * (0.5 - 0.5 * cos);
             (cos, sin) = (
                 cos * STEP_COS - sin * STEP_SIN,
                 sin * STEP_COS + cos * STEP_SIN,
             );
+            value
         }
-        let bins = microfft::real::rfft_1024(scratch);
+    }
+
+    pub(crate) fn from_windowed(scratch: &mut [f32; SAMPLE_COUNT]) -> Self {
+        crate::fft::real(scratch);
         // Magnitudes in place of the real parts. Bin 0 packs DC (removed
         // above) and Nyquist, neither of which is ripple to show.
-        for bin in bins.iter_mut() {
-            bin.re = libm::sqrtf(bin.norm_sqr());
+        for bin in scratch.as_chunks_mut::<2>().0 {
+            bin[0] = sqrt(bin[0] * bin[0] + bin[1] * bin[1]);
         }
-        let magnitude = |bin: usize| if bin < FIRST_BIN { 0.0 } else { bins[bin].re };
+        let magnitude = |bin: usize| {
+            if bin < FIRST_BIN {
+                0.0
+            } else {
+                scratch[2 * bin]
+            }
+        };
         let strongest = (FIRST_BIN..BINS).map(magnitude).fold(0.0, f32::max);
         let scale = strongest.max(MIN_PEAK);
         let bars = core::array::from_fn(|column| {
@@ -103,6 +131,23 @@ impl Spectrum {
         });
         Self { bars, peaks }
     }
+}
+
+/// The FPU's square root, which stable `core` does not offer; libm's takes
+/// 0.5 KB and rounds the same way.
+fn sqrt(value: f32) -> f32 {
+    #[cfg(target_arch = "arm")]
+    {
+        let root;
+        // SAFETY: only reads and writes the two registers named.
+        unsafe {
+            core::arch::asm!("vsqrt.f32 {}, {}", out(sreg) root, in(sreg) value,
+                options(pure, nomem, nostack));
+        }
+        root
+    }
+    #[cfg(not(target_arch = "arm"))]
+    libm::sqrtf(value)
 }
 
 /// A peak position's frequency in Hz at `sample_rate_hz`.

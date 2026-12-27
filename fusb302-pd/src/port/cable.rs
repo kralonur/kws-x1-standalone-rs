@@ -231,8 +231,7 @@ impl<'d, 'a, B: GatedBus + Clone, W: FnMut(Instant, Trace)> Inspector<'d, 'a, B,
     /// nothing of ours is on the wire any more (USB PD section 7.3).
     async fn poll(&mut self) -> Result<Tx, Failure<B::Error>> {
         let mut buffer = [0; MAX_FRAME_BYTES];
-        let mut at = Instant::now();
-        let report = Driver::<B, W>::poll_wire(self.link, &mut buffer, &mut at)
+        let (report, at) = Driver::<B, W>::poll_wire(self.link, &mut buffer)
             .await
             .map_err(Failure::Link)?;
         let tx = report.tx;

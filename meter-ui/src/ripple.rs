@@ -49,7 +49,7 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
         };
         let color = if focused { YELLOW } else { color };
         text(target, &PLAIN, label.as_str(), point, alignment, color);
-        width(&PLAIN, label.as_str())
+        PLAIN.width(label.as_str())
     };
     draw_header(target, header);
     let normalized = page.reading.zip(page.reference);
@@ -221,16 +221,16 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
             let digit = [b'1' + index as u8];
             let digit = crate::ascii(&digit);
             let x = LEFT + spectrum::column(position) as i32;
-            let (x, alignment) = if x + 2 + width(&SMALL, digit) < RIGHT {
+            let (x, alignment) = if x + 2 + SMALL.width(digit) < RIGHT {
                 (x + 2, HorizontalAlignment::Left)
             } else {
                 (x - 1, HorizontalAlignment::Right)
             };
             let left = match alignment {
                 HorizontalAlignment::Left => x,
-                _ => x - width(&SMALL, digit),
+                _ => x - SMALL.width(digit),
             };
-            let right = left + width(&SMALL, digit);
+            let right = left + SMALL.width(digit);
             let mut row = 0;
             while placed[..index]
                 .iter()

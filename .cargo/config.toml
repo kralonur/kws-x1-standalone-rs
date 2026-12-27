@@ -1,3 +1,19 @@
 # Keep the host available for pure logic checks; firmware selects its target.
 [alias]
 fw = "build --release -p firmware --target thumbv7em-none-eabihf"
+
+# Rust 1.101 (LLVM 23): `cargo fw` uses 9,160 fewer bytes of main + upper
+# flash than with no overrides, at the same static RAM usage. Recheck on
+# upgrades by removing one flag at a time. The savings below overlap.
+[target.thumbv7em-none-eabihf]
+rustflags = [
+    # Load PRE (partial redundancy elimination) can move reads from a branch
+    # join into its incoming paths. Disabling it saves 6,028 bytes here.
+    "-Cllvm-args=--enable-load-pre=false",
+    # Raise the minsize inlining cost threshold from 5 to 12. Inlining more
+    # small helpers saves 2,256 bytes after accounting for duplicated code.
+    "-Cllvm-args=--inline-threshold=12",
+    # Let ExtTSP reorder blocks within functions for size. Favoring paths
+    # that fall through instead of jumping saves 2,620 bytes.
+    "-Cllvm-args=--apply-ext-tsp-for-size",
+]

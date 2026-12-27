@@ -158,6 +158,7 @@ pub struct Shared {
     order: Signal<NoopRawMutex, Order>,
     sent: Signal<NoopRawMutex, Sent>,
     inspect: Signal<NoopRawMutex, Option<u16>>,
+    policy_changed: Signal<NoopRawMutex, ()>,
     cable: RefCell<Cable>,
     current: Cell<Message>,
     /// Latest start of an answer to `current`.
@@ -179,6 +180,7 @@ impl Shared {
             order: Signal::new(),
             sent: Signal::new(),
             inspect: Signal::new(),
+            policy_changed: Signal::new(),
             cable: RefCell::new(Cable::EMPTY),
             current: Cell::new(Message::EMPTY),
             answer_by: Cell::new(Instant::MAX),
@@ -227,6 +229,17 @@ impl Shared {
     pub fn inspect(&self, mode: Option<u16>) {
         self.cable.borrow_mut().active = true;
         self.inspect.signal(mode);
+    }
+
+    /// Ask the engine's command waiter to recheck its state after a control
+    /// request or cable completion. Multiple notifications may coalesce.
+    pub fn wake_policy(&self) {
+        self.policy_changed.signal(());
+    }
+
+    /// Single waiter, on the same executor as the driver and controls.
+    pub async fn policy_changed(&self) {
+        self.policy_changed.wait().await;
     }
 
     pub fn cable(&self) -> Cable {
