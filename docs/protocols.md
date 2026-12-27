@@ -35,11 +35,14 @@ stops the probe.
 [Huawei's driver](https://github.com/Huawei-Dev/android_kernel_huawei_kirin970/blob/f99bc558da4d80203fe5a50143f244b27faab1d2/drivers/hwpower/cc_hardware_ic/switch_capacitor/sc8545/sc8545_protocol.c#L416-L489)
 and its [retry limit](https://github.com/Huawei-Dev/android_kernel_huawei_kirin970/blob/f99bc558da4d80203fe5a50143f244b27faab1d2/drivers/hwpower/cc_hardware_ic/switch_capacitor/sc8545/sc8545_protocol.h#L25-L30)
 distinguish link discovery from register access. The meter sends up to
-three groups of five standalone pings, waiting at least 82 ms before each
-group. It sends one ping per line task step (at least 20 ms apart) so it
-can check cancellation, VBUS and both data lines before the next ping.
-A valid reply ends discovery. Only checked register responses identify
-SCP or FCP. A failed read does not restart discovery or switch D+.
+three groups of five discovery pings, waiting at least 82 ms before each
+group. Unanswered attempts are at least 20 ms apart to check cancellation,
+VBUS and both data lines. A valid reply opens the first register read:
+the meter sends the command after 1.5 measured bit intervals (nominally
+240 µs, within Figure B.12's 1–2 UI request window), not after another
+line task step and ping. This is a compatibility experiment. Only checked
+register responses identify SCP or FCP. Read retries use fresh opening
+pings without restarting discovery or switching D+.
 
 [NXP, slide 22](https://community.nxp.com/pwmxy87654/attachments/pwmxy87654/ftf2016/7/1/MHW-N1922%20Smart%20USB%20Fast%20Charging%20Products.pdf)
 describes keeping D+ at 0.6 V after BC1.2. Table B.2 of the
@@ -92,7 +95,7 @@ activating the output. `LINE LEVEL CHECK FAILED` means the meter could not
 read the lines, D+ was outside 0.5–0.7 V (or 2.6–3.0 V when raised), or idle
 D− was above 0.6 V. After a register reply the raised D+ may fall to 2.5 V.
 The meter stops before sending the output request. Neither `EDGE TIMING FAILED`
-nor `FIRST EXCHANGE TIMEOUT` proves that the charger lacks SCP. The
+nor a register timeout proves that the charger lacks SCP. The
 Charger snapshot keeps the reason for an inconclusive SCP or FCP probe
 even after the scan restarts into PD.
 
@@ -280,7 +283,8 @@ contract, and the scan goes on without a replug. The 5 A cable test in step 3
 always needs the power cycle.
 
 Without PD, QC, SCP, FCP and AFC identification run directly and finish on Charger
-info, without a PD restart.
+info, without a PD restart. If power is interrupted, the meter reopens
+Charger for a fresh long OK rather than repeating a voltage-changing scan.
 
 **Disconnect the load before a Full Scan.** Quick Charge can put up to 20 V
 on the output and AFC can put up to 12 V. The SCP and FCP stages only read

@@ -60,6 +60,30 @@ impl core::ops::DerefMut for Observation {
     }
 }
 impl Observation {
+    /// A quiet legacy port may lack a usable CC line. Do not treat an
+    /// unsafe voltage, ambiguous PD traffic or any other fault as silence.
+    fn quiet_port(&self, spr: &SprObservation) -> bool {
+        use fusb302_pd::{port::START_MV, register::status0};
+        let (Some(mv), Some([cc1, cc2])) = (spr.vbus_pre_mv, self.cc_status) else {
+            return false;
+        };
+        (self.phase == Phase::NoCapabilities
+            || self.phase == Phase::Guarded && self.rx_error == ERR_NOT_STARTED)
+            && START_MV.contains(&u32::from(mv))
+            && (cc1 | cc2) & status0::ACTIVITY == 0
+            && self.listen.is_none_or(|heard| heard == Default::default())
+    }
+
+    /// Retry local identification only after sink startup has definitively
+    /// found a quiet port, not while waiting for an offer or after a fault.
+    pub fn can_retry_probe(&self) -> bool {
+        self.pc13_high == Some(false)
+            && !self.restore_unverified
+            && self.capabilities.is_none()
+            && self.rx_packets == 0
+            && self.spr.as_ref().is_some_and(|spr| self.quiet_port(spr))
+    }
+
     pub const fn new() -> Self {
         Self {
             phy: fusb302_pd::observation::Observation::new(),

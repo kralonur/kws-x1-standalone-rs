@@ -963,6 +963,13 @@ about itself, plus QC tests and SCP, FCP and AFC identification. The PD
 parts are the charger's claims; legacy results come from active probes. It
 scrolls (OK) through the parts; a long offer takes two screens.
 
+**If power drops during testing without PD**, keep the load disconnected.
+The meter returns to the test's tab. Release OK, then hold it again on
+**Charger** for a new full scan, or press it on **QC 2.0**, **QC 3.0**
+or **AFC** to test again. A standalone **SCP** or **FCP** identification
+can retry once automatically on a quiet 5 V sink connection. Back cancels.
+No voltage request is restored.
+
 **`PD RESET FAILED`** means the meter did not see VBUS drop below 0.8 V
 or did not see 5 V return. Some chargers never drop VBUS. The scan goes on by
 itself if such a charger offers PD again, but with the meter's plug in the
@@ -1050,9 +1057,14 @@ stays on **Charger** across the scan restart and appears in its snapshot:
 - `D- STAYED HIGH`: the meter saw the short but did not see D− stay low.
 - `NO PING RESPONSE`: entry succeeded, but the meter never sampled D− high
   while waiting for the charger's discovery pings.
-- `FIRST EXCHANGE TIMEOUT`: the charger answered a discovery ping, but
-  the first register exchange timed out. Older scans also used this for
-  incomplete pings or silence.
+- After discovery, these messages identify where the last register
+  attempt timed out:
+  - `REGISTER PING TIMEOUT`: no answer to a new opening ping.
+  - `REPLY PING TIMEOUT`: no ping after the register command.
+  - `REGISTER DATA TIMEOUT`: the response data did not arrive in full.
+  - `FINAL PING TIMEOUT`: no closing ping after the data.
+- Older scans used `FIRST EXCHANGE TIMEOUT` or `TRANSACTION TIMEOUT`
+  without distinguishing these stages.
 - `D+ LOW`, `D+ HIGH` or `D- HIGH` means a line was outside its allowed
   range. `ADC FAILED` means the meter could not read the lines.
   `BEFORE REPLY` and `AFTER REPLY` tell you whether the charger had

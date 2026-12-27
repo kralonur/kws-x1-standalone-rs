@@ -144,13 +144,16 @@ pub enum NextBoot {
     /// The full scan's PD part: a normal session that also asks for the EPR
     /// offer, opening on the charger page; that boot clears it.
     ScanPd,
+    /// A local test was interrupted. Return to its tab once, without
+    /// silencing PD or carrying findings from the previous attachment.
+    LocalProbe,
 }
 
 impl NextBoot {
     /// Record values, by position; new values go last, so older records
-    /// still decode. The last held Quick Charge with its 3.0 tab, which
+    /// still decode. Index 6 held Quick Charge with its 3.0 tab, which
     /// [`Screen`] now carries; it still reads as Quick Charge.
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Normal,
         Self::CableTest,
         Self::QuickCharge,
@@ -162,6 +165,7 @@ impl NextBoot {
         },
         Self::ScanPd,
         Self::QuickCharge,
+        Self::LocalProbe,
     ];
 
     /// PD stays silent in this boot's sink session.
@@ -171,7 +175,7 @@ impl NextBoot {
 
     /// The mode lasts one boot, which clears it before any task starts.
     fn one_boot(self) -> bool {
-        matches!(self, Self::CableTest | Self::ScanPd)
+        matches!(self, Self::CableTest | Self::ScanPd | Self::LocalProbe)
     }
 }
 
@@ -604,7 +608,10 @@ impl Settings {
     /// Standalone and local results belong to this attachment's UI. Only
     /// scan continuations consume findings after power loss.
     pub fn persistent(mut self) -> Self {
-        if matches!(self.next_boot, NextBoot::Normal | NextBoot::QuickCharge) {
+        if matches!(
+            self.next_boot,
+            NextBoot::Normal | NextBoot::QuickCharge | NextBoot::LocalProbe
+        ) {
             self.clear_findings();
         }
         self

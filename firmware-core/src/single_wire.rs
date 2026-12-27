@@ -50,6 +50,8 @@ pub enum Failure {
     Silent,
     /// No SCP/FCP discovery ping saw D− high in the response window.
     NoPing,
+    /// Discovery succeeded but a fresh opening ping for a register did not.
+    RegisterPing,
     Wire(single_wire_protocols::Error<core::convert::Infallible>),
     Control(single_wire_protocols::control::ControlError<core::convert::Infallible>),
 }
@@ -95,6 +97,7 @@ impl Failure {
             Failure::NoShort => 5,
             Failure::NoRelease => 6,
             Failure::NoPing => 7,
+            Failure::RegisterPing => 8,
             Failure::Wire(error) => 0x10 | error_code(error),
             Failure::Control(ControlError::Wire(error)) => 0x20 | error_code(error),
             Failure::Control(ControlError::Request(_)) => 0x30,
@@ -117,6 +120,7 @@ impl Failure {
                 Self::NoShort,
                 Self::NoRelease,
                 Self::NoPing,
+                Self::RegisterPing,
             ]
             .get(usize::from(kind))?,
             (1, error) => Self::Wire(wire_error(error)?),
@@ -155,6 +159,9 @@ fn error_code(error: single_wire_protocols::Error<core::convert::Infallible>) ->
         Error::Ack => 6,
         Error::NotScp => 7,
         Error::NotFcp => 8,
+        Error::ReplyPingTimeout => 9,
+        Error::DataTimeout => 10,
+        Error::FinalPingTimeout => 11,
     }
 }
 
@@ -170,6 +177,9 @@ fn wire_error(code: u8) -> Option<single_wire_protocols::Error<core::convert::In
         Error::Ack,
         Error::NotScp,
         Error::NotFcp,
+        Error::ReplyPingTimeout,
+        Error::DataTimeout,
+        Error::FinalPingTimeout,
     ]
     .get(usize::from(code))
     .copied()

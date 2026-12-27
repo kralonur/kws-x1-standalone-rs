@@ -41,13 +41,23 @@ pub async fn button_task(
         .is_some_and(|record| record.error >= flash_log::PANIC);
     #[cfg(not(feature = "cable-log"))]
     let fatal = false;
-    let mut navigation = if cfg!(feature = "pd-boot-diagnostic") || fatal {
+    let diagnostic = cfg!(feature = "pd-boot-diagnostic") || fatal;
+    let mut navigation = if diagnostic {
         button_logic::Navigation::new(Page::Groups(Tab::detail(Detail::Pd)), saved)
     } else if let Some(screen) = resume {
         button_logic::Navigation::new(Page::resume(screen, requested.silent()), saved)
     } else {
         button_logic::Navigation::new(Page::default(), saved)
     };
+    // An interrupted full scan may still have OK held at power-up. Its
+    // confirmation must be a fresh press. Any key also vetoes auto-retry.
+    let local = requested == NextBoot::LocalProbe;
+    let mut release_keys = if local {
+        button_logic::DEFAULT_THRESHOLD
+    } else {
+        0
+    };
+    let mut retry = local && !diagnostic && matches!(resume, Some(Screen::Scp | Screen::Fcp));
     let input_sender = &BUTTON_STATE;
     let mut release = QC_STATUS.updates();
     let mut orientation_updates = ORIENTATION.updates();
@@ -73,12 +83,27 @@ pub async fn button_task(
         if screen_orientation(rotation, sensed_rotation) == Orientation::Inverted {
             raw = button_logic::swap_arrows(raw);
         }
+        if raw != 0 {
+            retry = false;
+        }
+        if release_keys > 0 {
+            release_keys = if raw == 0 {
+                release_keys - 1
+            } else {
+                button_logic::DEFAULT_THRESHOLD
+            };
+            raw = 0;
+        }
         // Selecting needs a sink session that has received the charger's offer.
         let (silent, restarting_pd, settled) = with_observation(|observation| {
             navigation
                 .set_selectable(observation.spr.is_some() && observation.capabilities.is_some());
             navigation.set_passthrough(observation.pc13_high == Some(true));
             navigation.set_cable_test(observation.listen.is_some(), observation.cable_test);
+            if retry && release_keys == 0 && observation.can_retry_probe() {
+                navigation.retry_probe();
+                retry = false;
+            }
             (
                 observation.quick_charge && observation.phase == crate::pd::Phase::Hold,
                 observation.quick_charge && observation.phase == crate::pd::Phase::Negotiating,

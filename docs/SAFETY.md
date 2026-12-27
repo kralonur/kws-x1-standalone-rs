@@ -132,7 +132,7 @@ that PD offers have stopped. The retry requires a new default VBUS reading
 and the complete handshake; no D+/D− threshold or drive interval changes.
 A second failure in the same boot is final. Output requests are never retried.
 
-A power loss before the result repeats the test in the next boot. The scan's Quick
+In a PD-silent boot, a power loss before the result repeats the test. The scan's Quick
 Charge stage and a standalone test start at most six times in a row. The sixth start
 saves the boot that follows it in advance, so another power loss ends them. The scan's
 SCP, FCP and AFC stages are repeated once.
@@ -140,9 +140,17 @@ SCP, FCP and AFC stages are repeated once.
 The full scan retains QC, then runs read-only SCP and FCP identification
 and checks AFC at 5 V, 9 V and 12 V. It saves the current stage and completed results
 (including available SCP ratings) for source restarts and the PD/cable boot.
-Without PD, the scan completes on Charger info in the same boot without saving
-a restart request. The final PD/cable part asks for the EPR offer and shows
-the carried results.
+The final PD/cable part asks for the EPR offer and shows the carried results.
+
+Without PD, a user-started test saves only its tab before probing. The full
+scan keeps the Charger tab throughout, not individual stages or results.
+Completion and Back clear the marker. After power loss the meter consumes
+it before starting tasks. A warm reset or failed clear disables recovery.
+Quick Charge, AFC and full scans require a new OK gesture after release.
+Only standalone SCP/FCP identification can retry once, with no key pressed,
+after sink startup finds a quiet port without PD and the line driver verifies
+4.5–5.5 V. A reconnect can look like a power cut, so the retry starts from
+scratch, never using earlier measurements, ratings or setpoints.
 
 SCP detection is read-only: only the type registers (0x7E, legacy 0x80/0x81)
 and the rating registers (0x90–0x97, 0x9C) are read. Register writes exist
@@ -161,10 +169,11 @@ D+ and D− idle low on each detection step that transmits. D+ must be at
 use raised D+ (2.6–3.0 V). A malformed ping prevents that change.
 After a register reply the raised level may drop to 2.5 V: 2.56 V was
 measured in a working SCP session. The 0.5 V minimum at the lower level
-never changes. The meter yields between discovery pings and rechecks
-VBUS and both lines. A failed electrical check takes precedence over
-earlier timeouts. Once a valid ping arrives, register retries stay at the
-same D+ level and never restart discovery.
+never changes. The meter yields between discovery attempts and rechecks
+VBUS and both lines. A valid discovery ping opens the first read in that
+same checked step. A failed electrical check takes precedence over earlier
+timeouts. Register retries stay at the same D+ level, use fresh opening
+pings and never restart discovery.
 
 This AFC path performs no register reads: detection sends the 5 V request, which a
 charger already at its default output keeps, and VBUS must still be at 5 V
@@ -390,9 +399,9 @@ an interrupted move. Normal builds do not append diagnostics.
 Settings append changed 8-byte records (a word and its complement) after
 editing. Boot reads legacy `KWST` sectors in ascending address order, ignoring
 incomplete records. Writes go after the last occupied record, never into a
-hole. Only scan continuations persist protocol findings. A silent restart
-reserves room for its cancellation, including companion records. A stale
-request without that room is ignored at boot.
+hole. Only scan continuations persist protocol findings. Both local and
+silent probe requests reserve room for their cancellation, including any
+companion records. A stale silent request without that room is ignored at boot.
 
 On rollover, prefer a blank sector, then a legacy settings sector whose
 removal leaves the same decoded settings and calibration, and finally, only

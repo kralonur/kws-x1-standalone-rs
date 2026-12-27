@@ -28,6 +28,7 @@ pub(super) fn single_wire_error(error: firmware_core::single_wire::Failure) -> &
         Failure::Clock => "MICROSECOND CLOCK FAILED",
         Failure::Silent => "FIRST EXCHANGE TIMEOUT",
         Failure::NoPing => "NO PING RESPONSE",
+        Failure::RegisterPing => "REGISTER PING TIMEOUT",
         Failure::Control(error) => match error {
             single_wire_protocols::control::ControlError::Wire(error) => {
                 single_wire_error(Failure::Wire(error))
@@ -40,6 +41,9 @@ pub(super) fn single_wire_error(error: firmware_core::single_wire::Failure) -> &
             Error::Transport(never) => match never {},
             Error::Timing => "EDGE TIMING FAILED",
             Error::Timeout => "TRANSACTION TIMEOUT",
+            Error::ReplyPingTimeout => "REPLY PING TIMEOUT",
+            Error::DataTimeout => "REGISTER DATA TIMEOUT",
+            Error::FinalPingTimeout => "FINAL PING TIMEOUT",
             Error::Framing => "INVALID SYNC OR PING",
             Error::Parity => "PARITY CHECK FAILED",
             Error::Crc => "CRC CHECK FAILED",

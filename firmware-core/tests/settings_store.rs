@@ -590,6 +590,49 @@ fn standalone_results_do_not_consume_flash_records() {
     assert_eq!(Store::open().1, Some(current));
 }
 
+// A second power loss, even before the first reply, must not loop a
+// probe. Only the two read-only protocols may run without a fresh OK.
+#[test]
+fn local_probe_is_consumed_before_a_single_read_only_retry() {
+    use firmware_core::buttons::{DEFAULT_THRESHOLD, Navigation, OK, Page, QcTarget, Tab};
+    use firmware_core::settings::{NextBoot, Screen, Settings};
+    use settings_store::Store;
+
+    let _turn = flash_turn();
+    for tab in [Tab::Scp, Tab::Fcp, Tab::Qc2, Tab::Qc3, Tab::Afc] {
+        flash::reset(flash::BLANK, usize::MAX);
+        let mut nav = Navigation::new(Page::Tabs(tab), Settings::default());
+        for key in [OK, 0] {
+            for _ in 0..DEFAULT_THRESHOLD {
+                nav.update(key);
+            }
+        }
+        let pending = nav.update(0).0;
+        assert!(pending.qc_request().is_some());
+        assert!(Store::open().0.save(pending.settings));
+
+        let (mut store, mut saved) = Store::open_for_boot();
+        assert_eq!(saved.next_boot, NextBoot::LocalProbe);
+        assert_eq!(saved.resume, Some(Screen::from(tab)));
+        let page = Page::resume(saved.resume.unwrap(), saved.next_boot.silent());
+        saved.finish_boot();
+        assert!(store.save(saved));
+        let mut nav = Navigation::new(page, saved);
+        assert_eq!(nav.update(0).0.qc_request(), None);
+        nav.retry_probe();
+        let retry = nav.update(0).0;
+        let expected = match tab {
+            Tab::Scp => Some(QcTarget::Scp(retry.scp_attempt)),
+            Tab::Fcp => Some(QcTarget::Fcp(retry.fcp_attempt)),
+            _ => None,
+        };
+        assert_eq!(retry.qc_request(), expected);
+        assert_eq!(retry.trigger, None);
+        assert!(store.save(retry.settings));
+        assert_eq!(Store::open_for_boot().1, Settings::default());
+    }
+}
+
 #[test]
 fn wire_probe_survives_pd_restarts_but_not_unplug_after_entry() {
     use firmware_core::buttons::{Navigation, Page};
@@ -819,6 +862,23 @@ fn scan_preserves_inconclusive_probe_reasons_only_for_this_attachment() {
     };
     assert!(store.save(silent));
     assert_eq!(Store::open_for_boot().1, silent);
+
+    // A reboot must preserve the timeout stage without turning it into
+    // evidence that the adapter lacks either protocol.
+    for failure in [
+        Failure::RegisterPing,
+        Failure::Wire(Error::ReplyPingTimeout),
+        Failure::Wire(Error::DataTimeout),
+        Failure::Wire(Error::FinalPingTimeout),
+    ] {
+        let timeout = Settings {
+            scp_findings: Some(ScpFindings::failed(failure)),
+            fcp_findings: Some(FcpFindings::failed(failure)),
+            ..results
+        };
+        assert!(store.save(timeout));
+        assert_eq!(Store::open_for_boot().1, timeout);
+    }
 
     // An electrical stop between reads is not a failure to start discovery.
     let lines = Settings {

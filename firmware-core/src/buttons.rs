@@ -136,6 +136,7 @@ impl Default for Page {
 
 impl Page {
     /// A PD-silent restart resumes the requested probe. Otherwise show the saved tab.
+    /// Local read-only retries wait for the sink check in [`Navigation::retry_probe`].
     pub fn resume(screen: Screen, silent: bool) -> Self {
         match Tab::from(screen) {
             Tab::Qc2 if silent => Self::Open(Open::Probe(QcPage::Qc2)),
@@ -1224,6 +1225,13 @@ impl Navigation {
     /// meter into the same failed probe. The next boot runs PD and reopens
     /// this tab, which keeps the result (the scan keeps its own steps).
     pub fn fail_probe(&mut self) {
+        // A failed standalone QC test stays open to show the failure.
+        if matches!(self.input.page, Page::Open(Open::Probe(_)))
+            && !self.input.scan.is_running()
+            && self.input.settings.next_boot == NextBoot::LocalProbe
+        {
+            self.input.settings.set_next_boot(NextBoot::Normal, None);
+        }
         if self.silent && self.input.settings.next_boot == NextBoot::QuickCharge {
             let tab = self.input.page.tab().map(Screen::from);
             self.input.settings.set_next_boot(NextBoot::Normal, tab);
@@ -1509,6 +1517,20 @@ impl Navigation {
         (raw & !chord, fired)
     }
 
+    /// After a consumed local boot request and a quiet sink startup, only
+    /// reopen identification. The line driver checks live 5 V before entry.
+    /// No OK event is synthesized: it could select an output or start QC.
+    pub fn retry_probe(&mut self) {
+        if self.input.passthrough || self.selectable || self.input.trigger.is_some() {
+            return;
+        }
+        self.input.page = match self.input.page {
+            Page::Tabs(Tab::Scp) => Page::Open(Open::Scp),
+            Page::Tabs(Tab::Fcp) => Page::Open(Open::Fcp),
+            page => page,
+        };
+    }
+
     /// Feed one sample; returns the input state and any PD session request.
     pub fn update(&mut self, raw_pressed: u8) -> (Input, Option<PdCommand>) {
         if self.input.scan.is_cancelling_afc() {
@@ -1622,6 +1644,26 @@ impl Navigation {
         }
         if self.silent {
             command = command.filter(|c| *c == PdCommand::Restart);
+        }
+        // Only a user action entering a probe arms recovery. A retry was
+        // already open before this update, and must never arm itself again.
+        // A local multi-stage scan keeps Charger as its confirmation page.
+        let settings = &mut self.input.settings;
+        if settings.next_boot == NextBoot::LocalProbe
+            && (!self.input.page.probes() || self.selectable)
+        {
+            settings.set_next_boot(NextBoot::Normal, None);
+        } else if settings.next_boot == NextBoot::Normal
+            && !self.silent
+            && !self.selectable
+            && !self.input.passthrough
+            && !page_before.probes()
+            && self.input.page.probes()
+        {
+            settings.set_next_boot(
+                NextBoot::LocalProbe,
+                self.input.page.tab().map(Screen::from),
+            );
         }
         // A restart starts from 5 V, which a charger still holding a Quick
         // Charge request never returns to: release D+/D− first.

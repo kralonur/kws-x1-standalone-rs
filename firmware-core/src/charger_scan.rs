@@ -2,8 +2,8 @@
 //!
 //! A scan probes legacy protocols in fixed order (`QC → SCP → FCP → AFC`) and
 //! runs in one of two modes:
-//! - [`ScanMode::Local`]: non-PD charger, stays in RAM in the current boot and
-//!   never writes `NextBoot::ScanQuickCharge` to flash.
+//! - [`ScanMode::Local`]: non-PD charger, keeps all stages in RAM. Navigation
+//!   saves only the Charger tab, never permission to run a scan on boot.
 //! - [`ScanMode::Persisted`]: PD-capable charger, runs in a PD-silent boot and
 //!   persists its stage in `Settings::resume` so a source reset resumes it,
 //!   then restarts into `ScanPd` or `CableTest` once AFC confirms safe 5 V.

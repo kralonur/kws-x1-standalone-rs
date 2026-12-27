@@ -1881,6 +1881,36 @@ mod tests {
             let row = pd::partner_lines(&observation, 0)[1];
             assert_eq!(str::from_utf8(&row).unwrap().trim_end(), expected);
             assert!(pd::lines(&observation)[5].starts_with(b"ERR:0002"));
+            observation.pc13_high = Some(false);
+            assert_eq!(observation.can_retry_probe(), expected == idle);
+            observation.pc13_high = Some(true);
+            assert!(!observation.can_retry_probe());
+        }
+    }
+
+    #[test]
+    fn a_silent_sink_must_finish_pd_startup_before_a_local_retry() {
+        let mut observation = Observation::new();
+        observation.cc_status = Some([1, 0]);
+        observation.spr = Some(SprObservation {
+            vbus_pre_mv: Some(5_000),
+            ..SprObservation::pending()
+        });
+        observation.phase = Phase::NoCapabilities;
+        assert!(!observation.can_retry_probe());
+        observation.pc13_high = Some(false);
+        assert!(observation.can_retry_probe());
+        observation.restore_unverified = true;
+        assert!(!observation.can_retry_probe());
+        observation.restore_unverified = false;
+        for phase in [
+            Phase::Waiting,
+            Phase::Negotiating,
+            Phase::Failed,
+            Phase::Contracted,
+        ] {
+            observation.phase = phase;
+            assert!(!observation.can_retry_probe());
         }
     }
 

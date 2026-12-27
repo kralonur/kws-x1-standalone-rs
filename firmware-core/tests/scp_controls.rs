@@ -49,6 +49,7 @@ fn scp_is_explicit_and_repeated_attempts_ignore_old_results() {
     assert_eq!(done.page, Page::Tabs(Tab::Scp));
     assert_eq!(done.qc_request(), None);
     assert_eq!(done.settings.scp_findings, Some(ScpFindings::Confirmed));
+    assert_eq!(done.settings.next_boot, NextBoot::Normal);
     let second = tap(&mut nav, OK);
     assert_ne!(first.scp_attempt, second.scp_attempt);
     nav.finish_scp(first.scp_attempt, ScpFindings::Unverified);
@@ -62,10 +63,12 @@ fn scp_is_explicit_and_repeated_attempts_ignore_old_results() {
     let cancelled = tap(&mut nav, BACK);
     assert_eq!(cancelled.qc_request(), None);
     assert_eq!(cancelled.page, Page::Tabs(Tab::Scp));
+    assert_eq!(cancelled.settings.next_boot, NextBoot::Normal);
+    assert_eq!(cancelled.settings.resume, None);
 }
 
 #[test]
-fn only_pd_silent_resume_starts_scp_or_fcp_detection() {
+fn only_pd_silent_resume_starts_scp_or_fcp_immediately() {
     for (screen, tab) in [(Screen::Scp, Tab::Scp), (Screen::Fcp, Tab::Fcp)] {
         assert_eq!(Page::resume(screen, false), Page::Tabs(tab));
         let saved = Settings {
@@ -175,6 +178,7 @@ fn scp_output_requires_confirmation_and_stops_on_hold_pd_or_passthrough() {
     assert_eq!(preview.scp_selection.unwrap().output().millivolts(), 5_520);
     assert_eq!(tap(&mut nav, OK).qc_request(), None);
     let active = tap(&mut nav, OK);
+    assert_eq!(active.settings.persistent(), Settings::default());
     assert_eq!(
         active.qc_request(),
         Some(QcTarget::ScpOutput {

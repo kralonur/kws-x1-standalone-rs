@@ -785,7 +785,7 @@ async fn main(spawner: Spawner) {
     // token is always free (`SpawnError::Busy` needs a second instance).
     const ONE_SPAWN: &str = "each task is spawned once into its one-slot pool";
 
-    // A restart (`PdCommand::Restart`) left the mode of this boot and the
+    // A restart or pending local probe left the mode of this boot and the
     // screen it opens on in the saved settings. What only this boot needed
     // and the carried Quick Charge result are cleared here, before any task:
     // the flash write masks interrupts, which must not happen in the PD
@@ -822,6 +822,13 @@ async fn main(spawner: Spawner) {
     // The silent modes stay until left: a charger may restart the meter
     // before it gives up on PD.
     let powered_up = reset_flags() & RESET_WITHOUT_POWER_LOSS == 0;
+    // Consume a local probe before any task can retry it. If the clear
+    // failed or this was a warm reset, don't open even a confirmation tab.
+    let resume = if requested == NextBoot::LocalProbe && !(powered_up && cleared) {
+        None
+    } else {
+        resume
+    };
     let boot = match requested {
         NextBoot::CableTest if !(powered_up && cleared) => NextBoot::Normal,
         NextBoot::ScanPd if !cleared => NextBoot::Normal,

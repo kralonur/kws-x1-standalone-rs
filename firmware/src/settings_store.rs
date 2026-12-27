@@ -271,7 +271,7 @@ fn legacy(skip: Option<usize>) -> (Records, Option<(usize, usize)>) {
 /// Clearing a silent scan may also clear FCP, AFC and SCP ratings or failure.
 /// Leave room for all those records, not just the boot-mode word.
 fn clear_slots(settings: Settings) -> usize {
-    if !settings.next_boot.silent() {
+    if !settings.next_boot.silent() && settings.next_boot != NextBoot::LocalProbe {
         return 0;
     }
     1 + usize::from(settings.fcp_findings.is_some())
@@ -319,7 +319,7 @@ impl Store {
     }
 
     /// Acquire the bus and display only on the slow path. Allow for a
-    /// complete ratings group and any reserved silent-mode clear.
+    /// complete ratings group and any reserved probe clear.
     pub fn may_erase(&self, settings: Settings) -> bool {
         let settings = settings.persistent();
         settings != self.attempted && !self.fits(SINGLES + SCP_FIELDS + clear_slots(settings))
@@ -481,7 +481,7 @@ impl Store {
         let all = &all[..all_count];
         let changed = &changed[..changed_count];
         self.attempted = settings;
-        // A silent request must never consume the slot needed to clear it.
+        // A pending probe must never consume the slot needed to clear it.
         let reserve = clear_slots(settings);
         let result = match self.next {
             Some((base, slot)) if self.fits(changed.len() + reserve) => {

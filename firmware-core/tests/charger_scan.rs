@@ -125,6 +125,8 @@ fn back_cancels_the_local_probe_on_the_charger_page() {
     assert_eq!(command, None);
     assert_eq!(input.page, CHARGER);
     assert_eq!(input.qc_request(), None);
+    assert_eq!(input.settings.next_boot, NextBoot::Normal);
+    assert_eq!(input.settings.resume, None);
 }
 
 // Canceling a rescan before AFC runs must not restore selectable adapter
@@ -669,8 +671,8 @@ fn finished_qc_probe_clears_persisted_boot_and_allows_saving() {
 }
 
 // Regression: cancelling a silent QC probe with Back clears the persisted
-// Quick Charge boot, and a local non-PD Charger scan never persists
-// ScanQuickCharge to flash.
+// Quick Charge boot. An interrupted local scan must return to Charger
+// for confirmation, even when it lost power during the read-only stages.
 #[test]
 fn back_and_local_charger_scan_do_not_leak_persisted_qc_boots() {
     let saved = Settings {
@@ -690,22 +692,31 @@ fn back_and_local_charger_scan_do_not_leak_persisted_qc_boots() {
     assert_eq!(input.qc_request(), None);
 
     let mut local = local_scan();
+    let pending = local.update(0).0.settings.persistent();
+    assert_eq!(pending.next_boot, NextBoot::LocalProbe);
+    assert_eq!(pending.resume, Some(Screen::Charger));
+    let mut restarted = after_power_loss(&mut local);
+    restarted.retry_probe();
+    let idle = restarted.update(0).0;
+    assert_eq!(idle.page, CHARGER);
+    assert_eq!(idle.qc_request(), None);
+    assert_eq!(
+        hold_ok(&mut restarted).0.qc_request(),
+        Some(QcTarget::Detect)
+    );
     local.finish_probe(REPORT);
     local.finish_scan(QcFindings::Detected(REPORT));
     let scp = local.update(0).0;
     assert_eq!(scp.page, Page::Open(Open::Scp));
-    assert_eq!(scp.settings.next_boot, NextBoot::Normal);
-    assert_eq!(scp.settings.resume, None);
+    assert_eq!(scp.settings.persistent(), pending);
     local.finish_scp(scp.scp_attempt, ScpFindings::Absent);
     let fcp = local.update(0).0;
     assert_eq!(fcp.page, Page::Open(Open::Fcp));
-    assert_eq!(fcp.settings.next_boot, NextBoot::Normal);
-    assert_eq!(fcp.settings.resume, None);
+    assert_eq!(fcp.settings.persistent(), pending);
     local.finish_fcp(fcp.fcp_attempt, FcpFindings::Absent, None);
     let afc = local.update(0).0;
     assert_eq!(afc.page, Page::Open(Open::Afc));
-    assert_eq!(afc.settings.next_boot, NextBoot::Normal);
-    assert_eq!(afc.settings.resume, None);
+    assert_eq!(afc.settings.persistent(), pending);
 }
 
 // Regression: stale attempt IDs must never advance an active scan stage or
@@ -756,6 +767,7 @@ fn cancelling_local_afc_waits_for_safe_vbus_without_restarting_pd() {
         assert_eq!(nav.update(BACK).1, None);
     }
     let cancelling = nav.update(0).0;
+    assert_eq!(cancelling.settings.next_boot, NextBoot::Normal);
     assert_eq!(
         cancelling.qc_request(),
         Some(QcTarget::AfcCancel(afc.afc_attempt))
@@ -804,5 +816,6 @@ fn pd_becoming_active_aborts_local_scan() {
     let after = nav.update(0).0;
     assert!(!after.wire_scanning());
     assert_eq!(after.qc_request(), None);
+    assert_eq!(after.settings.next_boot, NextBoot::Normal);
     assert_eq!(after.page, Page::Tabs(Tab::Scp));
 }

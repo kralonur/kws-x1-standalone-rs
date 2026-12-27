@@ -8,7 +8,7 @@ use cortex_m::peripheral::{DWT, SYST};
 use firmware_core::single_wire::LineFault;
 use qc_protocol::qc2::{Handshake, Level, Progress};
 use single_wire_protocols::{
-    Error, Transport, afc,
+    DiscoveryError, Error, Transport, afc,
     control::{ControlError, RequestError},
     fcp,
 };
@@ -77,14 +77,6 @@ enum Detection {
 }
 
 impl Detection {
-    fn new(protocol: Protocol) -> Self {
-        match protocol {
-            Protocol::Scp => Self::Scp(single_wire_protocols::scp::Detection::new()),
-            Protocol::Fcp => Self::Fcp(fcp::Detection::new()),
-            Protocol::Afc => Self::Afc(afc::Detection::new()),
-        }
-    }
-
     fn answered(&self) -> bool {
         match self {
             Self::Scp(detection) => detection.answered(),
@@ -100,9 +92,8 @@ impl Detection {
             Self::Afc(detection) => detection.poll(phy).map(|a| a.map(Adapter::Afc)),
         };
         match result {
-            // SCP/FCP already returned a valid ping. A missed first
-            // register read is not silent discovery.
-            Err(Error::Timeout) if !self.answered() => Err(Failure::Silent),
+            Err(Error::Timeout) if matches!(self, Self::Afc(_)) => Err(Failure::Silent),
+            Err(Error::Timeout) => Err(Failure::RegisterPing),
             other => other.map_err(Failure::Wire),
         }
     }
@@ -218,7 +209,7 @@ enum State {
     Entering(Handshake),
     /// Wait before a discovery group or for D+ to settle.
     Settling(u64, u8),
-    /// Remaining standalone discovery attempts, including this one.
+    /// Remaining discovery attempts, including this one.
     Pinging(u8),
     /// Identification and ratings, one register read per step.
     Detecting(Detection),
@@ -395,7 +386,7 @@ impl Run {
                 })
             }
             State::Settling(..) if self.protocol == Protocol::Afc => {
-                State::Detecting(Detection::new(self.protocol))
+                State::Detecting(Detection::Afc(afc::Detection::new()))
             }
             // Compatibility policy, not a protocol requirement: reserve
             // the last group for raised D+ only after complete silence.
@@ -560,11 +551,25 @@ impl Run {
         let Some(mut phy) = Phy::new(drive, adc.dm_input(), self.dp) else {
             return State::Failed(Failure::Clock);
         };
-        match single_wire_protocols::discovery_ping(&mut phy) {
-            Ok(()) => return State::Detecting(Detection::new(self.protocol)),
-            Err(Error::Timeout) => {}
-            Err(Error::Framing) => self.malformed_ping = true,
-            Err(error) => return State::Failed(Failure::Wire(error)),
+        // Use the reply as the opening ping of the first read. Yielding here
+        // would miss the 1–2 UI request window. AFC never uses this link.
+        let result = match self.protocol {
+            Protocol::Scp => {
+                single_wire_protocols::scp::Detection::discover(&mut phy).map(Detection::Scp)
+            }
+            Protocol::Fcp => fcp::Detection::discover(&mut phy).map(Detection::Fcp),
+            Protocol::Afc => return State::Detecting(Detection::Afc(afc::Detection::new())),
+        };
+        match result {
+            Ok(detection) => return State::Detecting(detection),
+            Err(DiscoveryError::Ping(Error::Timeout)) => {}
+            Err(DiscoveryError::Ping(Error::Framing)) => self.malformed_ping = true,
+            Err(DiscoveryError::Read(Error::Timeout)) => {
+                return State::Failed(Failure::RegisterPing);
+            }
+            Err(DiscoveryError::Ping(error) | DiscoveryError::Read(error)) => {
+                return State::Failed(Failure::Wire(error));
+            }
         }
         drop(phy);
         match left - 1 {

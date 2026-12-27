@@ -47,15 +47,15 @@ object = "0.41.1"
 panic-halt = "1.0.0"
 pd-message = { git = "https://github.com/kralonur/pd-stack-rs", rev = "22249645f967d7de43a4f338c81746d88b43fa1a" }
 pd-phy = { git = "https://github.com/kralonur/pd-stack-rs", rev = "22249645f967d7de43a4f338c81746d88b43fa1a" }
-pd-inspect = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "52bed19608ee10fbbf890b26c04602b22148c4ca" }
+pd-inspect = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "cacb6c7e3493e9128f199c9105e3ce9c0faeb9fd" }
 pd-sink = { git = "https://github.com/kralonur/pd-stack-rs", rev = "22249645f967d7de43a4f338c81746d88b43fa1a" }
 pd-source = { git = "https://github.com/kralonur/pd-stack-rs", rev = "22249645f967d7de43a4f338c81746d88b43fa1a" }
-qc-protocol = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "52bed19608ee10fbbf890b26c04602b22148c4ca" }
+qc-protocol = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "cacb6c7e3493e9128f199c9105e3ce9c0faeb9fd" }
 serde = "1.0.230"
 serde-wasm-bindgen = "0.6.5"
 serde_json = "1.0.157"
 sha2 = "0.11.3"
-single-wire-protocols = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "52bed19608ee10fbbf890b26c04602b22148c4ca" }
+single-wire-protocols = { git = "https://github.com/kralonur/embedded-charging-protocols-rs", rev = "cacb6c7e3493e9128f199c9105e3ce9c0faeb9fd" }
 tempfile = "3.27.0"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"

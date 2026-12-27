@@ -224,23 +224,6 @@ pub const CAPABILITY_SECTIONS: u32 = 2;
 /// Where the reset cause follows the 12-character `CAPABILITIES` heading.
 const TEST_RESET_COLUMN: usize = 13;
 
-/// An idle legacy port can leave the sink without a usable CC line.
-/// The same guard also rejects unsafe VBUS and ambiguous PD traffic.
-fn quiet_port(observation: &Observation, spr: &super::SprObservation) -> bool {
-    use fusb302_pd::{port::START_MV, register::status0};
-
-    let (Some(mv), Some([cc1, cc2])) = (spr.vbus_pre_mv, observation.cc_status) else {
-        return false;
-    };
-    observation.phase == Phase::Guarded
-        && observation.rx_error == super::ERR_NOT_STARTED
-        && START_MV.contains(&u32::from(mv))
-        && (cc1 | cc2) & status0::ACTIVITY == 0
-        && observation
-            .listen
-            .is_none_or(|heard| heard == Default::default())
-}
-
 /// Everything the charger offers: the EPR answer once received (its first
 /// seven positions repeat the SPR offer, section 6.5.18), else the latest
 /// Source_Capabilities. A `*` marks a fixed object the answer rates above the
@@ -259,7 +242,7 @@ fn capability_rows(observation: &Observation) -> [[u8; 24]; 16] {
         return rows;
     };
     let Some(caps) = observation.capabilities.filter(|caps| caps.count > 0) else {
-        if quiet_port(observation, &spr) {
+        if observation.phase == Phase::Guarded && observation.quiet_port(&spr) {
             put(&mut rows[1], b"NO PD SESSION");
         } else if matches!(observation.phase, Phase::Failed | Phase::Guarded) {
             put(&mut rows[1], b"PD STOPPED, ERROR ----");
