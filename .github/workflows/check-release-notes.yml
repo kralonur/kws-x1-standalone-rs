@@ -1,0 +1,68 @@
+name: Check release notes
+
+on:
+  pull_request:
+    paths:
+      - 'firmware/Cargo.toml'
+      - 'flasher/Cargo.toml'
+      - 'release-notes/*.md'
+      - '.github/workflows/check-release-notes.yml'
+      - '.github/workflows/firmware.yml'
+      - '.github/workflows/flasher.yml'
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Validate release notes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate the version and Markdown
+        shell: python
+        run: |
+          import os
+          import re
+          import tomllib
+          from pathlib import Path
+
+          expected = set()
+          for product in ("firmware", "flasher"):
+              manifest = tomllib.loads(Path(product, "Cargo.toml").read_text())
+              expected.add(f"{product}-v{manifest['package']['version']}")
+          tagged = os.environ["GITHUB_REF_TYPE"] == "tag"
+          if tagged:
+              tag = os.environ["GITHUB_REF_NAME"]
+              if tag not in expected:
+                  raise SystemExit(f"Tag {tag} does not match Cargo.toml: {sorted(expected)}")
+              expected = {tag}
+
+          for tag in sorted(expected):
+              path = Path("release-notes", f"{tag}.md")
+              if not path.is_file() or path.is_symlink():
+                  raise SystemExit(f"Commit {path} with the version bump before tagging")
+              body = path.read_text(encoding="utf-8").rstrip("\n")
+              if not body.strip() or len(body) >= 10_000:
+                  raise SystemExit(f"{path}: expected 1 to 9,999 characters of release notes")
+              if re.search(r"\{\{[^{}]+\}\}", body):
+                  raise SystemExit(f"{path}: replace template placeholders before publishing")
+              footer = body.rstrip().splitlines()[-1].removesuffix(")")
+              repo = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}"
+              if not (footer.endswith(f"{repo}/commits/{tag}") or
+                      (f"{repo}/compare/" in footer and footer.endswith(f"...{tag}"))):
+                  raise SystemExit(f"{path}: end with the changelog or history link for {tag}")
+              if tagged:
+                  Path(os.environ["RUNNER_TEMP"], "body.md").write_text(body, encoding="utf-8")
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref_type == 'tag'
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/body.md
+          if-no-files-found: error
