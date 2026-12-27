@@ -1,0 +1,67 @@
+name: Sync release notes
+
+on:
+  push:
+    branches: [main]
+    paths: ['release-notes/*.md']
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Update published descriptions
+        env:
+          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import json
+          import os
+          import subprocess
+          import sys
+
+          def output(*args):
+              return subprocess.check_output(args, text=True)
+
+          # Imports, removals and renames must not change a release.
+          before = os.environ["BEFORE"]
+          paths = output("git", "diff", "--no-renames", "--diff-filter=M", "--name-only",
+                         "-z", before, "HEAD", "--", "release-notes/").split("\0")
+          if not any(paths):
+              sys.exit(0)
+
+          api = f"repos/{os.environ['GITHUB_REPOSITORY']}/releases"
+          pages = json.loads(output("gh", "api", "--paginate", "--slurp", f"{api}?per_page=100"))
+          errors = []
+          for page in pages:
+              for release in page:
+                  tag = release["tag_name"]
+                  path = f"release-notes/{tag}.md"
+                  if release["draft"] or path not in paths:
+                      continue
+
+                  body = output("git", "show", f"HEAD:{path}").rstrip("\n")
+                  if not body.strip() or len(body) >= 10_000:
+                      errors.append(f"{tag}: expected 1 to 9,999 characters of release notes")
+                      continue
+                  live = (release["body"] or "").replace("\r\n", "\n").rstrip("\n")
+                  if live == body:
+                      continue
+                  if live != output("git", "show", f"{before}:{path}").rstrip("\n"):
+                      errors.append(f"{tag}: GitHub notes differ from the previous file. Reconcile them first.")
+                      continue
+
+                  print(f"Updating {tag}")
+                  output("gh", "api", "--method", "PATCH", f"{api}/{release['id']}",
+                         "--raw-field", f"body={body}", "--silent")
+
+          if errors:
+              sys.exit("\n".join(errors))
