@@ -1848,6 +1848,42 @@ mod tests {
         }
     }
 
+    // ERR 0002 covers both a missing CC link and a voltage guard. Only
+    // the former is normal on a legacy port; keep the diagnostic either way.
+    #[test]
+    fn charger_distinguishes_a_quiet_port_from_a_failed_pd_start() {
+        use fusb302_pd::{register::status0::ACTIVITY, startup::Listen};
+
+        let mut observation = Observation::new();
+        observation.phase = Phase::Guarded;
+        observation.rx_error = 0x02;
+        let ambiguous = Listen {
+            partner: [1, 1],
+            ..Listen::default()
+        };
+        let idle = "NO PD SESSION";
+        let error = "PD STOPPED, ERROR 0002";
+        for (cc, listen, vbus_pre_mv, expected) in [
+            ([0, 0], None, Some(5_000), idle),
+            ([1, 1], Some(Listen::default()), Some(5_000), idle),
+            ([1, 1], Some(ambiguous), Some(5_000), error),
+            ([ACTIVITY, 0], None, Some(5_000), error),
+            ([0, 0], None, None, error),
+            ([0, 0], None, Some(4_499), error),
+            ([0, 0], None, Some(5_501), error),
+        ] {
+            observation.cc_status = Some(cc);
+            observation.listen = listen;
+            observation.spr = Some(SprObservation {
+                vbus_pre_mv,
+                ..SprObservation::pending()
+            });
+            let row = pd::partner_lines(&observation, 0)[1];
+            assert_eq!(str::from_utf8(&row).unwrap().trim_end(), expected);
+            assert!(pd::lines(&observation)[5].starts_with(b"ERR:0002"));
+        }
+    }
+
     #[test]
     fn charger_keeps_pd_query_tabs_and_asks_for_pd_without_an_offer() {
         let mut observation = Observation::new();

@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// VBUS at which a session may start: vSafe5V with some margin, in mV.
-const START_MV: core::ops::RangeInclusive<u32> = 4_500..=5_500;
+pub const START_MV: core::ops::RangeInclusive<u32> = 4_500..=5_500;
 /// tHardResetComplete (USB PD Table 7.10): without I_HARDSENT by then, the
 /// Hard Reset counts as sent (section 7.31.10.1).
 const HARD_RESET_COMPLETE: Duration = Duration::from_millis(5);

@@ -253,7 +253,6 @@ enum Outcome {
 /// Error codes on the PD screen (`docs/meter-guide.md`).
 mod code {
     pub const BUS: u8 = 0x01;
-    pub const NOT_STARTED: u8 = 0x02;
     pub const BOUNDARY: u8 = 0x03;
     pub const CONTROLLER: u8 = 0x05;
     pub const UNEXPECTED_TX: u8 = 0x06;
@@ -354,7 +353,7 @@ async fn start(
         port::Error::Config(error) => config_fault(observation, error),
         port::Error::Orientation | port::Error::InputVoltage { .. } => {
             observation.phase = pd::Phase::Guarded;
-            observation.rx_error = code::NOT_STARTED;
+            observation.rx_error = pd::ERR_NOT_STARTED;
         }
         port::Error::Boundary { status } => {
             observation.failed_register = fusb302_pd::register::STATUS1;
