@@ -48,7 +48,7 @@ pub enum Failure {
     Clock,
     /// The first exchange timed out. Older scans include silent discovery here.
     Silent,
-    /// Neither SCP/FCP discovery group sampled D− high in a response window.
+    /// No SCP/FCP discovery ping saw D− high in the response window.
     NoPing,
     Wire(single_wire_protocols::Error<core::convert::Infallible>),
     Control(single_wire_protocols::control::ControlError<core::convert::Infallible>),

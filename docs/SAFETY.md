@@ -156,14 +156,15 @@ protection and 2 s watchdog. A stop restores ordinary output mode and holds
 the lines from Quick Charge until VBUS is back at 5 V, for at most 4 s.
 A ping alone is not identification. For SCP and FCP the meter verifies
 5 V before entry and after releasing the lines. It checks default VBUS,
-D+ at 2.6–3.0 V and D− idle low on each detection step that transmits.
-Once the charger has answered a register read, D+ may be below 2.6 V:
-2.56 V was measured in a working SCP session. The other checks stay.
-Only a timeout without a single D− high sample permits another group of three
-discovery pings, five groups at most. The meter yields between groups and
-lets D+ settle again, so cancellation and the electrical checks still apply. The opposite D+
-resistor-pair encoding is not assumed correct: the ADC gate must validate
-it each attempt.
+D+ and D− idle low on each detection step that transmits. D+ must be at
+0.5–0.7 V. Only after ten silent discovery pings may the final five
+use raised D+ (2.6–3.0 V). A malformed ping prevents that change.
+After a register reply the raised level may drop to 2.5 V: 2.56 V was
+measured in a working SCP session. The 0.5 V minimum at the lower level
+never changes. The meter yields between discovery pings and rechecks
+VBUS and both lines. A failed electrical check takes precedence over
+earlier timeouts. Once a valid ping arrives, register retries stay at the
+same D+ level and never restart discovery.
 
 This AFC path performs no register reads: detection sends the 5 V request, which a
 charger already at its default output keeps, and VBUS must still be at 5 V
@@ -173,10 +174,10 @@ entry. In the scan each voltage is verified separately, and the next
 request or PD restart requires measured default VBUS after AFC reset and
 line release. Back cancels further tests but still waits for the same fresh
 VBUS check before a PD restart. If that check times out, the scan retains the completed
-results and asks the user to reconnect instead. AFC keeps D+ at 0.6 V and
+results and asks the user to reconnect instead. AFC always keeps D+ at 0.6 V and
 checks it at 0.5–0.7 V before transmitting.
 Without status reads or a decoded reply, measured VBUS confirms an output.
-The exchange checks all response pings using AFC's timing, not SCP's narrow
+The exchange checks all response pings using AFC's timing, not SCP's
 ping window or reply-byte parser; response data is skipped as in Samsung's
 published driver. Detection does not establish support for higher voltages
 or a current rating. An acknowledged but unmatched output can retry up to

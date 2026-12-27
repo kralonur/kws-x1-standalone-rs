@@ -43,7 +43,7 @@ const SCP_DP: [GpioLevel; 2] = [GpioLevel::Low, GpioLevel::High];
 pub(crate) enum WireDp {
     /// SCP's detection source ([`SCP_DP`]), which FCP shares.
     Scp,
-    /// BC1.2's 0.6 V, which AFC keeps after entry.
+    /// BC1.2's 0.6 V, kept after entry.
     Mid,
 }
 

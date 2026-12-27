@@ -23,25 +23,38 @@ most PD-only chargers, is not waited for. Back cancels.
 ## SCP
 
 The [SCP screen](meter-guide.md#11-scp) shows each field. Open **Trigger → SCP** and press OK. Under PD, the first OK switches to a
-PD-silent boot and starts SCP detection automatically. The probe performs BC1.2 entry,
-checks its D+ drive against 2.6–3.0 V, then reads adapter type 0x7E, with
-0x80/0x81 fallback when appropriate, and the read-only rating registers
+PD-silent boot and starts SCP detection automatically. After BC1.2 entry and
+a successful discovery ping, the meter reads [adapter type 0x7E](https://github.com/Huawei-Dev/android_kernel_huawei_kirin970/blob/f99bc558da4d80203fe5a50143f244b27faab1d2/drivers/hwpower/cc_protocol/adapter_protocol/adapter_protocol_scp/adapter_protocol_scp.c#L1046-L1168),
+with 0x80/0x81 fallback when appropriate, and the read-only rating registers
 (voltage and current ranges, steps and rated power). Each read gets up to
 three attempts. Rated power is shown only when the charger reports it. Back
 stops the probe.
 
-For SCP and FCP, the meter checks D+ from 40 ms after raising it, allowing
-up to 80 ms for it to rise (Table B.4, `Tvdp_src_on`). On settled lines
-the next step rechecks VBUS, D+ and D− and sends the first ping at about
-60 ms. Each subsequent detection step that transmits repeats these checks,
-but D+ may be below 2.6 V once the charger has answered a register read.
+### SCP and FCP discovery
 
-Initial discovery can send up to 15 unanswered pings
-([draft Appendix B](https://qxb-img-osscache.qixin.com/standards/cffee4628ca228767edbc6482c25ca32.pdf),
-Figure B.3). If three time out without any D− high sample, the meter yields,
-checks VBUS and both lines again after about 40 ms, then tries the next
-group, up to five. Even a partial reply prevents another group. This does
-not add retries to register commands or AFC.
+[Huawei's driver](https://github.com/Huawei-Dev/android_kernel_huawei_kirin970/blob/f99bc558da4d80203fe5a50143f244b27faab1d2/drivers/hwpower/cc_hardware_ic/switch_capacitor/sc8545/sc8545_protocol.c#L416-L489)
+and its [retry limit](https://github.com/Huawei-Dev/android_kernel_huawei_kirin970/blob/f99bc558da4d80203fe5a50143f244b27faab1d2/drivers/hwpower/cc_hardware_ic/switch_capacitor/sc8545/sc8545_protocol.h#L25-L30)
+distinguish link discovery from register access. The meter sends up to
+three groups of five standalone pings, waiting at least 82 ms before each
+group. It sends one ping per line task step (at least 20 ms apart) so it
+can check cancellation, VBUS and both data lines before the next ping.
+A valid reply ends discovery. Only checked register responses identify
+SCP or FCP. A failed read does not restart discovery or switch D+.
+
+[NXP, slide 22](https://community.nxp.com/pwmxy87654/attachments/pwmxy87654/ftf2016/7/1/MHW-N1922%20Smart%20USB%20Fast%20Charging%20Products.pdf)
+describes keeping D+ at 0.6 V after BC1.2. Table B.2 of the
+[approval draft on the YD/T 3815-2021 registry page](https://hbba.sacinfo.org.cn/portal/online/12bebc74402d9eced9cc0440ef6e4f87f204873b3c79b0816c27ef88a54f8416)
+also lists a 2.6–3.0 V SCP detection source. The meter starts at 0.6 V.
+Only if the first ten pings see **no response activity** does it raise D+
+for the final five, allowing 40–80 ms for the rise. This split is a
+compatibility choice, not a prescribed sequence. A malformed pulse is
+not a valid ping, but prevents switching levels. Outputs keep the level
+at which the charger responded. AFC has its own handshake.
+
+Tables B.3 and B.4 give 144–176 µs per bit and 2304–2816 µs per ping.
+The 23% receiver clock tolerance is not an extra allowance on pulse width.
+The receiver accounts for timestamp uncertainty, measures the clock from
+the ping and waits through the fifth bit interval at the slowest clock.
 
 ### Output control
 
@@ -76,7 +89,8 @@ identification after QC and before PD/cable checks. Failures remain unverified.
 This is an active digital probe, not passive voltage-signature detection.
 Even after successful detection, the meter checks D+ and D− again before
 activating the output. `LINE LEVEL CHECK FAILED` means the meter could not
-read the lines, D+ was outside 2.6–3.0 V, or idle D− was above 0.6 V.
+read the lines, D+ was outside 0.5–0.7 V (or 2.6–3.0 V when raised), or idle
+D− was above 0.6 V. After a register reply the raised D+ may fall to 2.5 V.
 The meter stops before sending the output request. Neither `EDGE TIMING FAILED`
 nor `FIRST EXCHANGE TIMEOUT` proves that the charger lacks SCP. The
 Charger snapshot keeps the reason for an inconclusive SCP or FCP probe
@@ -119,8 +133,10 @@ reason shows at the bottom. `OFF` or hold OK sets the lowest voltage again
 and releases the lines, which pass to Quick Charge only once VBUS is back at
 5 V or 4 s have passed.
 
-Registers and sequencing follow Huawei's public FCP driver, cited in
-the `fcp` module of `single-wire-protocols`. FCP voltage switching has not
+See [Huawei's FCP capability reads](https://github.com/Huawei-Dev/android_kernel_huawei_kirin970/blob/f99bc558da4d80203fe5a50143f244b27faab1d2/drivers/hwpower/cc_protocol/adapter_protocol/adapter_protocol_fcp/adapter_protocol_fcp.c#L419-L512)
+and [register definitions](https://github.com/Huawei-Dev/android_kernel_huawei_kirin970/blob/f99bc558da4d80203fe5a50143f244b27faab1d2/include/chipset_common/hwpower/protocol/adapter_protocol_fcp.h#L100-L151).
+The meter checks the voltage list directly rather than inferring FCP from
+an unsuccessful SCP read. FCP voltage switching has not
 yet been verified on hardware.
 
 ## AFC
@@ -128,8 +144,7 @@ yet been verified on hardware.
 The [AFC screen](meter-guide.md#13-afc) shows each field. Open **Trigger → AFC** and press
 OK. Under PD, the first OK switches to a PD-silent boot and automatically
 starts AFC detection after the restart. The probe uses the same BC1.2 entry
-as SCP but keeps D+ at
-0.6 V rather than raising it, checks D+ is there, then
+as SCP but always keeps D+ at 0.6 V, checks D+ is there, then
 sends AFC's 5 V request (`0x08`) over the same electrical interface, but
 with AFC-specific framing. Detection requires the complete response-ping
 sequence, not just one ping. As in Samsung's driver, response data is skipped

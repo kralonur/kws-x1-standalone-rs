@@ -27,19 +27,24 @@ pub(crate) const RELEASE_MS: u64 = 100;
 /// Time in ms after release for VBUS to reach the default window before the
 /// probe gives up. Application choice.
 const SETTLE_MS: u64 = 1_000;
-/// D+ settling window in ms (Table B.4, Tvdp_src_on). Check at 40 ms
-/// so the next line step (~20 ms later) can recheck and ping at the
-/// nominal 60 ms. Allow a rising D+ the full 80 ms. AFC keeps its old delay.
+/// Huawei's sc8545_protocol.c waits 82 ms before each group of five
+/// discovery pings. SC8545_SCP_PING_DETECT_MAX_CNT limits the whole
+/// search to 15. Each ping gets its own line task step and ADC checks.
+const GROUP_WAIT_MS: u64 = 82;
+const PINGS_PER_GROUP: u8 = 5;
+const DISCOVERY_PINGS: u8 = 15;
+/// Raised D+ settling window in ms (Table B.4, Tvdp_src_on). Check at
+/// 40 ms for a nominal 60 ms first ping, allowing 80 ms for a slow rise.
 const DP_SETTLE_MIN_MS: u64 = 40;
 const DP_SETTLE_MAX_MS: u64 = 80;
-/// Discovery groups of three pings, each after its own D+ settling wait: the 15
-/// pings of Figure B.3 (three rounds of five).
-const PING_GROUPS: u8 = 5;
 /// D+ detection-source level in mV, `VDP_SRC_SCP` (Table B.2).
 const SCP_DP_MV: RangeInclusive<u16> = 2_600..=3_000;
-/// D+ level in mV AFC keeps after entry: BC1.2 `VDP_SRC`, 0.5–0.7 V (USB
+/// Lower bound after a register reply, in mV. A working session loaded
+/// raised D+ to 2.56 V. Keep the Table B.2 VDP_THRESH floor even then.
+const LOADED_DP_MIN_MV: u16 = 2_500;
+/// D+ level in mV kept after entry: BC1.2 `VDP_SRC`, 0.5–0.7 V (USB
 /// Battery Charging 1.2, Table 5-2).
-const AFC_DP_MV: RangeInclusive<u16> = 500..=700;
+const MID_DP_MV: RangeInclusive<u16> = 500..=700;
 /// Highest idle-low D− in mV, the terminal `VIL` (Table B.2).
 const IDLE_MAX_MV: u16 = 600;
 /// Application bounds in ms: verify a new setpoint within 2 s, and refresh
@@ -56,12 +61,11 @@ pub(crate) const STOP_TIMEOUT_MS: u64 = 2_000 + OUTPUT_SETTLE_MS;
 /// and AFC).
 pub type Request = (u16, u16);
 
-/// D+ while D− carries `protocol`'s data, and the window it must measure
-/// in: SCP and FCP raise it to the detection source, AFC keeps 0.6 V.
-fn data_dp(protocol: Protocol) -> (WireDp, RangeInclusive<u16>) {
-    match protocol {
-        Protocol::Scp | Protocol::Fcp => (WireDp::Scp, SCP_DP_MV),
-        Protocol::Afc => (WireDp::Mid, AFC_DP_MV),
+/// The window D+ must measure in while it is driven to `dp`.
+fn dp_window(dp: WireDp) -> RangeInclusive<u16> {
+    match dp {
+        WireDp::Scp => SCP_DP_MV,
+        WireDp::Mid => MID_DP_MV,
     }
 }
 
@@ -95,16 +99,11 @@ impl Detection {
             Self::Fcp(detection) => detection.poll(phy).map(|a| a.map(Adapter::Fcp)),
             Self::Afc(detection) => detection.poll(phy).map(|a| a.map(Adapter::Afc)),
         };
-        let Err(Error::Timeout) = result else {
-            return result.map_err(Failure::Wire);
-        };
-
-        if self.answered() {
-            Err(Failure::Wire(Error::Timeout))
-        } else if matches!(self, Self::Afc(_)) || phy.saw_high {
-            Err(Failure::Silent)
-        } else {
-            Err(Failure::NoPing)
+        match result {
+            // SCP/FCP already returned a valid ping. A missed first
+            // register read is not silent discovery.
+            Err(Error::Timeout) if !self.answered() => Err(Failure::Silent),
+            other => other.map_err(Failure::Wire),
         }
     }
 }
@@ -207,19 +206,22 @@ pub struct Trigger {
 
 struct Run {
     protocol: Protocol,
+    /// D+ while D− carries data: the level the charger answered at.
+    dp: WireDp,
+    /// Activity without a valid ping is not a silent bus.
+    malformed_ping: bool,
     state: State,
 }
 
 enum State {
     Releasing(u64),
     Entering(Handshake),
-    /// D+ settles before a group of pings; how many groups are left.
-    Promoting(u64, u8),
+    /// Wait before a discovery group or for D+ to settle.
+    Settling(u64, u8),
+    /// Remaining standalone discovery attempts, including this one.
+    Pinging(u8),
     /// Identification and ratings, one register read per step.
-    Detecting {
-        detection: Detection,
-        groups: u8,
-    },
+    Detecting(Detection),
     Checking(Adapter),
     Detected(Adapter),
     Output {
@@ -244,6 +246,8 @@ impl Trigger {
         Self {
             run: Run {
                 protocol,
+                dp: WireDp::Mid,
+                malformed_ping: false,
                 state: State::Releasing(now_ms),
             },
             afc_scan: None,
@@ -324,21 +328,24 @@ impl Run {
         request: Option<Request>,
     ) -> Status {
         let at_default = vbus_mv.is_some_and(|mv| DEFAULT_VBUS_MV.contains(&mv));
-        let (dp, dp_mv) = data_dp(self.protocol);
-        let answered =
-            matches!(&self.state, State::Detecting { detection, .. } if detection.answered());
+        let dp = self.dp;
+        let dp_mv = dp_window(dp);
+        let answered = matches!(&self.state, State::Detecting(detection) if detection.answered());
+        let min_dp_mv = if answered && dp == WireDp::Scp {
+            LOADED_DP_MIN_MV
+        } else {
+            *dp_mv.start()
+        };
         let line_fault = match lines {
             None => Some(LineFault::Unreadable),
             Some(lines) if lines.dm_mv > IDLE_MAX_MV => Some(LineFault::DmHigh),
-            // A charger that answered may load D+: 2.56 V was measured in a
-            // working SCP session. If the link is really lost, the next read
-            // times out.
-            Some(lines) if lines.dp_mv < *dp_mv.start() && !answered => Some(LineFault::DpLow),
+            Some(lines) if lines.dp_mv < min_dp_mv => Some(LineFault::DpLow),
             Some(lines) if lines.dp_mv > *dp_mv.end() => Some(LineFault::DpHigh),
             Some(_) => None,
         };
-        let settle_ms = match (self.protocol, line_fault) {
-            (Protocol::Afc, _) | (_, Some(LineFault::DpLow)) => DP_SETTLE_MAX_MS,
+        let settle_ms = match (dp, line_fault) {
+            (WireDp::Mid, _) if self.protocol != Protocol::Afc => GROUP_WAIT_MS,
+            (WireDp::Mid, _) | (_, Some(LineFault::DpLow)) => DP_SETTLE_MAX_MS,
             _ => DP_SETTLE_MIN_MS,
         };
         // A failed AFC request may already have raised VBUS. This AFC path
@@ -351,6 +358,8 @@ impl Run {
                 State::Releasing(since)
             }
             State::Releasing(_) if at_default => {
+                self.dp = WireDp::Mid;
+                self.malformed_ping = false;
                 drive.set(Some(Level::Mid), None);
                 State::Entering(Handshake::start(now_ms))
             }
@@ -366,42 +375,43 @@ impl Run {
                         qc_protocol::qc2::Failure::NotDcp => Failure::NoShort,
                         qc_protocol::qc2::Failure::NoEntry => Failure::NoRelease,
                     }),
-                    Progress::Ready(_) => {
-                        drive.wire(dp, None);
-                        State::Promoting(now_ms, PING_GROUPS)
-                    }
+                    Progress::Ready(_) => State::Settling(now_ms, DISCOVERY_PINGS),
                 },
             },
-            State::Promoting(since, groups) if now_ms.saturating_sub(since) < settle_ms => {
-                State::Promoting(since, groups)
+            State::Settling(since, left) if now_ms.saturating_sub(since) < settle_ms => {
+                State::Settling(since, left)
             }
-            // The line task yields between steps. Check the measurements from
-            // the step that actually transmits, not just the end of promotion.
-            State::Promoting(..) | State::Detecting { .. } if !at_default => {
+            // Recheck the measurements on the step that actually transmits.
+            State::Settling(..) | State::Pinging(_) | State::Detecting(_) if !at_default => {
                 State::Failed(Failure::Vbus)
             }
-            State::Promoting(..) | State::Detecting { .. } if let Some(fault) = line_fault => {
+            State::Settling(..) | State::Pinging(_) | State::Detecting(_)
+                if let Some(fault) = line_fault =>
+            {
                 State::Failed(if answered {
                     Failure::LineAfterReply(fault)
                 } else {
                     Failure::Line(fault)
                 })
             }
-            State::Promoting(_, groups) => State::Detecting {
-                detection: Detection::new(self.protocol),
-                groups: groups - 1,
-            },
-            State::Detecting {
-                mut detection,
-                groups,
-            } => {
+            State::Settling(..) if self.protocol == Protocol::Afc => {
+                State::Detecting(Detection::new(self.protocol))
+            }
+            // Compatibility policy, not a protocol requirement: reserve
+            // the last group for raised D+ only after complete silence.
+            State::Settling(_, PINGS_PER_GROUP) if dp == WireDp::Mid && !self.malformed_ping => {
+                self.dp = WireDp::Scp;
+                drive.wire(self.dp, None);
+                State::Settling(embassy_time::Instant::now().as_millis(), PINGS_PER_GROUP)
+            }
+            State::Settling(_, left) => State::Pinging(left),
+            State::Pinging(left) => self.ping(drive, adc, left),
+            State::Detecting(mut detection) => {
                 let result = Phy::new(drive, adc.dm_input(), dp)
                     .ok_or(Failure::Clock)
                     .and_then(|mut phy| detection.poll(&mut phy));
                 match result {
-                    Ok(None) => State::Detecting { detection, groups },
-                    // No D− high means no register command could have been sent yet.
-                    Err(Failure::NoPing) if groups > 0 => State::Promoting(now_ms, groups),
+                    Ok(None) => State::Detecting(detection),
                     Ok(Some(adapter)) => {
                         // Identification alone releases the lines. An output
                         // request keeps D+ asserted into the session.
@@ -520,7 +530,9 @@ impl Run {
         };
         match self.state {
             State::Releasing(_) | State::Entering(_) => Status::Entering,
-            State::Promoting(..) | State::Detecting { .. } | State::Checking(_) => Status::Reading,
+            State::Settling(..) | State::Pinging(_) | State::Detecting(_) | State::Checking(_) => {
+                Status::Reading
+            }
             State::Detected(adapter) => Status::Detected(adapter),
             State::Output {
                 ref session,
@@ -540,6 +552,28 @@ impl Run {
                 drive.set(None, None);
                 Status::Failed(error)
             }
+        }
+    }
+
+    /// Once a charger responds, never switch D+ because a command failed.
+    fn ping(&mut self, drive: &mut DataDrive, adc: &mut LineAdc, left: u8) -> State {
+        let Some(mut phy) = Phy::new(drive, adc.dm_input(), self.dp) else {
+            return State::Failed(Failure::Clock);
+        };
+        match single_wire_protocols::discovery_ping(&mut phy) {
+            Ok(()) => return State::Detecting(Detection::new(self.protocol)),
+            Err(Error::Timeout) => {}
+            Err(Error::Framing) => self.malformed_ping = true,
+            Err(error) => return State::Failed(Failure::Wire(error)),
+        }
+        drop(phy);
+        match left - 1 {
+            0 if self.malformed_ping => State::Failed(Failure::Wire(Error::Framing)),
+            0 => State::Failed(Failure::NoPing),
+            n if n.is_multiple_of(PINGS_PER_GROUP) => {
+                State::Settling(embassy_time::Instant::now().as_millis(), n)
+            }
+            n => State::Pinging(n),
         }
     }
 
@@ -589,8 +623,7 @@ impl Run {
         adc: &mut LineAdc,
         vbus_mv: Option<u16>,
     ) -> Status {
-        let (dp, _) = data_dp(self.protocol);
-        match communicate(drive, adc, dp, |phy| session.poll(phy)) {
+        match communicate(drive, adc, self.dp, |phy| session.poll(phy)) {
             Ok(()) if session.busy() => {
                 self.state = State::Closing(session);
                 Status::Stopping
@@ -652,8 +685,6 @@ struct Phy<'a> {
     drive: &'a mut DataDrive,
     dp: WireDp,
     receiver: DmInput<'a>,
-    /// Any sampled D− high, even a malformed or incomplete response ping.
-    saw_high: bool,
     /// Only an explicit D− release can start an interruptible recovery gap.
     released: bool,
     start: u32,
@@ -700,7 +731,6 @@ impl<'a> Phy<'a> {
             drive,
             dp,
             receiver,
-            saw_high: false,
             released: false,
             start,
             cycles_per_us,
@@ -723,9 +753,7 @@ impl Transport for Phy<'_> {
         Ok(())
     }
     fn sample(&mut self) -> Result<bool, Infallible> {
-        let high = self.receiver.high();
-        self.saw_high |= high;
-        Ok(high)
+        Ok(self.receiver.high())
     }
     fn now_us(&self) -> u32 {
         // A bounded detection finishes well before one 32-bit counter wrap.

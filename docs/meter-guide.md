@@ -1047,13 +1047,14 @@ stays on **Charger** across the scan restart and appears in its snapshot:
 - `D- STAYED HIGH`: the meter saw the short but did not see D− stay low.
 - `NO PING RESPONSE`: entry succeeded, but the meter never sampled D− high
   while waiting for the charger's discovery pings.
-- `FIRST EXCHANGE TIMEOUT`: the meter saw activity on D−, but the first
-  register exchange timed out. Older scans also used this for silence.
+- `FIRST EXCHANGE TIMEOUT`: the charger answered a discovery ping, but
+  the first register exchange timed out. Older scans also used this for
+  incomplete pings or silence.
 - `D+ LOW`, `D+ HIGH` or `D- HIGH` means a line was outside its allowed
   range. `ADC FAILED` means the meter could not read the lines.
   `BEFORE REPLY` and `AFTER REPLY` tell you whether the charger had
-  already answered a register read. A low D+ no longer stops the test after a
-  reply, so only older results show `D+ LOW AFTER REPLY`. Older scans show
+  already answered a register read. After a reply, D+ must stay at least
+  0.5 V at the lower level or 2.5 V at the raised level. Older scans show
   `LINE LEVEL CHECK FAILED`.
 - Other reasons identify a VBUS, timing or reply check that failed.
 
