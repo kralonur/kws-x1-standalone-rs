@@ -216,6 +216,32 @@ never fetches or runs renderer code named by a snapshot.
 
 ## Release automation
 
+### Preparing release notes
+
+Commit [`release-notes/<tag>.md`](../release-notes/) in the version PR. Use the
+full tag for the product being released, including any prerelease suffix:
+
+| Version source | Example notes file |
+| --- | --- |
+| `firmware/Cargo.toml` | `release-notes/firmware-v0.17.0.md` |
+| `flasher/Cargo.toml` | `release-notes/flasher-v0.4.0.md` |
+
+Describe the changes for users. Credit external fixes, reports, suggestions
+and testing with `@username` beside the relevant change and link the evidence.
+Leave downloads and checksums in Assets. Only report tests already completed.
+Compare against the previous release of the same product. Distinguish offline
+checks from hardware testing.
+
+The [notes check](../.github/workflows/check-release-notes.yml) runs on release
+PRs and again on the tag. Notes must be nonblank, under 10,000 characters and
+free of template placeholders. End with a full changelog link to the exact
+tag (full history for a first release). The publisher uses the tag as the title
+and the validated Markdown from that commit as the body. Missing or invalid
+notes block publication. There is no generated fallback.
+
+PRs check both manifest versions; a tag selects only its own product.
+A suffix such as `-test.1` marks either product as a prerelease, never Latest.
+
 ### Correcting published release notes
 
 To correct a published description, edit [`release-notes/<tag>.md`](../release-notes/)
@@ -257,10 +283,9 @@ git tag "$tag"
 git push origin "$tag"
 ```
 
-A tag with a suffix such as `-test.1` is published as a pre-release, so it
-never becomes the latest release. Downloads contain
-`firmware.X1C`, `SHA256SUMS` and the project licenses. Packaging/audit JSON reports
-stay in CI artifacts; they are not release downloads and are not needed to flash.
+Downloads contain `firmware.X1C`, `SHA256SUMS` and the project licenses.
+Packaging and audit JSON reports stay in CI artifacts. They are not release
+downloads and are not needed to flash.
 See [Validate, query and flash](flashing.md#validate-query-and-flash) for checking
 release downloads and using the lowercase image hash. A CI audit is structural
 validation, **not hardware or safety qualification**.

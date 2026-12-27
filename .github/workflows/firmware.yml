@@ -12,6 +12,10 @@ permissions:
   contents: read
 
 jobs:
+  notes:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    uses: ./.github/workflows/check-release-notes.yml
+
   build:
     strategy:
       matrix:
@@ -120,7 +124,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/firmware-v')
-    needs: build
+    needs: [notes, build]
     runs-on: ubuntu-24.04
     # Publish only prevalidated files; cap stalled API requests.
     timeout-minutes: 5
@@ -131,6 +135,10 @@ jobs:
         with:
           name: firmware
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/notes
       - name: Verify firmware downloads
         working-directory: dist
         env:
@@ -157,5 +165,6 @@ jobs:
             prerelease=(--prerelease)
           fi
           gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --generate-notes "${prerelease[@]}" \
+            --verify-tag --title "$RELEASE_TAG" --notes-file "$RUNNER_TEMP/notes/body.md" \
+            "${prerelease[@]}" \
             firmware.X1C SHA256SUMS LICENSE-MIT LICENSE-APACHE
