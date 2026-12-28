@@ -6,9 +6,9 @@ use firmware_core::settings::CheckpointStage;
 
 use crate::bus::{bus_failed, read_meter};
 use crate::{
-    ADC_REFERENCE, AFC_RESULT, BUTTON_STATE, FCP_RESULT, LINE_VOLTAGES, METER_READ_PERIOD,
-    QC_PHASE, QC_PHASE_HANDLED, QC_STATUS, SCP_RESULT, SCP_STEP_PERIOD, STORM_BACKOFF, TEMPERATURE,
-    dm_sniff, ina226, line_adc, qc_drive, single_wire_drive,
+    ADC_REFERENCE, AFC_RESULT, BUTTON_STATE, FAST_LINE_PERIOD, FCP_RESULT, LINE_VOLTAGES,
+    METER_READ_PERIOD, QC_PHASE, QC_PHASE_HANDLED, QC_STATUS, SCP_RESULT, STORM_BACKOFF,
+    TEMPERATURE, dm_sniff, ina226, line_adc, qc_drive, single_wire_drive,
 };
 
 /// Scan the line voltages, reference and experimental thermistor estimate at
@@ -85,6 +85,7 @@ pub async fn line_task(mut adc: line_adc::LineAdc, mut trigger: qc_drive::Trigge
         {
             continue;
         }
+        let was_checking_divider = trigger.checking_divider();
         status = match trigger.update(now_ms, request, lines, vbus_mv, &mut adc, phase) {
             Ok(status) => status,
             Err(next) => {
@@ -109,8 +110,13 @@ pub async fn line_task(mut adc: line_adc::LineAdc, mut trigger: qc_drive::Trigge
             AFC_RESULT.send_changed((attempt, afc));
         }
         status_sender.send(status);
-        Timer::after(if trigger.single_wire_busy() {
-            SCP_STEP_PERIOD
+        // Sample immediately after pulling D+ low. If D− is still high,
+        // recheck at the faster line cadence rather than polling in a loop.
+        if trigger.checking_divider() && !was_checking_divider {
+            continue;
+        }
+        Timer::after(if trigger.fast_poll() {
+            FAST_LINE_PERIOD
         } else {
             METER_READ_PERIOD
         })

@@ -530,7 +530,7 @@ impl AfcFindings {
     }
 }
 
-/// A local scan records these boundaries before changing the data lines.
+/// A local scan records these boundaries during QC entry and probing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QcPhase {
     Start,

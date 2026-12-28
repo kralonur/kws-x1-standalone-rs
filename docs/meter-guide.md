@@ -976,12 +976,15 @@ No voltage request is restored.
 
 **`SCAN INTERRUPTED`** shows the last saved stage of a local full scan and
 the reset flags (see **System**). The flags can include earlier resets.
-The meter saves each QC checkpoint **before** changing the data lines:
+The QC checkpoints mean:
 
 - `QC`: scan started (also the only QC checkpoint on older builds).
-- `QC DIVIDER`: pulling D+ low and watching D− on a port initially biased
-  near 2.7 V on both lines.
-- `QC HANDSHAKE`: checking that D− follows D+ and then stays low at 5 V.
+- `QC DIVIDER`: the port started near 2.7 V on both lines. This covers
+  pulling D+ low and switching to 0.6 V until two readings agree.
+- `QC HANDSHAKE`: on a divider port, D− has followed D+ to 0.6 V on
+  two consecutive samples. On other ports this checkpoint precedes the
+  first drive. The meter still has to verify sustained D− release at 5 V.
+  Earlier builds saved this checkpoint before driving 0.6 V on all ports.
 - `QC REQUESTS`: entry succeeded; the voltage tests come next. This covers
   all test voltages, not just the first request.
 

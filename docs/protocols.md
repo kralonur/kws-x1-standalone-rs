@@ -236,16 +236,18 @@ later plug-in starts normally.
 start with both data lines biased at 2.7 V and pass through a 1.2 V mode
 before switching to a BC1.2 short (§10.3.17.3). Only on this passive
 signature (`DIVIDER 5V 2.40A`), a Full Scan without PD first pulls D+ low
-for 300 ms and leaves D− undriven. This lets the meter observe whether
-the port brings D− low. Both lines must read below 0.25 V at handoff.
+and leaves D− undriven. It samples immediately and, if D− is still high,
+checks again at 20 ms intervals. The first reading with both lines below
+0.25 V starts the 0.6 V drive. The 300 ms limit is a deadline, not a hold.
 Other QC tests and read-only SCP/FCP probes still pull both lines low
 during preparation. This does not guarantee uninterrupted power.
 
 In a Full Scan without PD the meter then drives D+ to 0.6 V and waits up
 to 1.5 s for D− to follow, even if there was no divider. This is a scan
 timeout, not a protocol requirement. A 1.2 V bias cannot start the clock.
-The first 0.5–0.7 V pair starts a fresh QC handshake. After the charger
-releases D− the meter waits for a fresh 5 V average before testing voltages.
+The first 0.5–0.7 V pair starts a fresh QC handshake. Both lines must
+still be in that band on the next sample. After the charger releases D−
+the meter waits for a fresh 5 V average before testing voltages.
 
 **The test** (`TESTING THE CHARGER`) runs the first time Quick Charge starts
 in a boot, without a PD contract on OK, or straight after the switch out of
@@ -327,10 +329,11 @@ Without PD, QC, SCP, FCP and AFC identification run directly and finish on Charg
 info, without a PD restart. If power is interrupted, the meter reopens
 Charger for a fresh long OK rather than repeating a voltage-changing scan.
 The interruption notice shows the last saved checkpoint, not a live reading
-or proof that the charger removed power. For QC, a checkpoint precedes each
-of the optional divider pull-down, entry handshake and start of voltage
-requests. It does not prove the operation finished or identify a particular
-voltage. Save a snapshot before retrying.
+or proof that the charger removed power. QC records a checkpoint before
+driving the lines, another on a divider port after two consecutive
+0.5–0.7 V pairs, and a final one before testing voltages. It does not prove the
+operation finished or identify a particular voltage. Save a snapshot before
+retrying.
 
 **Disconnect the load before a Full Scan.** Quick Charge can put up to 20 V
 on the output and AFC can put up to 12 V. The SCP and FCP stages only read

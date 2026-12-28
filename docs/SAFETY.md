@@ -133,18 +133,20 @@ and the complete handshake. A second failure in the same boot is final.
 Output requests are never retried by this entry path.
 
 Only on a passive 2.7 V / 2.7 V signature, QC detection and read-only
-SCP/FCP probes prepare the divider for 300 ms. In a full scan without PD,
-QC pulls only D+ low and observes D−. Other QC tests and SCP/FCP still
-pull both lines low. Each driven line must read below 0.25 V (the CHY100
-VDAT(REF) minimum) throughout. Undriven D− may take the settling interval
-to fall. Both must be low before the handshake, including after the
-checkpoint save. Missing samples or VBUS outside 4.5–5.5 V abort this step.
-No low reading here counts as evidence of a short or its release.
+SCP/FCP probes prepare the divider. In a full scan without PD, QC pulls
+only D+ low and samples both lines immediately. D+ must read below 0.25 V
+(the CHY100 VDAT(REF) minimum). The meter switches D+ to 0.6 V on the
+first sample with both lines below 0.25 V, within 300 ms. It does not wait
+for another VBUS average or write a checkpoint between these levels.
+Other QC tests and SCP/FCP still pull both lines low for 300 ms and
+require both to read low throughout. Missing samples or VBUS outside
+4.5–5.5 V abort preparation. No low reading here counts as evidence of
+a short or its release.
 
 A full scan without PD releases any previous QC output and waits for
 default VBUS rather than reusing that session. The handshake starts its
 timer on the first 0.5–0.7 V pair, not on the drive command. It requires
-a second matching sample and a sustained D− release. D+ must stay in
+a match on the next sample and a sustained D− release. D+ must stay in
 that band and VBUS in the default window. After release the meter checks
 these levels and low D− for at least 310 ms (a fresh VBUS average) and
 again after saving the requests checkpoint. A failed check releases both
@@ -163,13 +165,15 @@ The final PD/cable part asks for the EPR offer and shows the carried results.
 Without PD, a user-started test saves its tab before probing. A full scan
 always saves **Charger**, never a standalone trigger. Its marker reuses the
 otherwise empty QC/SCP fields for a diagnostic checkpoint at the start of
-each stage. During QC, the line task also waits for a save attempt before
-the optional divider pull-down, the handshake and the first probe request.
-It then reads the current request, both lines and VBUS again. The handshake
-must still show D+ mid and D− low at default VBUS before probing. There are
-at most three extra settings records, none per pulse or sample. A failed
-write can leave an earlier checkpoint. No checkpoint can supply a protocol
-finding, authorize an output or select a stage to resume.
+each stage. During QC, the line task waits for a save attempt before the
+initial drive and before the first probe request. On a divider port it also
+saves a checkpoint after two consecutive 0.5–0.7 V pairs, so a slow
+write cannot hide the confirming sample. After each save it reads the current
+request, both lines and VBUS again. D+ must still be mid and D− low at
+default VBUS before probing. There are at most three extra settings records,
+none per pulse or sample. A failed write can leave an earlier checkpoint.
+No checkpoint can supply a protocol finding, authorize an output or
+select a stage to resume.
 Completion and Back clear the marker. After power loss the meter consumes
 it before starting tasks. A warm reset or failed clear disables recovery;
 the diagnostic can still be inspected on Charger.

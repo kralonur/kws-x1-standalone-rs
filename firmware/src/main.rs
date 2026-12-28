@@ -674,11 +674,11 @@ const PULSE_MS: u64 = 500;
 const METER_TICK_MS: u64 = 10;
 /// INA226 read pace; a deadline, so a slow frame never queues extra reads.
 const METER_READ_PERIOD: embassy_time::Duration = embassy_time::Duration::from_millis(100);
-/// Line task pace while SCP enters, writes, refreshes or stops. Chosen:
-/// each step may block for one ~30 ms SCP transaction, and this gap lets
-/// the display and buttons run between them. VBUS still updates only every
-/// INA226 conversion (64 averages of 1.1 ms bus + shunt, about 141 ms).
-const SCP_STEP_PERIOD: embassy_time::Duration = embassy_time::Duration::from_millis(20);
+/// Line task pace while waiting for D− to fall on a divider port or
+/// stepping a single-wire transaction. Leave time for display and button
+/// tasks between reads (or ~30 ms transactions). VBUS still updates only
+/// every INA226 conversion (64 averages of 1.1 ms bus + shunt, about 141 ms).
+const FAST_LINE_PERIOD: embassy_time::Duration = embassy_time::Duration::from_millis(20);
 /// How long D− stays unwatched after an edge storm. Chosen: noise that
 /// persists then costs one millisecond of interrupts per second.
 const STORM_BACKOFF: embassy_time::Duration = embassy_time::Duration::from_secs(1);

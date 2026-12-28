@@ -60,6 +60,7 @@ const SHORT_WAIT_MS: u64 = 1_500;
 /// drive, then qualify entry at 5 V before and after the checkpoint save.
 pub enum ScanEntry {
     AwaitShort(u64),
+    ConfirmShort(Handshake),
     Entering(Handshake),
     Settling(Session, u64),
     Ready(Session),
@@ -86,11 +87,12 @@ impl ScanEntry {
             Self::AwaitShort(since) if now_ms.saturating_sub(since) > SHORT_WAIT_MS => {
                 Err(Failure::NotDcp)
             }
-            // The first matching pair starts the clock. The handshake still
-            // has to observe the short again and then a sustained release.
-            Self::AwaitShort(_) if follows => Ok(Self::Entering(Handshake::start(now_ms))),
+            // Keep the first pair's timestamp but don't checkpoint it:
+            // a flash rollover could hide the second sample.
+            Self::AwaitShort(_) if follows => Ok(Self::ConfirmShort(Handshake::start(now_ms))),
             Self::AwaitShort(_) => Ok(self),
-            Self::Entering(handshake) if follows || low => {
+            Self::ConfirmShort(_) if !follows => Err(Failure::NotDcp),
+            Self::ConfirmShort(handshake) | Self::Entering(handshake) if follows || low => {
                 match handshake.poll(now_ms, lines.dm_mv) {
                     Progress::Waiting(next) => Ok(Self::Entering(next)),
                     Progress::Ready(session) => Ok(Self::Settling(session, now_ms)),

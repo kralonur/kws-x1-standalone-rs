@@ -30,13 +30,18 @@ fn local_scan_requires_a_fresh_short_and_stable_release() {
             ..Default::default()
         })
     };
-    for (first, second) in [(1_200, 1_200), (600, 0)] {
-        let entry = ScanEntry::AwaitShort(0)
-            .poll(100, sample(first), Some(5_100))
-            .unwrap();
-        let entry = entry.poll(200, sample(second), Some(5_100)).unwrap();
-        assert!(entry.poll(1_600, sample(0), Some(5_100)).is_err());
-    }
+    let bias = ScanEntry::AwaitShort(0)
+        .poll(100, sample(1_200), Some(5_100))
+        .unwrap();
+    assert!(bias.poll(1_600, sample(0), Some(5_100)).is_err());
+
+    // An isolated pair must not trigger a checkpoint. Confirm with the
+    // next sample, not one taken after a potentially slow flash write.
+    let first = ScanEntry::AwaitShort(0)
+        .poll(100, sample(600), Some(5_100))
+        .unwrap();
+    assert!(matches!(first, ScanEntry::ConfirmShort(_)));
+    assert!(first.poll(200, sample(0), Some(5_100)).is_err());
 
     // The short appears after the normal one-second entry minimum. It
     // starts a full handshake, not an immediate failure or a fast pass.
@@ -51,6 +56,9 @@ fn local_scan_requires_a_fresh_short_and_stable_release() {
     ] {
         entry = entry.poll(ms, sample(dm), Some(5_100)).unwrap();
         assert!(!matches!(entry, ScanEntry::Ready(_)));
+        if ms == 1_200 {
+            assert!(matches!(entry, ScanEntry::Entering(_)));
+        }
     }
     let ready = entry.poll(2_510, sample(0), Some(5_100)).unwrap();
     assert!(matches!(ready, ScanEntry::Ready(_)));

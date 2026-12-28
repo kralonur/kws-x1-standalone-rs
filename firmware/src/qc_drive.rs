@@ -146,6 +146,8 @@ enum State {
     Off,
     Releasing(u64),
     Divider(u64),
+    /// Local Full Scan: only D+ is driven, until D− follows it low.
+    LocalDivider(u64),
     /// SCP, FCP or AFC, for this attempt.
     Wire(u8, single_wire_drive::Trigger),
     Entering(Handshake),
@@ -202,9 +204,14 @@ impl Trigger {
         matches!(self.state, State::Wire(..))
     }
 
-    /// SCP, FCP or AFC has work a faster step rate finishes sooner.
-    pub fn single_wire_busy(&self) -> bool {
+    pub fn checking_divider(&self) -> bool {
+        matches!(self.state, State::LocalDivider(_))
+    }
+
+    /// Check for a divider handoff or advance a single-wire transaction.
+    pub fn fast_poll(&self) -> bool {
         match &self.state {
+            State::LocalDivider(_) => true,
             State::Wire(_, trigger) => trigger.busy(),
             _ => false,
         }
@@ -317,14 +324,12 @@ impl Trigger {
                     Some(saved) if saved != next || lines.is_none() => {
                         State::Failed(Failure::NotDcp, target)
                     }
-                    _ if next == QcPhase::Divider => {
-                        if phase.is_some() {
-                            // Keep D+ below VDAT(REF), but let the port bring
-                            // D− down rather than forcing the reading low.
-                            self.drive.set(Some(Level::Low), None);
-                        } else {
-                            self.drive.stage_divider();
-                        }
+                    Some(QcPhase::Divider) => {
+                        self.drive.set(Some(Level::Low), None);
+                        State::LocalDivider(now_ms)
+                    }
+                    None if next == QcPhase::Divider => {
+                        self.drive.stage_divider();
                         State::Divider(now_ms)
                     }
                     _ => self.enter_qc(now_ms, phase),
@@ -336,25 +341,29 @@ impl Trigger {
                 self.drive.set(None, None);
                 State::Releasing(now_ms)
             }
-            // Don't count our own low as a reply. Wait for a new VBUS
-            // average before handing the lines to the ordinary handshake.
+            // Don't hold a divider port low through an entire VBUS average
+            // or a flash write. Keep the old settling budget as a deadline
+            // for undriven D−, not a minimum pulse width.
+            (State::LocalDivider(since), Some(target)) => {
+                let valid = at_default && phase == Some(QcPhase::Divider);
+                let elapsed = now_ms.saturating_sub(since);
+                match DataDrive::divider_fault(lines) {
+                    None if valid && elapsed <= DEFAULT_SETTLE_MS => self.enter_qc(now_ms, phase),
+                    Some(LineFault::DmHigh) if valid && elapsed < DEFAULT_SETTLE_MS => {
+                        State::LocalDivider(since)
+                    }
+                    _ => {
+                        self.drive.set(None, None);
+                        State::Failed(Failure::NotDcp, target)
+                    }
+                }
+            }
             (State::Divider(since), Some(target)) => {
-                let settling = now_ms.saturating_sub(since) < DEFAULT_SETTLE_MS;
-                let safe = match DataDrive::divider_fault(lines) {
-                    // Only an undriven D− may still be settling. Both lines
-                    // must be low before and after saving the next phase.
-                    Some(LineFault::DmHigh) => settling && phase == Some(QcPhase::Divider),
-                    Some(_) => false,
-                    None => true,
-                };
-                if !at_default || !safe {
+                if !at_default || DataDrive::divider_fault(lines).is_some() {
                     self.drive.set(None, None);
                     State::Failed(Failure::NotDcp, target)
-                } else if settling {
+                } else if now_ms.saturating_sub(since) < DEFAULT_SETTLE_MS {
                     State::Divider(since)
-                } else if phase == Some(QcPhase::Divider) {
-                    self.state = State::Divider(since);
-                    return Err(QcPhase::Handshake);
                 } else {
                     self.enter_qc(now_ms, phase)
                 }
@@ -365,6 +374,12 @@ impl Trigger {
                 State::Releasing(now_ms)
             }
             (State::Local(entry), Some(target)) => match entry.poll(now_ms, lines, vbus_mv) {
+                // Save only after two matching samples, never between them.
+                // The handshake still has to verify sustained D− release.
+                Ok(next @ ScanEntry::Entering(_)) if phase == Some(QcPhase::Divider) => {
+                    self.state = State::Local(next);
+                    return Err(QcPhase::Handshake);
+                }
                 Ok(ready @ ScanEntry::Ready(_)) if phase == Some(QcPhase::Handshake) => {
                     self.state = State::Local(ready);
                     return Err(QcPhase::Requests);
@@ -471,9 +486,11 @@ impl Trigger {
         };
         Ok(match &mut self.state {
             State::Off => Status::Off,
-            State::Divider(_) | State::Entering(_) | State::Releasing(_) | State::Local(_) => {
-                Status::Entering
-            }
+            State::Divider(_)
+            | State::LocalDivider(_)
+            | State::Entering(_)
+            | State::Releasing(_)
+            | State::Local(_) => Status::Entering,
             State::Wire(attempt, trigger) => Status::wire(
                 trigger.protocol(),
                 *attempt,
