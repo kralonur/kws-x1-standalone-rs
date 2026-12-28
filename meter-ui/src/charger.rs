@@ -476,16 +476,13 @@ pub fn qc_charger_lines(
                             .as_bytes(),
                     );
                 }
-                None => {
-                    line(b"NOT SUPPORTED");
-                    line(b"NO 0.2V STEPS");
-                }
+                None => line(b"0.2V STEPS NOT VERIFIED"),
             }
         }
         Some(QcFindings::Failed(Failure::NotDcp)) => {
             line(b"QUICK CHARGE");
-            line(b"NOT A CHARGING PORT");
-            line(b"D+ D- NOT SHORTED");
+            line(b"ENTRY NOT VERIFIED");
+            line(b"CHECK D+ D- AND VBUS");
         }
         Some(QcFindings::Failed(Failure::NoEntry)) => {
             line(b"QUICK CHARGE");

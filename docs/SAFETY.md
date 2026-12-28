@@ -132,13 +132,23 @@ that PD offers have stopped. The retry requires a new default VBUS reading
 and the complete handshake. A second failure in the same boot is final.
 Output requests are never retried by this entry path.
 
-On a passive 2.7 V / 2.7 V divider signature only, QC detection and read-only
-SCP/FCP probes first pull both lines low. This experimental step allows
-300 ms for a fresh VBUS average. Missing line data, either line at or above
-0.25 V (the CHY100 VDAT(REF) minimum), or VBUS missing or outside
-4.5–5.5 V aborts it. The meter then releases D−
-as it starts the normal handshake. The pull-down cannot count toward either
-the initial short or the charger's release of D−.
+Only on a passive 2.7 V / 2.7 V signature, QC detection and read-only
+SCP/FCP probes prepare the divider for 300 ms. In a full scan without PD,
+QC pulls only D+ low and observes D−. Other QC tests and SCP/FCP still
+pull both lines low. Each driven line must read below 0.25 V (the CHY100
+VDAT(REF) minimum) throughout. Undriven D− may take the settling interval
+to fall. Both must be low before the handshake, including after the
+checkpoint save. Missing samples or VBUS outside 4.5–5.5 V abort this step.
+No low reading here counts as evidence of a short or its release.
+
+A full scan without PD releases any previous QC output and waits for
+default VBUS rather than reusing that session. The handshake starts its
+timer on the first 0.5–0.7 V pair, not on the drive command. It requires
+a second matching sample and a sustained D− release. D+ must stay in
+that band and VBUS in the default window. After release the meter checks
+these levels and low D− for at least 310 ms (a fresh VBUS average) and
+again after saving the requests checkpoint. A failed check releases both
+lines without starting the QC voltage tests. There is no automatic QC retry.
 
 In a PD-silent boot, a power loss before the result repeats the test. The scan's Quick
 Charge stage and a standalone test start at most six times in a row. The sixth start

@@ -979,8 +979,9 @@ the reset flags (see **System**). The flags can include earlier resets.
 The meter saves each QC checkpoint **before** changing the data lines:
 
 - `QC`: scan started (also the only QC checkpoint on older builds).
-- `QC DIVIDER`: preparing a port with both lines biased near 2.7 V.
-- `QC HANDSHAKE`: starting the entry handshake.
+- `QC DIVIDER`: pulling D+ low and watching D− on a port initially biased
+  near 2.7 V on both lines.
+- `QC HANDSHAKE`: checking that D− follows D+ and then stays low at 5 V.
 - `QC REQUESTS`: entry succeeded; the voltage tests come next. This covers
   all test voltages, not just the first request.
 
@@ -1051,10 +1052,13 @@ scan or the last Quick Charge test, measured on VBUS:
   reads `VERIFIED UP TO 9V`. If the handshake succeeded but 9 V did not
   pass, it reads `ENTRY OK, 9V UNVERIFIED`. The 12 V and 20 V results still show.
 - **3.0**: `SUPPORTED` with `RANGE 3.6-12V` (up to 20 V for Class B) and
-  `STEP 0.2V`, or `NOT SUPPORTED` / `NO 0.2V STEPS`.
+  `STEP 0.2V`, or `0.2V STEPS NOT VERIFIED` if the scan did not see the
+  expected rise. This does not rule out QC 3.0 on another attempt.
 
-A failed handshake shows one `QUICK CHARGE` section with `NOT A CHARGING
-PORT` or `NO QUICK CHARGE`. Before any result it shows `NOT SCANNED YET`
+A failed handshake shows one `QUICK CHARGE` section. `ENTRY NOT VERIFIED`
+means the line or VBUS checks did not confirm entry, not that the port
+cannot charge. `NO QUICK CHARGE` means D− did not stay low after the short.
+Before any result it shows `NOT SCANNED YET`
 with `HOLD OK: FULL RESCAN` and `(QC/SCP/FCP/AFC AND PD)`, or without a PD
 contract `NOT TESTED YET` with `HOLD OK: FULL SCAN` and `(QC/SCP/FCP/AFC)`,
 which runs QC, read-only SCP and FCP identification, then AFC voltage tests

@@ -2,9 +2,9 @@
 //! protocol identification and the page renderer.
 
 use qc_protocol::detect::{self, Action, Follow, Outcome, Report, Stage};
-use qc_protocol::qc2::{Failure, REQUEST_SETTLE_MS, Session, Voltage};
+use qc_protocol::qc2::{Failure, Handshake, Progress, REQUEST_SETTLE_MS, Session, Voltage};
 
-use crate::single_wire;
+use crate::{dcp, lines::LineVoltages, single_wire};
 
 /// What the Quick Charge / legacy line trigger is doing, for the page.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -47,6 +47,67 @@ const AVERAGE_LAG_MS: u64 = 310;
 const PS_TRANSITION_MS: u64 = 550;
 /// Wait for the request filter, supply transition and a fresh average, in ms.
 const FIXED_WAIT_MS: u64 = REQUEST_SETTLE_MS + PS_TRANSITION_MS + AVERAGE_LAG_MS;
+
+/// BC1.2 VDP_SRC in mV (USB Battery Charging 1.2, Table 5-2).
+pub const VDP_SRC_MV: core::ops::RangeInclusive<u16> = 500..=700;
+
+/// Local scan budget for an automatic port to present the BC1.2 short, in ms.
+/// Allow one maximum CHY100 TGLITCH(BC)DONE interval for the switch. This is
+/// an application timeout, not time credited toward the handshake.
+const SHORT_WAIT_MS: u64 = 1_500;
+
+/// In a local full scan, first verify that undriven D− follows the 0.6 V
+/// drive, then qualify entry at 5 V before and after the checkpoint save.
+pub enum ScanEntry {
+    AwaitShort(u64),
+    Entering(Handshake),
+    Settling(Session, u64),
+    Ready(Session),
+}
+
+impl ScanEntry {
+    pub fn poll(
+        self,
+        now_ms: u64,
+        lines: Option<LineVoltages>,
+        vbus_mv: Option<u16>,
+    ) -> Result<Self, Failure> {
+        let lines = lines.ok_or(Failure::NotDcp)?;
+        if !vbus_mv.is_some_and(|mv| single_wire::DEFAULT_VBUS_MV.contains(&mv))
+            || !VDP_SRC_MV.contains(&lines.dp_mv)
+        {
+            return Err(Failure::NotDcp);
+        }
+        // A 1.2 V intermediate bias on automatic ports also falls inside
+        // the QC comparator's broad "mid" band. It isn't following D+.
+        let follows = VDP_SRC_MV.contains(&lines.dm_mv);
+        let low = lines.dm_mv < dcp::VDAT_REF_MIN_MV;
+        match self {
+            Self::AwaitShort(since) if now_ms.saturating_sub(since) > SHORT_WAIT_MS => {
+                Err(Failure::NotDcp)
+            }
+            // The first matching pair starts the clock. The handshake still
+            // has to observe the short again and then a sustained release.
+            Self::AwaitShort(_) if follows => Ok(Self::Entering(Handshake::start(now_ms))),
+            Self::AwaitShort(_) => Ok(self),
+            Self::Entering(handshake) if follows || low => {
+                match handshake.poll(now_ms, lines.dm_mv) {
+                    Progress::Waiting(next) => Ok(Self::Entering(next)),
+                    Progress::Ready(session) => Ok(Self::Settling(session, now_ms)),
+                    Progress::Failed(reason) => Err(reason),
+                }
+            }
+            // Don't start continuous mode on an average from before release.
+            Self::Settling(session, since)
+                if low && now_ms.saturating_sub(since) >= AVERAGE_LAG_MS =>
+            {
+                Ok(Self::Ready(session))
+            }
+            Self::Settling(..) | Self::Ready(_) if low => Ok(self),
+            _ => Err(Failure::NotDcp),
+        }
+    }
+}
 
 /// Qualify the protocol probe's fixed-voltage results for the trigger menu.
 /// A partial rise can cross the midpoint without ever reaching the setpoint.

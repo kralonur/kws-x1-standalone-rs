@@ -5,6 +5,7 @@
 use core::convert::Infallible;
 use core::ops::RangeInclusive;
 use cortex_m::peripheral::{DWT, SYST};
+use firmware_core::qc::VDP_SRC_MV;
 use firmware_core::single_wire::LineFault;
 use qc_protocol::qc2::{Handshake, Progress};
 use single_wire_protocols::{
@@ -43,9 +44,6 @@ const SCP_DP_MV: RangeInclusive<u16> = 2_600..=3_000;
 /// Lower bound after a register reply, in mV. A working session loaded
 /// raised D+ to 2.56 V. Keep the Table B.2 VDP_THRESH floor even then.
 const LOADED_DP_MIN_MV: u16 = 2_500;
-/// D+ level in mV kept after entry: BC1.2 `VDP_SRC`, 0.5–0.7 V (USB
-/// Battery Charging 1.2, Table 5-2).
-const MID_DP_MV: RangeInclusive<u16> = 500..=700;
 /// Highest idle-low D− in mV, the terminal `VIL` (Table B.2).
 const IDLE_MAX_MV: u16 = 600;
 /// Application bounds in ms: verify a new setpoint within 2 s, and refresh
@@ -66,7 +64,7 @@ pub type Request = (u16, u16);
 fn dp_window(dp: WireDp) -> RangeInclusive<u16> {
     match dp {
         WireDp::Scp => SCP_DP_MV,
-        WireDp::Mid => MID_DP_MV,
+        WireDp::Mid => VDP_SRC_MV,
     }
 }
 

@@ -233,13 +233,19 @@ The meter clears the saved restart once the probe finishes or is cancelled
 later plug-in starts normally.
 
 **Divider entry (experimental).** Some [automatic charging ports](https://www.ti.com/lit/ds/symlink/tps25860-q1.pdf)
-start with both data lines biased at 2.7 V before switching to a BC1.2 short
-(§10.3.17.3). Only on this passive signature (`DIVIDER 5V 2.40A`), QC
-detection and read-only SCP/FCP probes first pull **both** lines low for
-300 ms. This keeps D+ below the Quick Charge entry threshold instead of
-leaving it biased by the charger. Both lines must read below 0.25 V and
-VBUS must stay in the default window. They then release D− and run the
-entire handshake. This does not guarantee uninterrupted power.
+start with both data lines biased at 2.7 V and pass through a 1.2 V mode
+before switching to a BC1.2 short (§10.3.17.3). Only on this passive
+signature (`DIVIDER 5V 2.40A`), a Full Scan without PD first pulls D+ low
+for 300 ms and leaves D− undriven. This lets the meter observe whether
+the port brings D− low. Both lines must read below 0.25 V at handoff.
+Other QC tests and read-only SCP/FCP probes still pull both lines low
+during preparation. This does not guarantee uninterrupted power.
+
+In a Full Scan without PD the meter then drives D+ to 0.6 V and waits up
+to 1.5 s for D− to follow, even if there was no divider. This is a scan
+timeout, not a protocol requirement. A 1.2 V bias cannot start the clock.
+The first 0.5–0.7 V pair starts a fresh QC handshake. After the charger
+releases D− the meter waits for a fresh 5 V average before testing voltages.
 
 **The test** (`TESTING THE CHARGER`) runs the first time Quick Charge starts
 in a boot, without a PD contract on OK, or straight after the switch out of
