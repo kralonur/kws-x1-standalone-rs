@@ -149,11 +149,17 @@ and checks AFC at 5 V, 9 V and 12 V. It saves the current stage and completed re
 (including available SCP ratings) for source restarts and the PD/cable boot.
 The final PD/cable part asks for the EPR offer and shows the carried results.
 
-Without PD, a user-started test saves only its tab before probing. The full
-scan keeps the Charger tab throughout, not individual stages or results.
+Without PD, a user-started test saves its tab before probing. A full scan
+always saves **Charger**, never a standalone trigger. Its marker reuses the
+otherwise empty QC/SCP fields for a diagnostic checkpoint at the start of
+each stage: one settings record per stage, not per reading. It cannot supply
+a protocol finding, authorize an output or select a stage to resume.
 Completion and Back clear the marker. After power loss the meter consumes
-it before starting tasks. A warm reset or failed clear disables recovery.
+it before starting tasks. A warm reset or failed clear disables recovery;
+the diagnostic can still be inspected on Charger.
 Quick Charge, AFC and full scans require a new OK gesture after release.
+For Charger the three idle polls can complete during display initialization.
+A key held across startup still blocks input until all keys are released.
 Only standalone SCP/FCP identification can retry once, with no key pressed,
 after sink startup finds a quiet port without PD and the line driver verifies
 4.5–5.5 V. A reconnect can look like a power cut, so the retry starts from
@@ -225,7 +231,11 @@ restored by a drop guard before ADC conversions can resume. GPIO unlocks
 are interrupt-guarded. No other pin is reconfigured.
 
 The portable PHY uses a DWT-derived microsecond clock, not the millisecond
-Embassy tick. Transmit overruns, slow samples, invalid sync, ping, parity,
+Embassy tick. Startup explicitly sets SysTick to priority zero so it keeps
+running under the external interrupt mask. For a 40 µs sync the hold counts
+GPIO setup time, with a 36 µs minimum wait and the same 44 µs upper guard.
+These software timings are not a measurement of the physical waveform.
+Transmit overruns, slow samples, invalid sync, ping, parity,
 CRC or ACK get up to three attempts per register, each after a 100 UI idle
 gap or a completed closing ping, then fail; every attempt releases the data
 line. A NACK is an answer and is not retried. During a released 100 UI

@@ -582,7 +582,7 @@ impl Run {
                 // the original read. An aborted reset still releases both lines.
                 Failure::Vbus | Failure::Wire(Error::NotScp | Error::NotFcp | Error::Nack) => {}
                 _ if let Some(first) = self.first_fault => self.state = State::Failed(first),
-                Failure::Read { error, .. } if can_reset && error != Error::Timing => {
+                Failure::Read { error, .. } if can_reset && !error.is_timing() => {
                     self.first_fault = Some(fault);
                     self.state = State::ResetBus;
                 }

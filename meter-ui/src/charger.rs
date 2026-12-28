@@ -62,6 +62,10 @@ pub(super) fn single_wire_error(error: firmware_core::single_wire::Failure) -> L
         Failure::Read { error, .. } | Failure::Wire(error) => match error {
             Error::Transport(never) => match never {},
             Error::Timing => "EDGE TIMING FAILED",
+            Error::SlowSample => "RX SAMPLE TOO SLOW",
+            Error::LateSample => "RX SAMPLE LATE",
+            Error::LongSync => "TX SYNC TOO LONG",
+            Error::LongPulse => "TX HOLD TOO LONG",
             Error::Timeout => "TRANSACTION TIMEOUT",
             Error::ReplyPingTimeout => "REPLY PING TIMEOUT",
             Error::DataTimeout => "REGISTER DATA TIMEOUT",

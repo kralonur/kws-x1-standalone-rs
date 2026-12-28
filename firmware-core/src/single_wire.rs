@@ -184,6 +184,10 @@ fn error_code(error: single_wire_protocols::Error<core::convert::Infallible>) ->
         Error::ReplyPingTimeout => 9,
         Error::DataTimeout => 10,
         Error::FinalPingTimeout => 11,
+        Error::SlowSample => 12,
+        Error::LateSample => 13,
+        Error::LongSync => 14,
+        Error::LongPulse => 15,
     }
 }
 
@@ -202,6 +206,10 @@ fn wire_error(code: u8) -> Option<single_wire_protocols::Error<core::convert::In
         Error::ReplyPingTimeout,
         Error::DataTimeout,
         Error::FinalPingTimeout,
+        Error::SlowSample,
+        Error::LateSample,
+        Error::LongSync,
+        Error::LongPulse,
     ]
     .get(usize::from(code))
     .copied()

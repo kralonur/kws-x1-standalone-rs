@@ -406,6 +406,7 @@ pub async fn meter_task(
             last_raw_v = raw_v;
             last_raw_i = raw_i;
             let sample = reading(raw_v, raw_i, input.settings.calibration);
+            crate::METER_VBUS.send((now, sample.map(|r| r.mv)));
             // The calibration steps take the raw readings' average.
             match (raw_v, raw_i) {
                 (Some(raw_v), Some(raw_i)) if !bus_failed() => average.add(raw_v, raw_i),
@@ -990,6 +991,9 @@ fn draw_view(
                     } else {
                         partner + qc_sections + 3
                     };
+                    let interrupted = input.interrupted_scan.map(|checkpoint| {
+                        pd::interrupted_scan_lines(checkpoint, reset_flags(), input.release_keys)
+                    });
                     let sections = warning
                         .into_iter()
                         .chain((0..count).filter(|&i| Some(i) != warning));
@@ -997,7 +1001,7 @@ fn draw_view(
                         canvas,
                         header,
                         detail,
-                        &mut sections.map(|section| {
+                        &mut interrupted.into_iter().chain(sections.map(|section| {
                             if section < offer {
                                 restart.unwrap_or_else(|| {
                                     pd::partner_lines(&observation, section, scan_pending)
@@ -1036,10 +1040,10 @@ fn draw_view(
                                     scan_pending,
                                 )
                             }
-                        }),
+                        })),
                         if before_scan { 0 } else { top },
                         scrolling,
-                        scan_pending,
+                        scan_pending || input.release_keys,
                     )
                 }
                 Detail::Cable => ui::draw_detail(

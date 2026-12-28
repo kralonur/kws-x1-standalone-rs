@@ -5,7 +5,7 @@ use core::sync::atomic::Ordering;
 use embassy_time::{Instant, Timer};
 use firmware_core::buttons::{self as button_logic, Detail, Page, Tab};
 use firmware_core::settings::{
-    AfcFindings, FcpFindings, NextBoot, QcFindings, ScpFindings, Screen,
+    AfcFindings, FcpFindings, NextBoot, QcFindings, ScanCheckpoint, ScpFindings, Screen,
 };
 use hc32f460_hal::gpio::InputPin;
 
@@ -19,6 +19,28 @@ use crate::{
     with_observation,
 };
 
+/// Only an interrupted Charger scan can accept a fresh OK during startup.
+/// Standalone probes keep their full release gate and any-key retry veto.
+pub async fn startup_release(
+    inputs: &[InputPin],
+    requested: NextBoot,
+    resume: Option<Screen>,
+) -> u8 {
+    if requested != NextBoot::LocalProbe {
+        return 0;
+    }
+    if resume != Some(Screen::Charger) {
+        return button_logic::DEFAULT_THRESHOLD;
+    }
+    for _ in 0..button_logic::DEFAULT_THRESHOLD {
+        Timer::after_millis(u64::from(button_logic::POLL_MS)).await;
+        if inputs.iter().any(InputPin::is_low) {
+            return button_logic::DEFAULT_THRESHOLD;
+        }
+    }
+    0
+}
+
 /// Navigation is retained even when a press and release both finish during
 /// a frame. Only a potential settings rollover waits for display/I2C idle.
 #[embassy_executor::task]
@@ -29,6 +51,8 @@ pub async fn button_task(
     // What the previous boot asked this one to be, and the screen it opens on.
     requested: NextBoot,
     resume: Option<Screen>,
+    mut interrupted_scan: Option<ScanCheckpoint>,
+    mut release_keys: u8,
 ) {
     // `pd-boot-diagnostic`: open on the PD page so the state before a
     // source Hard Reset is on screen (docs/SAFETY.md).
@@ -52,11 +76,6 @@ pub async fn button_task(
     // An interrupted full scan may still have OK held at power-up. Its
     // confirmation must be a fresh press. Any key also vetoes auto-retry.
     let local = requested == NextBoot::LocalProbe;
-    let mut release_keys = if local {
-        button_logic::DEFAULT_THRESHOLD
-    } else {
-        0
-    };
     let mut retry = local && !diagnostic && matches!(resume, Some(Screen::Scp | Screen::Fcp));
     let input_sender = &BUTTON_STATE;
     let mut release = QC_STATUS.updates();
@@ -179,11 +198,21 @@ pub async fn button_task(
         };
         // Once handed off, don't start another trigger during the voltage
         // checks. A failed restart leaves navigation and snapshots available.
-        let (input, command) = navigation.update(if restart_pending || restarting_pd {
+        let raw = if restart_pending || restarting_pd {
             0
         } else {
             raw
+        };
+        let (mut input, command) = navigation.update_with_vbus(raw, || {
+            let (at, mv) = crate::METER_VBUS.get()?;
+            // Allow one missed meter period, never a stale reading after a stall.
+            mv.filter(|_| at.elapsed() <= crate::METER_READ_PERIOD * 2)
         });
+        if input.scan.is_running() || input.scan_restart_pending() {
+            interrupted_scan = None;
+        }
+        input.interrupted_scan = interrupted_scan;
+        input.release_keys = release_keys != 0;
         let command = scan_end.or(command);
         rotation = input.settings.rotation;
         let log_changed = log_enabled != input.settings.log_enabled;

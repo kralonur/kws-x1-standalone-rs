@@ -117,6 +117,8 @@ fn non_pd_failure_also_returns_to_charger_and_releases_the_probe() {
 #[test]
 fn back_cancels_the_local_probe_on_the_charger_page() {
     let mut nav = local_scan();
+    let start = nav.update_with_vbus(0, || Some(5000)).0;
+    assert!(start.settings.scan_checkpoint.is_some());
     for _ in 0..DEFAULT_THRESHOLD {
         let (_, command) = nav.update(BACK);
         assert_eq!(command, None);
@@ -127,6 +129,7 @@ fn back_cancels_the_local_probe_on_the_charger_page() {
     assert_eq!(input.qc_request(), None);
     assert_eq!(input.settings.next_boot, NextBoot::Normal);
     assert_eq!(input.settings.resume, None);
+    assert_eq!(input.settings.scan_checkpoint, None);
 }
 
 // Canceling a rescan before AFC runs must not restore selectable adapter

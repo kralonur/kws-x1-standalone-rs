@@ -437,6 +437,8 @@ static AFC_RESULT: Latest<(u8, single_wire_drive::Status)> = Latest::new();
 /// The meter's averaged raw reading: `meter_task` sends it, the button task
 /// hands it to the calibration steps.
 static METER_MEAN: Latest<Option<Mean>> = Latest::new();
+/// Calibrated VBUS for passive scan diagnostics only, never a drive gate.
+static METER_VBUS: Latest<(Instant, Option<u32>)> = Latest::new();
 /// Ripple captures: acquisition task publishes, display task consumes.
 static RIPPLE: Latest<Option<firmware_core::ripple::Reading>> = Latest::new();
 
@@ -492,6 +494,9 @@ const RIPPLE_DMA_EVENTS: [(u16, hc32f460_hal::intc::Line); 2] = [
     ),
     (ripple::DMA_UNIT.error_event().id(), line(41)),
 ];
+/// Highest hardware priority: the 1 ms tick must run even while the wire
+/// transport masks external interrupts with BASEPRI.
+const SYSTICK_PRIORITY: u8 = 0;
 /// NVIC priorities (lower is more urgent). Both stay below SysTick (0), so
 /// timing never starves; bus and tilt wakes rank ahead of the PD alert.
 const BUS_PRIORITY: u8 = 8;
@@ -744,7 +749,13 @@ async fn main(spawner: Spawner) {
             cortex_m::asm::wfi();
         }
     };
+    // SAFETY: startup has exclusive access before enabling interrupts.
+    // Replace any inherited priority before the HAL starts the timer.
     unsafe {
+        cortex_m::Peripherals::steal().SCB.set_priority(
+            cortex_m::peripheral::scb::SystemHandler::SysTick,
+            SYSTICK_PRIORITY,
+        );
         hc32f460_hal::init(clocks);
     }
     unsafe {
@@ -792,6 +803,9 @@ async fn main(spawner: Spawner) {
     // session's start window, when the charger asks the cable question.
     let requested = settings.next_boot;
     let resume = settings.resume;
+    // Preserve only the diagnostic across marker consumption. Warm resets
+    // can show it on Charger but still cannot open a recovery page.
+    let interrupted_scan = settings.scan_checkpoint;
     // A normal new attachment must not inherit another charger's results.
     // Carry evidence only through explicit scan continuations.
     let scan = matches!(
@@ -837,6 +851,7 @@ async fn main(spawner: Spawner) {
     let cable_test_skipped = requested == NextBoot::CableTest && boot != NextBoot::CableTest;
 
     let backlight_pwm;
+    let release_keys;
     let line_adc;
     let mut ripple_adc;
     let qc_trigger;
@@ -988,7 +1003,15 @@ async fn main(spawner: Spawner) {
             );
         }
         backlight_pwm = backlight.0;
-        if !panel::init(backlight.1).await {
+        // Count idle samples during the panel's sleep-out, before the
+        // first visible prompt. A fresh press needn't wait another debounce.
+        let (ready, gate) = embassy_futures::join::join(
+            panel::init(backlight.1),
+            tasks::buttons::startup_release(&button_inputs, requested, resume),
+        )
+        .await;
+        release_keys = gate;
+        if !ready {
             // Backlight is already on, so a lit blank screen means the panel
             // sequence failed; a dark screen means we failed before this point.
             loop {
@@ -1026,7 +1049,15 @@ async fn main(spawner: Spawner) {
     spawner.spawn(tasks::lines::line_task(line_adc, qc_trigger).expect(ONE_SPAWN));
     spawner.spawn(ripple::run(ripple_adc, clocks.pclk[2]).expect(ONE_SPAWN));
     spawner.spawn(
-        tasks::buttons::button_task(button_inputs, store, settings, requested, resume)
-            .expect(ONE_SPAWN),
+        tasks::buttons::button_task(
+            button_inputs,
+            store,
+            settings,
+            requested,
+            resume,
+            interrupted_scan,
+            release_keys,
+        )
+        .expect(ONE_SPAWN),
     );
 }

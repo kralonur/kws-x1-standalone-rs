@@ -530,6 +530,45 @@ impl AfcFindings {
     }
 }
 
+/// The local scan's last stage started, in the two SCP bits of its marker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CheckpointStage {
+    Qc,
+    Scp,
+    Fcp,
+    Afc,
+}
+
+/// Display only. Local scans never carry protocol findings across boots, so
+/// the QC detected bit marks a checkpoint and its low nibble holds VBUS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScanCheckpoint {
+    pub stage: CheckpointStage,
+    voltage: u8,
+}
+
+impl ScanCheckpoint {
+    // Fifteen 100 mV bins centred on 5 V (4.3–5.7 V). Zero means unavailable.
+    const MIN_MV: u32 = 4300;
+    const STEP_MV: u32 = 100;
+    const MAX_MV: u32 = Self::MIN_MV + 14 * Self::STEP_MV;
+
+    pub(crate) fn new(stage: CheckpointStage, mv: Option<u32>) -> Self {
+        let voltage = mv
+            .filter(|mv| (Self::MIN_MV..=Self::MAX_MV).contains(mv))
+            .map_or(0, |mv| {
+                1 + ((mv - Self::MIN_MV + Self::STEP_MV / 2) / Self::STEP_MV) as u8
+            });
+        Self { stage, voltage }
+    }
+
+    pub fn vbus_mv(self) -> Option<u16> {
+        (self.voltage != 0)
+            .then(|| (Self::MIN_MV + u32::from(self.voltage - 1) * Self::STEP_MV) as u16)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
     /// Index into [`BRIGHTNESS_PERCENT`].
@@ -540,6 +579,8 @@ pub struct Settings {
     /// ([`TimerMode::record`]), which [`Self::encode`] leaves out.
     pub timer_mode: TimerMode,
     pub next_boot: NextBoot,
+    /// Diagnostic only; never a request to resume a scan.
+    pub scan_checkpoint: Option<ScanCheckpoint>,
     /// The full scan's Quick Charge result, for its PD part to show; that
     /// boot clears it.
     pub qc_findings: Option<QcFindings>,
@@ -574,6 +615,7 @@ impl Default for Settings {
             energy_memory: EnergyMemory::Off,
             timer_mode: TimerMode::Elapsed,
             next_boot: NextBoot::Normal,
+            scan_checkpoint: None,
             qc_findings: None,
             silent_starts: 0,
             scp_findings: None,
@@ -602,6 +644,7 @@ impl Settings {
     /// Restart into `boot`, opening on `resume`.
     pub fn set_next_boot(&mut self, boot: NextBoot, resume: Option<Screen>) {
         self.next_boot = boot;
+        self.scan_checkpoint = None;
         self.resume = resume;
         self.silent_starts = 0;
     }
@@ -631,6 +674,7 @@ impl Settings {
     pub fn finish_boot(&mut self) {
         if self.next_boot.one_boot() {
             self.next_boot = NextBoot::Normal;
+            self.scan_checkpoint = None;
         }
         if self.next_boot == NextBoot::Normal {
             self.resume = None;
@@ -688,6 +732,8 @@ impl Settings {
     /// Pack into one word: tag in bits 31..24, Quick Charge findings in
     /// 23..19, the next boot in 18..16, the resume screen in 15..10, rotation
     /// in 9..8, SCP findings in 7..6, energy memory in 5..3, brightness in 2..0.
+    /// For a local Charger marker the findings fields instead hold a
+    /// display-only checkpoint; neither is a result on the next boot.
     /// Earlier records kept the cable test in bit 16 and Quick Charge mode in
     /// 17, which read as the same next boot here.
     pub fn encode(&self) -> u32 {
@@ -705,16 +751,27 @@ impl Settings {
         } else {
             tag
         };
-        let findings = match (self.qc_findings, self.silent_starts) {
-            (None, starts @ 1..) => FINDINGS_STARTS | u32::from(starts),
-            (findings, _) => QcFindings::encode(findings),
-        };
+        let (findings, scp) =
+            if self.next_boot == NextBoot::LocalProbe && self.resume == Some(Screen::Charger) {
+                self.scan_checkpoint.map_or((0, 0), |checkpoint| {
+                    (
+                        FINDINGS_DETECTED | u32::from(checkpoint.voltage),
+                        checkpoint.stage as u32,
+                    )
+                })
+            } else {
+                let findings = match (self.qc_findings, self.silent_starts) {
+                    (None, starts @ 1..) => FINDINGS_STARTS | u32::from(starts),
+                    (findings, _) => QcFindings::encode(findings),
+                };
+                (findings, ScpFindings::encode(self.scp_findings))
+            };
         tag << 24
             | findings << FINDINGS_SHIFT
             | next_boot << NEXT_BOOT_SHIFT
             | Screen::encode(self.resume) << RESUME_SHIFT
             | rotation << ROTATION_SHIFT
-            | ScpFindings::encode(self.scp_findings) << SCP_SHIFT
+            | scp << SCP_SHIFT
             | (self.energy_memory as u32) << ENERGY_MEMORY_SHIFT
             | u32::from(self.brightness)
     }
@@ -735,18 +792,31 @@ impl Settings {
         let rotation = *Rotation::ALL.get((word >> ROTATION_SHIFT & ROTATION_MASK) as usize)?;
         let next_boot = *NextBoot::ALL.get((word >> NEXT_BOOT_SHIFT & NEXT_BOOT_MASK) as usize)?;
         let findings = word >> FINDINGS_SHIFT & FINDINGS_MASK;
-        let (qc_findings, silent_starts) = match findings ^ FINDINGS_STARTS {
-            starts @ 1..FINDINGS_STARTS => (None, starts as u8),
-            _ => (QcFindings::decode(findings)?, 0),
-        };
-        let scp_findings = ScpFindings::decode(word >> SCP_SHIFT & SCP_MASK)?;
         let resume = Screen::decode(word >> RESUME_SHIFT & RESUME_MASK)?;
+        let scp = word >> SCP_SHIFT & SCP_MASK;
+        let (scan_checkpoint, qc_findings, silent_starts, scp_findings) =
+            if next_boot == NextBoot::LocalProbe && resume == Some(Screen::Charger) {
+                use CheckpointStage::*;
+                // Pre-checkpoint local markers left both fields zero.
+                let checkpoint = (findings & FINDINGS_DETECTED != 0).then_some(ScanCheckpoint {
+                    stage: [Qc, Scp, Fcp, Afc][scp as usize],
+                    voltage: (findings & !FINDINGS_DETECTED) as u8,
+                });
+                (checkpoint, None, 0, None)
+            } else {
+                let (qc, starts) = match findings ^ FINDINGS_STARTS {
+                    starts @ 1..FINDINGS_STARTS => (None, starts as u8),
+                    _ => (QcFindings::decode(findings)?, 0),
+                };
+                (None, qc, starts, ScpFindings::decode(scp)?)
+            };
         (usize::from(brightness) < BRIGHTNESS_PERCENT.len()).then_some(Self {
             brightness,
             rotation,
             energy_memory,
             timer_mode: TimerMode::default(),
             next_boot,
+            scan_checkpoint,
             qc_findings,
             silent_starts,
             scp_findings,

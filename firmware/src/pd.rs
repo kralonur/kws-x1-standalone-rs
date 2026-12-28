@@ -307,6 +307,50 @@ pub fn type_c_current(observation: &Observation, lines: Option<LineVoltages>) ->
     .map(type_c)
 }
 
+/// Passive history, not a live measurement or a diagnosis of the reset.
+pub fn interrupted_scan_lines(
+    checkpoint: firmware_core::settings::ScanCheckpoint,
+    flags: u16,
+    release_keys: bool,
+) -> ui::Lines {
+    use firmware_core::settings::CheckpointStage;
+
+    let mut rows = [[b' '; 24]; 8];
+    put(&mut rows[0], b"SCAN INTERRUPTED");
+    put(&mut rows[1], b"LAST STAGE: ");
+    put(
+        &mut rows[1][12..],
+        match checkpoint.stage {
+            CheckpointStage::Qc => b"QC",
+            CheckpointStage::Scp => b"SCP",
+            CheckpointStage::Fcp => b"FCP",
+            CheckpointStage::Afc => b"AFC",
+        },
+    );
+    put(&mut rows[2], b"STAGE START VBUS: -.-V");
+    if let Some(mv) = checkpoint.vbus_mv() {
+        crate::render::decimal(&mut rows[2], 18, 1, u32::from(mv / 1000));
+        crate::render::decimal(&mut rows[2], 20, 1, u32::from(mv / 100 % 10));
+    }
+    put(&mut rows[3], b"RESET FLAGS: 0x");
+    hex(&mut rows[3], 15, flags);
+    crate::render::reset_names(&mut rows[4], flags);
+    if flags == 0 {
+        put(&mut rows[4], b"NO FLAGS SET");
+    }
+    put(&mut rows[5], b"DISCONNECT ANY LOAD");
+    put(&mut rows[6], b"RETRY ON THE SAME PORT");
+    put(
+        &mut rows[7],
+        if release_keys {
+            b"RELEASE KEYS"
+        } else {
+            b"HOLD OK TO RETRY"
+        },
+    );
+    rows
+}
+
 /// A saved full scan can stall at either reset: entering the silent boot
 /// or returning to PD. A missing offer alone is not evidence of a timeout.
 pub fn scan_restart_lines(observation: &Observation, next_boot: NextBoot) -> Option<ui::Lines> {

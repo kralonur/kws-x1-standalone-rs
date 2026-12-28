@@ -590,6 +590,62 @@ fn standalone_results_do_not_consume_flash_records() {
     assert_eq!(Store::open().1, Some(current));
 }
 
+// The checkpoint shares the findings bits. A stage change must append just
+// one word; a changing voltage must neither wear flash nor invent findings.
+#[test]
+fn local_scan_checkpoints_only_stage_starts() {
+    use firmware_core::buttons::{Detail, Navigation, OK, POLL_MS, Page, Tab};
+    use firmware_core::settings::{
+        AfcFindings, CheckpointStage::*, FcpFindings, NextBoot, QcFindings, ScpFindings, Screen,
+        Settings,
+    };
+    use settings_store::Store;
+
+    let _turn = flash_turn();
+    flash::reset(flash::BLANK, usize::MAX);
+    let (mut store, _) = Store::open();
+    let baseline = Settings {
+        log_enabled: true,
+        ..Settings::default()
+    };
+    assert!(store.save(baseline));
+    let mut marker = baseline;
+    marker.set_next_boot(NextBoot::LocalProbe, Some(Screen::Charger));
+    // A pre-checkpoint marker still decodes without inventing a QC stage.
+    assert_eq!(Settings::decode(marker.encode()), Some(marker));
+    let mut nav = Navigation::new(Page::Tabs(Tab::detail(Detail::Charger)), baseline);
+    for _ in 0..600 / POLL_MS {
+        nav.update_with_vbus(OK, || Some(5049));
+    }
+    for (stage, sample, expected) in [
+        (Qc, Some(5049), Some(5000)),
+        (Scp, Some(5150), Some(5200)),
+        (Fcp, None, None),
+        (Afc, Some(9000), None),
+    ] {
+        let input = nav.update_with_vbus(0, || sample).0;
+        let writes = flash::WRITES.load(Ordering::Relaxed);
+        assert!(store.save(input.settings));
+        assert!(store.save(nav.update_with_vbus(0, || Some(4700)).0.settings));
+        assert_eq!(flash::WRITES.load(Ordering::Relaxed), writes + 1);
+        let (_, mut saved) = Store::open_for_boot();
+        let checkpoint = saved.scan_checkpoint.unwrap();
+        assert_eq!((checkpoint.stage, checkpoint.vbus_mv()), (stage, expected));
+        marker.scan_checkpoint = Some(checkpoint);
+        assert_eq!(saved, marker);
+        saved.finish_boot();
+        assert_eq!(saved, baseline);
+        match stage {
+            Qc => nav.finish_scan(QcFindings::Failed(qc_protocol::qc2::Failure::NoEntry)),
+            Scp => nav.finish_scp(input.scp_attempt, ScpFindings::Confirmed),
+            Fcp => nav.finish_fcp(input.fcp_attempt, FcpFindings::Absent, None),
+            Afc => nav.finish_afc(input.afc_attempt, AfcFindings::Absent),
+        };
+    }
+    assert!(store.save(nav.update_with_vbus(0, || None).0.settings));
+    assert_eq!(Store::open_for_boot().1, baseline);
+}
+
 // A second power loss, even before the first reply, must not loop a
 // probe. Only the two read-only protocols may run without a fresh OK.
 #[test]
@@ -872,6 +928,11 @@ fn scan_preserves_inconclusive_probe_reasons_only_for_this_attachment() {
         Failure::Wire(Error::FinalPingTimeout),
         Failure::Wire(Error::ReplyPingTimeout).at_register(0x7e),
         Failure::Wire(Error::Timeout).at_register(0x30),
+        Failure::Wire(Error::Timing).at_register(0x21),
+        Failure::Wire(Error::SlowSample).at_register(0x21),
+        Failure::Wire(Error::LateSample).at_register(0x21),
+        Failure::Wire(Error::LongSync).at_register(0x21),
+        Failure::Wire(Error::LongPulse).at_register(0x21),
     ] {
         let timeout = Settings {
             scp_findings: Some(ScpFindings::failed(failure)),

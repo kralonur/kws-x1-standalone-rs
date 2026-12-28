@@ -103,8 +103,12 @@ Even after successful detection, the meter checks D+ and D− again before
 activating the output. `LINE LEVEL CHECK FAILED` means the meter could not
 read the lines, D+ was outside 0.5–0.7 V (or 2.6–3.0 V when raised), or idle
 D− was above 0.6 V. After a register reply the raised D+ may fall to 2.5 V.
-The meter stops before sending the output request. Neither `EDGE TIMING FAILED`
-nor a register timeout proves that the charger lacks SCP. The
+The meter stops before sending the output request. Local timing diagnostics
+distinguish a slow input read, missed sample deadline, overlong transmit sync
+and other overlong holds. After a two-pulse sync the receiver uses the
+first bit it already sampled at the centre instead of checking that deadline
+twice. Three-pulse syncs still require a separate centre sample. Neither a
+timing failure nor a register timeout proves that the charger lacks SCP. The
 Charger snapshot keeps the reason for an inconclusive SCP or FCP probe
 even after the scan restarts into PD. If communication fails again during
 recovery, it keeps the original read error and register address instead
@@ -305,6 +309,8 @@ always needs the power cycle.
 Without PD, QC, SCP, FCP and AFC identification run directly and finish on Charger
 info, without a PD restart. If power is interrupted, the meter reopens
 Charger for a fresh long OK rather than repeating a voltage-changing scan.
+The interruption notice shows the last checkpoint, not a live reading or
+proof that the charger removed power. Save it before retrying.
 
 **Disconnect the load before a Full Scan.** Quick Charge can put up to 20 V
 on the output and AFC can put up to 12 V. The SCP and FCP stages only read

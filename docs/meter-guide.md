@@ -970,6 +970,13 @@ or **AFC** to test again. A standalone **SCP** or **FCP** identification
 can retry once automatically on a quiet 5 V sink connection. Back cancels.
 No voltage request is restored.
 
+**`SCAN INTERRUPTED`** shows the last saved stage of a local full scan and
+the reset flags (see **System**). The flags can include earlier resets.
+`STAGE START VBUS` is the latest reading when that stage was saved, rounded
+to 0.1 V, **not** the voltage when the meter stopped. Missing readings, readings
+over 200 ms old or outside 4.3–5.7 V show as `-.-V`. If you see `RELEASE KEYS`,
+let go of all keys. Save a Charger snapshot **before** holding OK to retry.
+
 **`PD RESET FAILED`** means the meter did not see VBUS drop below 0.8 V
 or did not see 5 V return. Some chargers never drop VBUS. The scan goes on by
 itself if such a charger offers PD again, but with the meter's plug in the
@@ -1075,7 +1082,13 @@ stays on **Charger** across the scan restart and appears in its snapshot:
   already answered a register read. After a reply, D+ must stay at least
   0.5 V at the lower level or 2.5 V at the raised level. Older scans show
   `LINE LEVEL CHECK FAILED`.
-- Other reasons identify a VBUS, timing or reply check that failed.
+- `RX SAMPLE TOO SLOW` means the input read took over 8 µs. `RX SAMPLE LATE`
+  means the meter missed the sampling deadline by over 8 µs.
+- `TX SYNC TOO LONG` means the meter exceeded its timing budget for a
+  40 µs sync pulse. `TX HOLD TOO LONG` means another driven interval ran
+  long. Older versions show `EDGE TIMING FAILED` for any of these local
+  faults. None establishes whether the charger supports the protocol.
+- Other reasons identify a VBUS or reply check that failed.
 
 The result and any reported voltage, current, step and power ratings survive
 scan restarts alongside QC. `RATINGS NOT AVAILABLE`

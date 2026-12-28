@@ -6,12 +6,13 @@
 //! the device.
 
 use crate::calibration::{Calibration, Mean, Wizard};
-use crate::charger_scan::{AfcOutcome, CancelOutcome, ChargerScan};
+use crate::charger_scan::{AfcOutcome, CancelOutcome, ChargerScan, ScanMode, ScanStage};
 use crate::power_history::{GraphTrace, GraphWindow};
 use crate::qc;
 use crate::ripple::{Scale as RippleScale, Timebase as RippleTimebase};
 use crate::settings::{
-    AfcFindings, FcpFindings, Item, NextBoot, QcFindings, ScpFindings, Screen, Settings,
+    AfcFindings, CheckpointStage, FcpFindings, Item, NextBoot, QcFindings, ScanCheckpoint,
+    ScpFindings, Screen, Settings,
 };
 use qc_protocol::detect::Report;
 use qc_protocol::qc2::Voltage;
@@ -1018,6 +1019,10 @@ pub struct Input {
     pub ripple_scale: RippleScale,
     /// Explicit state of a Charger-page multi-protocol scan.
     pub scan: ChargerScan,
+    /// Previous boot's diagnostic, kept separate from current results.
+    pub interrupted_scan: Option<ScanCheckpoint>,
+    /// A held key from before the interruption cannot confirm a retry.
+    pub release_keys: bool,
     /// A probe's request is withdrawn until the charger has given PD up
     /// ([`Navigation::wait_for_pd_end`]).
     pub waiting: bool,
@@ -1543,6 +1548,35 @@ impl Navigation {
             Page::Tabs(Tab::Fcp) => Page::Open(Open::Fcp),
             page => page,
         };
+    }
+
+    /// Capture a recent meter sample only when entering a local scan stage.
+    /// Repeated polls, even with a different voltage, keep the same flash word.
+    pub fn update_with_vbus(
+        &mut self,
+        raw_pressed: u8,
+        vbus_mv: impl FnOnce() -> Option<u32>,
+    ) -> (Input, Option<PdCommand>) {
+        let (_, command) = self.update(raw_pressed);
+        let settings = &mut self.input.settings;
+        if settings.next_boot == NextBoot::LocalProbe
+            && settings.resume == Some(Screen::Charger)
+            && let ChargerScan::Running {
+                mode: ScanMode::Local,
+                stage,
+            } = self.input.scan
+        {
+            let stage = match stage {
+                ScanStage::Qc => CheckpointStage::Qc,
+                ScanStage::Scp { .. } => CheckpointStage::Scp,
+                ScanStage::Fcp { .. } => CheckpointStage::Fcp,
+                ScanStage::Afc { .. } | ScanStage::CancellingAfc { .. } => CheckpointStage::Afc,
+            };
+            if settings.scan_checkpoint.map(|c| c.stage) != Some(stage) {
+                settings.scan_checkpoint = Some(ScanCheckpoint::new(stage, vbus_mv()));
+            }
+        }
+        (self.input, command)
     }
 
     /// Feed one sample; returns the input state and any PD session request.
