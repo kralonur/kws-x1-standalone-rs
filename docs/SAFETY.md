@@ -133,9 +133,10 @@ and the complete handshake. A second failure in the same boot is final.
 Output requests are never retried by this entry path.
 
 On a passive 2.7 V / 2.7 V divider signature only, QC detection and read-only
-SCP/FCP probes first pull D− low with D+ undriven. This experimental step
-allows 300 ms for a fresh VBUS average. Missing line data, D− above 0.6 V
-or VBUS missing or outside 4.5–5.5 V aborts it. The meter then releases D−
+SCP/FCP probes first pull both lines low. This experimental step allows
+300 ms for a fresh VBUS average. Missing line data, either line at or above
+0.25 V (the CHY100 VDAT(REF) minimum), or VBUS missing or outside
+4.5–5.5 V aborts it. The meter then releases D−
 as it starts the normal handshake. The pull-down cannot count toward either
 the initial short or the charger's release of D−.
 
@@ -232,8 +233,11 @@ are interrupt-guarded. No other pin is reconfigured.
 
 The portable PHY uses a DWT-derived microsecond clock, not the millisecond
 Embassy tick. Startup explicitly sets SysTick to priority zero so it keeps
-running under the external interrupt mask. For a 40 µs sync the hold counts
-GPIO setup time, with a 36 µs minimum wait and the same 44 µs upper guard.
+running under the external interrupt mask. Only an SCP/FCP transmit sync
+defers the tick: two or three nominal 40 µs pulses through the edge that
+starts the next bit or ping. That interval includes any pending tick work;
+interrupts are not disabled for the whole bit, ping or transaction. A sync
+counts GPIO setup time, with a 36 µs minimum wait and a 44 µs upper guard.
 These software timings are not a measurement of the physical waveform.
 Transmit overruns, slow samples, invalid sync, ping, parity,
 CRC or ACK get up to three attempts per register, each after a 100 UI idle

@@ -76,11 +76,11 @@ pub fn read(dp_mv: u16, dm_mv: u16) -> Option<Dcp> {
     .map(|(dcp, ..)| dcp)
 }
 
-/// CHY100 `VDAT(REF)` bounds in mV: D+ above `DP_ACTIVE_MIN_MV` keeps an
-/// entered handshake open; D− below `DM_LOW_MAX_MV` is pulled low by the
-/// charger's `RDM_DOWN`, and above `DM_PULSE_MIN_MV` is driven above low.
+/// Below the CHY100 `VDAT(REF)` minimum in mV, either data line reads low.
+pub const VDAT_REF_MIN_MV: u16 = 250;
+/// Above the CHY100 `VDAT(REF)` maximum in mV, D+ keeps an entered
+/// handshake open and D− is driven above low.
 const DP_ACTIVE_MIN_MV: u16 = 400;
-const DM_LOW_MAX_MV: u16 = 250;
 const DM_PULSE_MIN_MV: u16 = 400;
 /// Hold time in ms before accepting Quick Charge levels or clearing pulse
 /// evidence for a stable divider signature. Application debounce choice:
@@ -205,7 +205,7 @@ impl Passive {
                 *since = None;
             }
         }
-        if dm_mv < DM_LOW_MAX_MV {
+        if dm_mv < VDAT_REF_MIN_MV {
             if self.dm_pulse_since_ms.take().is_some() {
                 self.single_wire_latched = true;
             }

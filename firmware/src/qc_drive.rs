@@ -13,6 +13,7 @@ use firmware_core::buttons::QcTarget;
 use firmware_core::dcp::{self, Dcp};
 use firmware_core::lines::LineVoltages;
 use firmware_core::qc::{FixedCheck, Probe};
+use firmware_core::single_wire::LineFault;
 use hc32f460_hal::gpio::{Level as GpioLevel, OutputGroup, Port};
 use qc_protocol::detect::{Action, Outcome, Report};
 use qc_protocol::qc2::{Failure, Handshake, Level, Progress, REQUEST_SETTLE_MS, Session, Voltage};
@@ -75,13 +76,24 @@ impl DataDrive {
 
     /// Some automatic DCPs start with both lines biased at 2.7 V before
     /// switching to the BC1.2 short (TPS25860-Q1 §10.3.17.3). Experiment:
-    /// draw D− low first, leaving D+ floating. This is not short evidence.
+    /// bring both lines low so D+ cannot stay biased above VDAT(REF)
+    /// during the idle interval (CHY100). This is not short evidence.
     pub(crate) fn stage_divider(&mut self, lines: Option<LineVoltages>) -> bool {
         if lines.and_then(|l| dcp::read(l.dp_mv, l.dm_mv)) != Some(Dcp::Divider3) {
             return false;
         }
-        self.set(None, Some(Level::Low));
+        self.levels((Level::Low, Level::Low));
         true
+    }
+
+    /// Neither driven line may remain in or above the comparator band.
+    pub(crate) fn divider_fault(lines: Option<LineVoltages>) -> Option<LineFault> {
+        match lines {
+            None => Some(LineFault::Unreadable),
+            Some(l) if l.dp_mv >= dcp::VDAT_REF_MIN_MV => Some(LineFault::DpHigh),
+            Some(l) if l.dm_mv >= dcp::VDAT_REF_MIN_MV => Some(LineFault::DmHigh),
+            Some(_) => None,
+        }
     }
 
     /// Start the *whole* handshake, releasing any divider pull-down.
@@ -291,7 +303,7 @@ impl Trigger {
             // Don't count our own low as a reply. Wait for a new VBUS
             // average before handing the lines to the ordinary handshake.
             (State::Divider(since), Some(target)) => {
-                if !at_default || dm_mv.is_none_or(|mv| mv > single_wire_drive::IDLE_MAX_MV) {
+                if !at_default || DataDrive::divider_fault(lines).is_some() {
                     self.drive.set(None, None);
                     State::Failed(Failure::NotDcp, target)
                 } else if now_ms.saturating_sub(since) < crate::ina226::DEFAULT_SETTLE_MS {

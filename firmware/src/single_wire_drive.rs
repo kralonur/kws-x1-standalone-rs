@@ -47,7 +47,7 @@ const LOADED_DP_MIN_MV: u16 = 2_500;
 /// Battery Charging 1.2, Table 5-2).
 const MID_DP_MV: RangeInclusive<u16> = 500..=700;
 /// Highest idle-low D− in mV, the terminal `VIL` (Table B.2).
-pub(crate) const IDLE_MAX_MV: u16 = 600;
+const IDLE_MAX_MV: u16 = 600;
 /// Application bounds in ms: verify a new setpoint within 2 s, and refresh
 /// protocol communication every 500 ms, ahead of the adapter's 2 s watchdog.
 const OUTPUT_SETTLE_MS: u64 = 2_000;
@@ -382,16 +382,11 @@ impl Run {
                 State::Releasing(since)
             }
             State::Releasing(_) => State::Failed(Failure::Vbus),
-            State::Divider(since) => match lines {
+            State::Divider(since) => match DataDrive::divider_fault(lines) {
                 _ if !at_default => State::Failed(Failure::Vbus),
-                None => State::Failed(Failure::Line(LineFault::Unreadable)),
-                Some(lines) if lines.dm_mv > IDLE_MAX_MV => {
-                    State::Failed(Failure::Line(LineFault::DmHigh))
-                }
-                Some(_) if now_ms.saturating_sub(since) < DEFAULT_SETTLE_MS => {
-                    State::Divider(since)
-                }
-                Some(_) => State::Entering(drive.enter(now_ms)),
+                Some(fault) => State::Failed(Failure::Line(fault)),
+                None if now_ms.saturating_sub(since) < DEFAULT_SETTLE_MS => State::Divider(since),
+                None => State::Entering(drive.enter(now_ms)),
             },
             State::Entering(handshake) => match lines {
                 None => State::Failed(Failure::Line(LineFault::Unreadable)),
@@ -751,7 +746,7 @@ fn communicate<R>(
 
 /// BASEPRI during timed exchanges: masks every NVIC line (priorities 1
 /// and above, `NVIC_PRIO_BITS` = 4) so no handler stretches a bit; SysTick
-/// (priority 0) still runs. Unmasked, handlers delayed single samples by
+/// (priority 0) still runs outside syncs. Handlers delayed samples by
 /// 33 µs against the 8 µs budget on hardware. Masked lines stay pending and
 /// run on restore, including during a released recovery gap. Thread-mode
 /// tasks still wait for this busy loop.
@@ -834,6 +829,12 @@ impl Transport for Phy<'_> {
     }
     fn sample(&mut self) -> Result<bool, Infallible> {
         Ok(self.receiver.high())
+    }
+    fn with_tx_sync<R>(&mut self, send: impl FnOnce(&mut Self) -> R) -> R {
+        // BASEPRI leaves SysTick running, but even 5 µs of timer work can
+        // spoil a 40 µs sync. Defer it through the next edge only: at most
+        // three nominal 40 µs pulses, well under the 1 ms tick period.
+        cortex_m::interrupt::free(|_| send(self))
     }
     fn now_us(&self) -> u32 {
         // A bounded detection finishes well before one 32-bit counter wrap.

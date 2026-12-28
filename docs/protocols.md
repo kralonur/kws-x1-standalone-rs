@@ -226,9 +226,11 @@ later plug-in starts normally.
 **Divider entry (experimental).** Some [automatic charging ports](https://www.ti.com/lit/ds/symlink/tps25860-q1.pdf)
 start with both data lines biased at 2.7 V before switching to a BC1.2 short
 (§10.3.17.3). Only on this passive signature (`DIVIDER 5V 2.40A`), QC
-detection and read-only SCP/FCP probes first pull D− low with D+ undriven
-for 300 ms. They then release D− and run the entire handshake. This does
-not establish what caused an interruption or guarantee uninterrupted power.
+detection and read-only SCP/FCP probes first pull **both** lines low for
+300 ms. This keeps D+ below the Quick Charge entry threshold instead of
+leaving it biased by the charger. Both lines must read below 0.25 V and
+VBUS must stay in the default window. They then release D− and run the
+entire handshake. This does not guarantee uninterrupted power.
 
 **The test** (`TESTING THE CHARGER`) runs the first time Quick Charge starts
 in a boot, without a PD contract on OK, or straight after the switch out of
