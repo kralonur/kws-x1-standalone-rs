@@ -1,111 +1,156 @@
-# kws-x1-standalone-rs
+# KWS-X1 firmware
 
-Open Rust firmware for the **KOWSI KWS-X1** USB-C power meter. Replaces the
-meter’s application while keeping the factory USB bootloader intact. Not
-affiliated with or endorsed by KOWSI.
+See what your charger offers, what your device requests and how much power
+it draws. This open-source Rust firmware replaces the application on
+the **KOWSI KWS-X1** USB-C power meter and keeps the factory USB bootloader.
 
-[Open Web Viewer](https://kralonur.github.io/kws-x1-standalone-rs/) · [Flashing](docs/flashing.md) · [Meter guide](docs/meter-guide.md) · [Screen gallery (29)](docs/meter-guide.md#screens) · [Charging Logs](#charging-logs) · [Protocols](docs/protocols.md) · [Development](docs/development.md)
+**[Open the web viewer][viewer]** · [Install firmware](#download-and-flashing) · [Export logs](#export-to-a-computer) · [All 29 rendered screens](docs/meter-guide.md#screens)
 
-| [Overview](docs/meter-guide.md#1-overview) | [PD Profiles](docs/meter-guide.md#6-pd-profiles) |
+| [Overview](docs/meter-guide.md#overview-while-recording) | [PD Profiles](docs/meter-guide.md#6-pd-profiles) |
 | :---: | :---: |
-| <a href="docs/meter-guide.md#1-overview"><img src="pictures/overview_screen.webp" width="384" alt="Overview screen showing voltage, current and power"></a> | <a href="docs/meter-guide.md#6-pd-profiles"><img src="pictures/pd_profiles_screen.webp" width="384" alt="PD Profiles screen showing fixed profiles"></a> |
-| **[Graph](docs/meter-guide.md#4-graph)** | **[Charging Logs](docs/meter-guide.md#charging-log-screens)** |
-| <a href="docs/meter-guide.md#4-graph"><img src="pictures/graph_screen.webp" width="384" alt="Graph screen plotting power over time"></a> | <a href="docs/meter-guide.md#charging-log-screens"><img src="pictures/charging_logs_screen.webp" width="384" alt="Charging Logs menu while recording"></a> |
+| <a href="docs/meter-guide.md#overview-while-recording"><img src="pictures/recording_overview_screen.webp" width="384" alt="Rendered Overview with REC lit, showing 5.05 V, 0.50 A and 2.57 W"></a> | <a href="docs/meter-guide.md#6-pd-profiles"><img src="pictures/pd_profiles_screen.webp" width="384" alt="Rendered PD Profiles with five voltages offered and 20 V active"></a> |
+| **[Power graph](docs/meter-guide.md#4-graph)** | **[Voltage ripple](docs/meter-guide.md#5-ripple)** |
+| <a href="docs/meter-guide.md#4-graph"><img src="pictures/graph_screen.webp" width="384" alt="Rendered two-minute graph showing power falling from a peak of 3.58 W to 2.45 W"></a> | <a href="docs/meter-guide.md#5-ripple"><img src="pictures/ripple_screen.webp" width="384" alt="Rendered voltage waveform showing 64 mV of peak-to-peak ripple"></a> |
 
-Browse all 29 rendered screens in the [screen gallery](docs/meter-guide.md#screens),
-including [Charging Logs](docs/meter-guide.md#charging-log-screens),
-[Ripple](docs/meter-guide.md#5-ripple), [Charger](docs/meter-guide.md#15-charger),
-[Cable](docs/meter-guide.md#16-cable), and [PD Sniff](docs/meter-guide.md#3-pd-sniff).
+<a name="features"></a>
 
-> **Safety:** Flash at your own risk. In sink mode, the selected charger voltage
-> reaches the meter’s output. See [Safety](#safety).
+## Main features
 
-## Features
+- **[Live measurements](docs/meter-guide.md#1-overview):** Track voltage,
+  current, power, charge and energy. [Graph](docs/meter-guide.md#4-graph)
+  up to ten minutes of readings or inspect [bus ripple](docs/meter-guide.md#5-ripple).
+- **[Passive capture](docs/meter-guide.md#3-pd-sniff):** In passthrough
+  (**OFF/PASS**), watch USB Power Delivery (PD) negotiations without
+  sending or acknowledging messages.
+- **[Charger and cable checks](docs/meter-guide.md#15-charger):** Compare
+  charging profiles or read a [cable's e-marker](docs/meter-guide.md#16-cable)
+  at 5 V on a PD 3.x port.
+- **[Voltage triggers](docs/meter-guide.md#6-pd-profiles):** In [sink mode](#safety),
+  choose fixed PD, [PPS](docs/meter-guide.md#7-pps), AVS, Quick Charge 2.0/3.0,
+  SCP, FCP or [Samsung AFC](docs/protocols.md#afc). **The selected voltage reaches the output.**
+- **[Charging logs](#charging-logs):** Save readings and page snapshots
+  for later review in your browser. Only passthrough records PD traffic.
 
-- **Live monitoring:** voltage, current, power, direction, peaks, energy/charge
-  counters (optional flash memory), 1–10 minute graph, and bus ripple with FFT.
-- **Trigger controls:** USB PD (fixed up to 28 V EPR, [PPS up to 21 V](docs/meter-guide.md#7-pps),
-  SPR/EPR AVS), Quick Charge 2.0/3.0, SCP, FCP, and [Samsung AFC at 5, 9 or 12 V](docs/protocols.md#afc).
-  Some chargers need to be reconnected when [returning to PD after SCP](docs/protocols.md#returning-to-pd-after-scp).
-- **Passive passthrough:** listens to PD traffic between charger and device
-  without transmitting or acknowledging.
-- **[Charger scans](docs/meter-guide.md#15-charger):** check Quick Charge and
-  AFC voltages on VBUS and inspect USB PD capabilities. The meter refreshes
-  affected readings when a charger sends a USB PD 3.3 Alert.
-- **Inspection:** battery status, cable e-marker decoding, a 5 A cable test,
-  and line voltages (D+/D−/CC1/CC2).
-- **[Charging Logs](#charging-logs):** flash-backed voltage/current and passive
-  PD recordings, page snapshots, and a browser viewer for read-only USB exports.
+## Try the viewer without a meter
 
-## Download and flashing
+Open the **[web viewer][viewer]** and choose **Try example**. Under
+**Charging Logs**, the simulated five-minute session starts near 5 V and
+rises to 9 V. Scroll to **USB PD Traffic** to see why: the device requests
+the second profile (`PDO #2`), which the charger offered at 9 V.
 
-On [GitHub Releases](https://github.com/kralonur/kws-x1-standalone-rs/releases),
-download `firmware.X1C` and `SHA256SUMS` from a **`firmware-v*`** release, then
-download the flasher archive and `.sha256` checksum for your OS from a
-**`flasher-v*`** release. No Rust or Python installation is required.
+```mermaid
+sequenceDiagram
+    participant C as Charger
+    participant D as Device
+    C->>D: SourceCapabilities
+    D->>C: Request (9 V)
+    C->>D: Accept
+    C->>D: PsRdy
+```
 
-Use **flasher v0.3.1 or newer** for **two-stage firmware releases**, introduced
-in v0.13.0. No manufacturer flag is needed. If you're updating from an older
-build, [back up your logs and snapshots](docs/meter-guide.md#export-to-a-computer)
-first. The web viewer is not a flasher.
+`Accept` means the charger agreed. `PsRdy` means the new voltage is ready.
+To see the simulated charger scan, open **Snapshots**, choose **Inspect**
+on **Charger Info**, then select **Full list**.
 
-1. Verify the checksums and run the flasher’s `--dry-run` with the exact
-   lowercase firmware SHA-256 from `SHA256SUMS`.
-2. Disconnect anything from the meter’s output. Hold **Back + OK** while
-   plugging the meter into your computer to enter bootloader mode.
-3. Run the same flasher command without `--dry-run`. Keep USB connected until
-   **Overview** appears. `Transfer complete` does not mean the meter has
-   finished writing.
-
-See the [flashing guide](docs/flashing.md) for Linux, Windows and macOS
-commands, USB permissions, [recovery](docs/flashing.md#recover-from-an-interrupted-update),
-and [returning to stock](docs/flashing.md#going-back-to-stock). To build from
-source, see [Build and validation](docs/development.md#build-and-validation). If
-you are reading the README bundled with the flasher archive, open the
-[online flashing guide](https://github.com/kralonur/kws-x1-standalone-rs/blob/main/docs/flashing.md).
-
-## Charging Logs
-
-1. **Record:** Hold **Left + Right** for half a second to start (`REC` appears)
-   or stop recording. Hold **OK + Right** to save the current page as a snapshot,
-   even when recording is off (firmware v0.14.0 and newer).
-2. **Copy:** If recording, stop it and wait for `REC` to disappear. Unplug the
-   meter, disconnect the output, and set the slider to **OFF/PASS**. Hold
-   **Left + Right** while plugging it into your computer. Copy `STORAGE.BIN`
-   from the **CHARGE LOG** drive.
-3. **View:** Drop the copy into the **[Web Viewer](https://kralonur.github.io/kws-x1-standalone-rs/)**.
-   You can also open one exported `VI*.CSV` or `PD*.CSV` on its own. Files stay
-   in your browser and are never uploaded.
-
-No meter or export yet? Choose **Try example** in the viewer.
-See the [viewer guide](docs/web-viewer.md) for ZIP export, troubleshooting, and
-[how to run it locally](docs/web-viewer.md#run-locally). See the
-[meter guide](docs/meter-guide.md#charging-logs) for storage limits, log format
-compatibility, and clearing.
-
-## Documentation
-
-| Guide | Covers |
-| --- | --- |
-| [Meter guide](docs/meter-guide.md) | Controls, modes, settings, Charging Logs, and limitations |
-| [Screen gallery](docs/meter-guide.md#screens) | All 29 rendered screens with field-by-field descriptions |
-| [Web viewer](docs/web-viewer.md) | Open logs and snapshots, download a ZIP, or run the app locally |
-| [Flashing](docs/flashing.md) | Downloads, OS commands, USB permissions, recovery, and stock firmware |
-| [Charging protocols](docs/protocols.md) | Quick Charge, SCP, FCP, AFC, charger scans, and the 5 A cable test |
-| [Development](docs/development.md) | Source builds, packaging, CI releases, hand tests, and repository layout |
-| [Safety contract](docs/SAFETY.md) | Firmware boundaries and hardware validation limits |
+The viewer processes files in your browser without uploading them. It
+doesn't stream live readings, control the meter or install firmware.
 
 ## Safety
 
-This is unofficial firmware, provided as is and without warranty. Flash and
-use it at your own risk. In sink mode, the charger’s selected voltage reaches
-the meter’s output. Use a load rated for that voltage. An offline audit and
-hand testing are not USB-IF or safety qualification.
+> [!WARNING]
+> **Disconnect the load before a Full Scan.** The scan can put up to 20 V
+> on the output. In sink mode, only select a voltage the connected load
+> can accept. The meter reads the [mode switch](docs/meter-guide.md#modes-sink-or-passthrough)
+> at power-up, so unplug it before switching modes.
 
-The **UT01C** has also been reported working
-([community report](https://github.com/kralonur/kws-x1-standalone-rs/issues/20),
-[teardown comparison in Japanese](https://tomoca2.hatenablog.com/entry/2026/04/04/172251)).
-That is not a guarantee for every hardware revision.
+- **Voltage limits:** PPS supports up to 21 V. Fixed 28 V was tested with
+  an EPR cable. [EPR AVS](docs/meter-guide.md#8-avs) is selectable up to
+  30 V but [untested on hardware](docs/meter-guide.md#limitations).
+- **[5 A cable test](docs/protocols.md#full-charger-offer-and-5-a-without-a-cable):**
+  The meter simulates a cable to check the charger's offer. It doesn't
+  verify that a physical cable can carry 5 A.
+
+This unofficial project is not affiliated with or endorsed by KOWSI.
+Flash and use it at your own risk, without warranty. Hand tests and offline
+checks are not USB-IF certification or [safety qualification](docs/SAFETY.md).
+
+## Download and flashing
+
+**Check the model first.** The firmware targets the **KWS-X1**.
+[@paulcarroty reported success on one UT01C](https://github.com/kralonur/kws-x1-standalone-rs/issues/20)
+([board comparison in Japanese](https://tomoca2.hatenablog.com/entry/2026/04/04/172251)).
+That doesn't verify other revisions. If you can't confirm a match, don't flash.
+
+> [!IMPORTANT]
+> **Already using Charging Logs?** Before updating,
+> [back up every file on the CHARGE LOG drive](#export-to-a-computer),
+> including the CSVs. Updating from v0.13.x or earlier can overwrite recordings.
+> New firmware [can't export those older PD logs](docs/meter-guide.md#upgrading-from-older-firmware).
+
+Download **both** the firmware and the desktop flasher. Open **Assets**
+on the newest release in each list. You don't need Rust or Python.
+
+| Stable 0.x releases | Files to download |
+| --- | --- |
+| [Firmware](https://github.com/kralonur/kws-x1-standalone-rs/releases?q=tag%3Afirmware-v0+prerelease%3Afalse) | `firmware.X1C` and `SHA256SUMS` |
+| [Flasher](https://github.com/kralonur/kws-x1-standalone-rs/releases?q=tag%3Aflasher-v0+prerelease%3Afalse) | The archive for Linux x64, Windows x64 or macOS (Intel or Apple silicon) and its `.sha256` file |
+
+Two-stage firmware (v0.13.0 onward) requires **flasher v0.3.1 or newer**.
+One command handles both stages. No manufacturer flag or manual reconnect is needed.
+
+1. **Check offline.** Follow the [flashing guide](docs/flashing.md)
+   ([online copy](https://github.com/kralonur/kws-x1-standalone-rs/blob/main/docs/flashing.md)
+   for flasher archives). Verify both checksums and run the flasher with
+   `--dry-run` and the exact lowercase `firmware.X1C` hash from `SHA256SUMS`.
+   Look for `Image verified` and `Dry run: no device was opened and nothing was written.`
+   This checks the file, not your hardware.
+2. **Enter the bootloader.** Disconnect everything from the meter's output.
+   Hold **Back + OK** while connecting one meter to your computer over USB.
+3. **Install.** Run the same command without `--dry-run`. **Keep USB connected
+   until Overview appears.** A blank backlit screen is normal. The meter
+   can still be writing after `Transfer complete`.
+4. **Verify the update.** Check that `VERSION` under
+   [Info → System](docs/meter-guide.md#17-system) matches the firmware
+   you installed before connecting a load.
+
+[All releases](https://github.com/kralonur/kws-x1-standalone-rs/releases) · [USB permissions](docs/flashing.md#download-and-prerequisites) · [Recover an interrupted update](docs/flashing.md#recover-from-an-interrupted-update) · [Return to stock](docs/flashing.md#going-back-to-stock)
+
+## Charging logs
+
+From Overview, press **Back** and open **Settings → Charging Logs** to
+start or stop recording.
+
+| [Settings](docs/meter-guide.md#settings) | [Charging Logs](docs/meter-guide.md#charging-logs-menu) |
+| :---: | :---: |
+| <a href="docs/meter-guide.md#settings"><img src="pictures/settings_screen.webp" width="384" alt="Rendered Settings menu with Charging Logs below Calibration"></a> | <a href="docs/meter-guide.md#charging-logs-menu"><img src="pictures/charging_logs_screen.webp" width="384" alt="Rendered Charging Logs menu showing Recording with Stop Recording selected"></a> |
+
+- **[Record a session](docs/meter-guide.md#charging-logs):** Hold **Left + Right**
+  for half a second. Look for `REC` on Overview. Repeat to stop.
+- **[Save a snapshot](docs/meter-guide.md#page-snapshots):** Hold **OK + Right**
+  for half a second. Wait for `SNAPSHOT SAVED`. This also works when recording
+  is off (firmware v0.14.0 or newer).
+
+### Export to a computer
+
+1. If recording, stop and wait for `REC` to disappear. Unplug the meter,
+   disconnect its output and set the slider to **OFF/PASS**.
+2. Hold **Left + Right** while connecting to a 5 V computer USB port with
+   a data cable. Look for `USB LOG EXPORT` and the read-only **CHARGE LOG**
+   drive. **Back + OK** starts the bootloader instead.
+3. Copy `STORAGE.BIN` for all saved sessions and snapshots, or a single
+   `VI*.CSV` or `PD*.CSV` for one log. **For a backup, copy the entire drive.**
+4. Eject the drive, then drop your copy of the file into the **[web viewer][viewer]**.
+
+[USB export help](docs/web-viewer.md#if-something-is-missing) · [Storage limits and clearing](docs/meter-guide.md#when-storage-fills-up) · [Export a ZIP](docs/web-viewer.md#what-you-can-view-and-save) · [Run the viewer locally](docs/web-viewer.md#run-locally)
+
+## Documentation
+
+- [Meter guide](docs/meter-guide.md): buttons, modes, [saved settings](docs/meter-guide.md#what-is-saved) and [Charging Logs screens](docs/meter-guide.md#charging-log-screens).
+- [Charging protocols](docs/protocols.md): charger tests and [returning to PD after SCP](docs/protocols.md#returning-to-pd-after-scp).
+- [Development](docs/development.md): [build and validate](docs/development.md#build-and-validation), package releases and test on hardware.
+- [Report an issue](https://github.com/kralonur/kws-x1-standalone-rs/issues): include the firmware version, setup and steps to reproduce.
+
+[viewer]: https://kralonur.github.io/kws-x1-standalone-rs/
 
 ## Hardware reference documents
 
