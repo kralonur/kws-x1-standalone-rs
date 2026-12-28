@@ -91,8 +91,8 @@ fn scp_adapter(values: &mut Values, adapter: Option<single_wire_protocols::scp::
                 c.max_mv,
                 c.min_ma,
                 c.max_ma,
-                c.vstep_mv.unwrap_or(0),
-                c.istep_ma.unwrap_or(0),
+                c.vstep_mv.value().unwrap_or(0),
+                c.istep_ma.value().unwrap_or(0),
                 c.max_power_dw.unwrap_or(0),
             )
         });
@@ -162,13 +162,11 @@ pub fn record_scp(snapshot: &mut Snapshot, page: &Scp) {
         .u8(page.mode as u8)
         .u8(option(page.findings.map(|f| f.snapshot_code())));
     wire_status(&mut values, page.status);
-    scp_adapter(
-        &mut values,
-        match page.status {
-            Some(Status::Detected(Adapter::Scp(adapter))) => Some(adapter),
-            _ => None,
-        },
-    );
+    let detected = match page.status {
+        Some(Status::Detected(Adapter::Scp(adapter))) => Some(adapter),
+        _ => None,
+    };
+    scp_adapter(&mut values, detected);
     scp_adapter(&mut values, page.selection.map(|s| s.adapter()));
     let output = page.selection.map(|s| s.output());
     values
@@ -177,6 +175,14 @@ pub fn record_scp(snapshot: &mut Snapshot, page: &Scp) {
         .u8(option(page.focus.map(|f| f as u8)))
         .u8(page.active as u8);
     reading(&mut values, page.reading);
+    // Keep the decoded fields above readable by older viewers. Only the
+    // detection result can show the register replies, not the output preview.
+    values.u8(page.hold_to_rescan as u8);
+    if let Some(cap) = detected.and_then(|a| a.capabilities) {
+        values
+            .u16(firmware_core::scp::save_step(cap.vstep_mv))
+            .u16(firmware_core::scp::save_step(cap.istep_ma));
+    }
     snapshot.values(&values);
 }
 

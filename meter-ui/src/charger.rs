@@ -3,6 +3,7 @@ use firmware_core::settings::{AfcFindings, FcpFindings, QcFindings, ScpFindings}
 use qc_protocol::detect::Report;
 use qc_protocol::qc2::{Failure, Voltage};
 use qc_protocol::qc3::{MIN_MV, STEP_MV};
+use single_wire_protocols::scp::{Capabilities, Step};
 
 pub(super) fn single_wire_error(error: firmware_core::single_wire::Failure) -> Label {
     use firmware_core::single_wire::{Failure, LineFault};
@@ -86,7 +87,7 @@ pub(super) fn single_wire_error(error: firmware_core::single_wire::Failure) -> L
 /// range, the maximum current and, only when the adapter reports it, the
 /// rated power. Power is never derived from the voltage and current maxima,
 /// which need not be available together. Steps are on Charger info.
-pub(super) fn scp_range(cap: single_wire_protocols::scp::Capabilities) -> Label {
+pub(super) fn scp_range(cap: Capabilities) -> Label {
     let line = Label::new()
         .hundredths(u32::from(cap.min_mv))
         .push(b"-")
@@ -102,9 +103,42 @@ pub(super) fn scp_range(cap: single_wire_protocols::scp::Capabilities) -> Label 
     }
 }
 
+/// Keep the positive pair in its original format. For missing steps show
+/// which register answered, including either encoding of zero (Table B.19).
+pub(super) fn scp_steps(cap: Capabilities) -> Label {
+    fn step(label: Label, reply: Step, unit: &[u8]) -> Label {
+        match (reply, reply.value()) {
+            (_, Some(size)) => label.fixed(u32::from(size), 0).push(unit),
+            (Step::Nack, _) => label.push(b"NACK"),
+            (Step::Ack(0), _) => label.push(b"0x00"),
+            (Step::Ack(0x80), _) => label.push(b"0x80"),
+            _ => label.push(b"?"),
+        }
+    }
+
+    let label = Label::new().push(b"STEP: ");
+    if cap.vstep_mv.value().is_some() && cap.istep_ma.value().is_some() {
+        let volts = step(label, cap.vstep_mv, b"MV");
+        step(volts.push(b" / "), cap.istep_ma, b"MA")
+    } else {
+        let volts = step(label.push(b"V="), cap.vstep_mv, b"MV");
+        step(volts.push(b" I="), cap.istep_ma, b"MA")
+    }
+}
+
+pub(super) fn missing_scp_rating(cap: Capabilities) -> Option<&'static str> {
+    if cap.vstep_mv.value().is_none() || cap.istep_ma.value().is_none() {
+        Some("STEPS MISSING")
+    } else if cap.max_power_dw.is_none() {
+        Some("POWER MISSING")
+    } else {
+        None
+    }
+}
+
 pub fn scp_charger_lines(
     findings: Option<ScpFindings>,
-    ratings: Option<single_wire_protocols::scp::Capabilities>,
+    ratings: Option<Capabilities>,
     status: Option<firmware_core::single_wire::Status>,
 ) -> Lines {
     let mut rows = [[b' '; 24]; 8];
@@ -149,14 +183,10 @@ pub fn scp_charger_lines(
                     .hundredths(u32::from(cap.max_ma))
                     .push(b"A");
                 line(iout.as_str().as_bytes());
-                if let (Some(vstep), Some(istep)) = (cap.vstep_mv, cap.istep_ma) {
-                    let step = Label::new()
-                        .push(b"STEP: ")
-                        .fixed(u32::from(vstep), 0)
-                        .push(b"MV / ")
-                        .fixed(u32::from(istep), 0)
-                        .push(b"MA");
-                    line(step.as_str().as_bytes());
+                line(scp_steps(cap).as_str().as_bytes());
+                if let Some(reason) = missing_scp_rating(cap) {
+                    let why = Label::new().push(b"READ ONLY: ").push(reason.as_bytes());
+                    line(why.as_str().as_bytes());
                 }
                 if let Some(dw) = cap.max_power_dw {
                     let power = Label::new()
@@ -168,6 +198,7 @@ pub fn scp_charger_lines(
             } else {
                 line(b"TYPE REGISTER VERIFIED");
                 line(b"RATINGS NOT AVAILABLE");
+                line(b"READ ONLY");
             }
         }
         Some(ScpFindings::Unverified | ScpFindings::Failed(_)) => {

@@ -1,4 +1,6 @@
-use super::charger::{scp_range, single_wire_error, step_range, step_size};
+use super::charger::{
+    missing_scp_rating, scp_range, scp_steps, single_wire_error, step_range, step_size,
+};
 use super::overview::{line_volts, volts_or_blank};
 use super::pd_triggers::{output_card, range_card, selector_row, value_box};
 use super::*;
@@ -79,6 +81,8 @@ pub struct Scp {
     pub probing: bool,
     pub mode: QcMode,
     pub findings: Option<ScpFindings>,
+    /// This boot has a result. Older snapshots offered a tap instead.
+    pub hold_to_rescan: bool,
     pub status: Option<firmware_core::single_wire::Status>,
     pub selection: Option<firmware_core::scp::Selection>,
     pub focus: Option<PpsFocus>,
@@ -188,7 +192,16 @@ pub fn draw_scp<D: Target>(target: &mut D, header: &Header<'_>, scp: &Scp) {
             Some(cap) => scp_range(cap),
             None => Label::new().push(b"ratings not reported"),
         };
-        let (volts_box, amps_box) = range_card(target, "SCP RANGE", SCP_ACCENT, [lines]);
+        let steps = adapter
+            .capabilities
+            .filter(|_| scp.hold_to_rescan)
+            .map(scp_steps);
+        let (volts_box, amps_box) = range_card(
+            target,
+            "SCP RANGE",
+            SCP_ACCENT,
+            [Some(lines), steps].into_iter().flatten(),
+        );
         let (volts, amps) = match adapter.capabilities {
             Some(cap) => (
                 Label::new().hundredths(u32::from(cap.max_mv)),
@@ -203,8 +216,17 @@ pub fn draw_scp<D: Target>(target: &mut D, header: &Header<'_>, scp: &Scp) {
             single_wire_protocols::scp::Modes::HighVoltage => "HVC",
             single_wire_protocols::scp::Modes::Both => "LVC + HVC",
         };
-        output_card(target, "MODE", mode_text, ("DETECTED", GREEN));
-        hint(target, header, "< > tabs  OK rescan SCP");
+        if scp.hold_to_rescan {
+            let reason = match adapter.capabilities {
+                Some(cap) => missing_scp_rating(cap).unwrap_or("NO SAFE SETPOINT"),
+                None => "RATINGS MISSING",
+            };
+            output_card(target, "READ ONLY", mode_text, (reason, YELLOW));
+            hint(target, header, "< > tabs  HOLD OK rescan SCP");
+        } else {
+            output_card(target, "MODE", mode_text, ("DETECTED", GREEN));
+            hint(target, header, "< > tabs  OK rescan SCP");
+        }
         return;
     }
     if probing {
@@ -231,6 +253,8 @@ pub fn draw_scp<D: Target>(target: &mut D, header: &Header<'_>, scp: &Scp) {
         header,
         if probing {
             "BACK stop"
+        } else if scp.hold_to_rescan {
+            "< > tabs  HOLD OK rescan SCP"
         } else {
             "< > tabs  OK test SCP"
         },

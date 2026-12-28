@@ -70,6 +70,15 @@ timing fault, or when setting an output.
 
 ### Output control
 
+The voltage and current step registers (`0x96` and `0x97`) must both
+give positive increments. The SCP and Charger screens distinguish a checked
+`NACK` from either zero encoding (`0x00` or `0x80`). A damaged reply still
+fails the probe. Table B.14 of the approval draft gives maximum increments,
+not defaults for missing values in Table B.19. The meter does not guess.
+On a read-only result, short OK neither probes nor requests power. Hold OK
+to rescan. Older snapshots retain their original hint and cannot tell why
+a step was missing.
+
 When the charger reports complete ratings (voltage and current ranges, both
 steps and rated power), OK on the SCP page opens the setpoint: Left/Right
 change the voltage like PPS (20 mV, 100 mV held, rounded up to whole

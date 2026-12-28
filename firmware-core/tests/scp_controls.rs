@@ -7,6 +7,7 @@ use firmware_core::settings::{
     AfcFindings, FcpFindings, NextBoot, QcFindings, ScpFindings, Screen, Settings,
 };
 use qc_protocol::qc2::Failure;
+use single_wire_protocols::scp::Step;
 
 fn hold_ok(nav: &mut Navigation) -> Input {
     // A long press past the 0.5 s threshold, then release.
@@ -50,7 +51,8 @@ fn scp_is_explicit_and_repeated_attempts_ignore_old_results() {
     assert_eq!(done.qc_request(), None);
     assert_eq!(done.settings.scp_findings, Some(ScpFindings::Confirmed));
     assert_eq!(done.settings.next_boot, NextBoot::Normal);
-    let second = tap(&mut nav, OK);
+    assert_eq!(tap(&mut nav, OK).qc_request(), None);
+    let second = hold_ok(&mut nav);
     assert_ne!(first.scp_attempt, second.scp_attempt);
     nav.finish_scp(first.scp_attempt, ScpFindings::Unverified);
     assert_eq!(nav.update(0).0.page, Page::Open(Open::Scp));
@@ -59,7 +61,8 @@ fn scp_is_explicit_and_repeated_attempts_ignore_old_results() {
         nav.update(0).0.settings.scp_findings,
         Some(ScpFindings::Unverified)
     );
-    tap(&mut nav, OK);
+    assert_eq!(tap(&mut nav, OK).qc_request(), None);
+    assert_eq!(hold_ok(&mut nav).page, Page::Open(Open::Scp));
     let cancelled = tap(&mut nav, BACK);
     assert_eq!(cancelled.qc_request(), None);
     assert_eq!(cancelled.page, Page::Tabs(Tab::Scp));
@@ -152,10 +155,38 @@ fn output_adapter() -> single_wire_protocols::scp::Adapter {
             max_mv: 11_000,
             min_ma: 300,
             max_ma: 3_200,
-            vstep_mv: Some(20),
-            istep_ma: Some(50),
+            vstep_mv: Step::Ack(20),
+            istep_ma: Step::Ack(50),
             max_power_dw: Some(350),
         }),
+    }
+}
+
+// A read-only result must not turn an OK meant for the editor into
+// another line handshake, even if only one of the steps is missing.
+#[test]
+fn read_only_scp_requires_a_hold_to_rescan() {
+    for (v, i) in [
+        (Step::Ack(0), Step::Nack),
+        (Step::Ack(20), Step::Ack(0x80)),
+        (Step::Nack, Step::Ack(50)),
+    ] {
+        let mut nav = Navigation::new(Page::Tabs(Tab::Scp), Settings::default());
+        let first = tap(&mut nav, OK);
+        let mut adapter = output_adapter();
+        let cap = adapter.capabilities.as_mut().unwrap();
+        (cap.vstep_mv, cap.istep_ma) = (v, i);
+        nav.set_scp_adapter(first.scp_attempt, adapter);
+        nav.finish_scp(first.scp_attempt, ScpFindings::Confirmed);
+        let idle = tap(&mut nav, OK);
+        assert_eq!(idle.page, Page::Tabs(Tab::Scp));
+        assert_eq!(idle.scp_attempt, first.scp_attempt);
+        assert_eq!(idle.scp_selection, None);
+        assert_eq!(idle.qc_request(), None);
+        assert_eq!(idle.settings.next_boot, NextBoot::Normal);
+        let retry = hold_ok(&mut nav);
+        assert_eq!(retry.scp_attempt, first.scp_attempt.wrapping_add(1));
+        assert_eq!(retry.qc_request(), Some(QcTarget::Scp(retry.scp_attempt)));
     }
 }
 
@@ -293,7 +324,7 @@ fn scp_selection_honors_steps_power_and_platform_envelope() {
     }
     assert!(request(wide, 30_020, 1_000).is_err());
     assert!(request(wide, 9_000, 5_050).is_err());
-    wide.capabilities.as_mut().unwrap().vstep_mv = None;
+    wide.capabilities.as_mut().unwrap().vstep_mv = Step::Nack;
     assert!(Selection::new(wide).is_none());
 }
 

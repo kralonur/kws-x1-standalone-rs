@@ -1,7 +1,29 @@
-//! Standalone SCP output selection and setpoint requests.
+//! SCP rating storage, standalone output selection and setpoint requests.
 
 use crate::single_wire::{MAX_MA, MAX_MV, MIN_MV};
-use single_wire_protocols::scp::{Adapter, control::Output};
+use single_wire_protocols::scp::{Adapter, Step, control::Output};
+
+/// Settings and snapshot diagnostics use a u16 per step. Table B.19
+/// decoded sizes reach 1270 at most, so the high byte can tag a raw ACK
+/// or a NACK without reinterpreting old sizes (including unknown zero).
+const STEP_ACK: u16 = 0x8000;
+const STEP_NACK: u16 = 0x8100;
+
+pub fn save_step(step: Step) -> u16 {
+    match step {
+        Step::Ack(byte) => STEP_ACK | u16::from(byte),
+        Step::Nack => STEP_NACK,
+        Step::Decoded(size) => size,
+    }
+}
+
+pub fn load_step(code: u16) -> Step {
+    match code {
+        STEP_NACK => Step::Nack,
+        STEP_ACK..STEP_NACK => Step::Ack(code as u8),
+        size => Step::Decoded(size),
+    }
+}
 
 /// Initial current-limit preview, in mA. This is a default, not a ceiling.
 const INITIAL_MA: u16 = 1_000;
@@ -15,7 +37,7 @@ pub struct Selection {
 impl Selection {
     pub fn new(adapter: Adapter) -> Option<Self> {
         let cap = adapter.capabilities?;
-        let step = cap.vstep_mv.filter(|step| *step > 0)?;
+        let step = cap.vstep_mv.value()?;
         let minimum = cap.min_mv.max(MIN_MV);
         let start = minimum.checked_add((step - (minimum - cap.min_mv) % step) % step)?;
         for mv in (start..=cap.max_mv.min(MAX_MV)).step_by(usize::from(step)) {
@@ -46,8 +68,7 @@ impl Selection {
         let Some(cap) = self.adapter.capabilities else {
             return;
         };
-        let Some(step) = (if voltage { cap.vstep_mv } else { cap.istep_ma }).filter(|s| *s > 0)
-        else {
+        let Some(step) = (if voltage { cap.vstep_mv } else { cap.istep_ma }).value() else {
             return;
         };
         let times = amount.div_ceil(step).max(1);
@@ -95,7 +116,7 @@ impl Selection {
 
     fn at(adapter: Adapter, mv: u16, preferred_ma: u16) -> Option<Output> {
         let cap = adapter.capabilities?;
-        let step = cap.istep_ma.filter(|step| *step > 0)?;
+        let step = cap.istep_ma.value()?;
         let power_ma = u32::from(cap.max_power_dw?) * 100_000 / u32::from(mv);
         let maximum = cap
             .max_ma

@@ -2093,6 +2093,9 @@ impl Navigation {
             Page::Tabs(Tab::Scp) if !self.selectable => {
                 if input.scp_selection.is_some() {
                     (Page::Open(Open::ScpSet(PpsFocus::Voltage)), None)
+                } else if input.settings.scp_findings.is_some() {
+                    // A tap meant for the editor must not start another handshake.
+                    return None;
                 } else {
                     input.scp_attempt = input.scp_attempt.wrapping_add(1);
                     (Page::Open(Open::Scp), None)

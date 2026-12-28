@@ -19,7 +19,7 @@ use pd_message::units::Milliamps;
 use pd_message::{DataRole, Header, MAX_DATA_OBJECTS, MessageType, PowerRole, SpecRevision};
 use qc_protocol::detect::Report;
 use serde::Deserialize;
-use single_wire_protocols::scp::Capabilities;
+use single_wire_protocols::scp::{Capabilities, Step};
 
 use super::{
     CableReport, CableStatus, Canvas, Detail, EPR_CAPABLE, Entry, Level, Observation, Reading, Rp,
@@ -86,9 +86,15 @@ struct ScpRatings {
     max_mv: u16,
     min_ma: u16,
     max_ma: u16,
-    vstep_mv: Option<u16>,
-    istep_ma: Option<u16>,
+    #[serde(deserialize_with = "decoded_step")]
+    vstep_mv: Step,
+    #[serde(deserialize_with = "decoded_step")]
+    istep_ma: Step,
     max_power_dw: Option<u16>,
+}
+
+fn decoded_step<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Step, D::Error> {
+    Ok(Step::Decoded(Option::<u16>::deserialize(d)?.unwrap_or(0)))
 }
 
 #[derive(Deserialize)]

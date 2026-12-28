@@ -2,6 +2,7 @@
 //! A failed save must never become a successful repeat: restart-mode clearing
 //! relies on the result, and failed brightness saves must remain visible.
 
+use single_wire_protocols::scp::Step;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -557,8 +558,8 @@ fn standalone_results_do_not_consume_flash_records() {
             max_mv: 11_000,
             min_ma: 300,
             max_ma: 3_200,
-            vstep_mv: Some(20),
-            istep_ma: None,
+            vstep_mv: Step::Decoded(20),
+            istep_ma: Step::Decoded(0),
             max_power_dw: Some(350),
         }),
         fcp_findings: Some(FcpFindings::Absent),
@@ -995,8 +996,8 @@ fn scp_ratings_survive_reboot_but_an_incomplete_group_is_not_reported() {
         max_mv: 11_000,
         min_ma: 300,
         max_ma: 3_200,
-        vstep_mv: Some(20),
-        istep_ma: None,
+        vstep_mv: Step::Ack(0x80),
+        istep_ma: Step::Nack,
         max_power_dw: Some(350),
     };
     let mut settings = Settings {
@@ -1126,8 +1127,8 @@ fn partial_scp_ratings_write_recommits_on_revert() {
         max_mv: 11_000,
         min_ma: 300,
         max_ma: 3_200,
-        vstep_mv: Some(20),
-        istep_ma: None,
+        vstep_mv: Step::Ack(20),
+        istep_ma: Step::Nack,
         max_power_dw: Some(350),
     };
     let updated = Capabilities {

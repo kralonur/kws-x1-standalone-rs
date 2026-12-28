@@ -174,7 +174,10 @@ scratch, never using earlier measurements, ratings or setpoints.
 SCP detection is read-only: only the type registers (0x7E, legacy 0x80/0x81)
 and the rating registers (0x90–0x97, 0x9C) are read. Register writes exist
 only in the explicit output session, started by a confirmed request on the
-SCP page and never by a scan. It writes only the control, watchdog,
+SCP page and never by a scan. A zero or rejected voltage or current step
+leaves the page read-only. A short OK on that result does not start
+another probe. Saved ratings are for display, never permission to write.
+The output session writes only the control, watchdog,
 boundary and setpoint registers, keeps the charger's D+ protection bit and
 temperature protection on, reads every write back, retries only damaged or
 unanswered absolute writes (never a NACK), and ends on any mismatch,

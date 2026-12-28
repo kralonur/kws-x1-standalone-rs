@@ -503,26 +503,31 @@ fn scp_fixture_adapter() -> single_wire_protocols::scp::Adapter {
             max_mv: 11_000,
             min_ma: 1_000,
             max_ma: 3_000,
-            vstep_mv: Some(20),
-            istep_ma: Some(50),
+            vstep_mv: single_wire_protocols::scp::Step::Ack(20),
+            istep_ma: single_wire_protocols::scp::Step::Ack(50),
             max_power_dw: Some(330),
         }),
     }
 }
 
 fn scp(canvas: &mut Canvas) -> Result<()> {
+    scp_detected(canvas, scp_fixture_adapter())
+}
+
+fn scp_detected(canvas: &mut Canvas, adapter: single_wire_protocols::scp::Adapter) -> Result<()> {
     let mut strip = Vec::new();
     ui::draw_scp(
         canvas,
         &tabs(Tab::Scp, Level::Tabs, false, &mut strip),
         &ui::Scp {
             probing: false,
+            hold_to_rescan: true,
             mode: QcMode::Plain,
             findings: Some(firmware_core::settings::ScpFindings::Confirmed),
             status: Some(single_wire_drive::Status::Detected(
-                single_wire_drive::Adapter::Scp(scp_fixture_adapter()),
+                single_wire_drive::Adapter::Scp(adapter),
             )),
-            selection: firmware_core::scp::Selection::new(scp_fixture_adapter()),
+            selection: firmware_core::scp::Selection::new(adapter),
             focus: None,
             active: false,
             reading: None,
@@ -1259,6 +1264,9 @@ mod tests {
             ("probe no qc", probe_failed),
             ("probe retry", probe_retry),
             ("scp", scp),
+            ("scp read only", |canvas| {
+                scp_detected(canvas, read_only_scp())
+            }),
             ("scp output", scp_output),
             ("scp failed", |canvas| {
                 scp_failed(
@@ -1500,6 +1508,15 @@ mod tests {
         Ok(())
     }
 
+    fn read_only_scp() -> single_wire_protocols::scp::Adapter {
+        use single_wire_protocols::scp::Step;
+        let mut adapter = scp_fixture_adapter();
+        let cap = adapter.capabilities.as_mut().unwrap();
+        cap.vstep_mv = Step::Nack;
+        cap.istep_ma = Step::Ack(0x80);
+        adapter
+    }
+
     fn scp_page(canvas: &mut Canvas, page: ui::Scp) -> Result<()> {
         let mut strip = Vec::new();
         ui::draw_scp(
@@ -1520,6 +1537,7 @@ mod tests {
                 probing: false,
                 mode: QcMode::Plain,
                 findings: Some(ScpFindings::Confirmed),
+                hold_to_rescan: true,
                 status: Some(single_wire_drive::Status::Output {
                     output: single_wire_drive::Output::Scp(selection.output()),
                     applied: true,
@@ -1542,6 +1560,7 @@ mod tests {
                 probing: false,
                 mode: QcMode::Plain,
                 findings: Some(ScpFindings::Unverified),
+                hold_to_rescan: true,
                 status: Some(single_wire_drive::Status::Failed(failure)),
                 selection: None,
                 focus: None,
@@ -1558,6 +1577,7 @@ mod tests {
                 probing: true,
                 mode: QcMode::Plain,
                 findings: None,
+                hold_to_rescan: false,
                 status: Some(single_wire_drive::Status::Reading),
                 selection: None,
                 focus: None,
@@ -2127,6 +2147,16 @@ mod tests {
         assert!(text.contains("RATED V:"));
         assert!(text.contains("RATED I:"));
         assert!(!text.contains("RATINGS NOT AVAILABLE"));
+
+        // A rejected voltage step is not the same as a zero current step.
+        let rows = ui::scp_charger_lines(
+            Some(ScpFindings::Confirmed),
+            read_only_scp().capabilities,
+            None,
+        );
+        let text = String::from_utf8(rows.into_iter().flatten().collect()).unwrap();
+        assert!(text.contains("V=NACK I=0x80"));
+        assert!(text.contains("READ ONLY: STEPS MISSING"));
 
         let observation = Observation::new();
         let mut sources = Sources {

@@ -765,6 +765,7 @@ fn draw_view(
                     probing,
                     mode: latest_qc_mode(input),
                     findings: input.settings.scp_findings.or(carried_scp.findings),
+                    hold_to_rescan: input.settings.scp_findings.is_some(),
                     status: match qc_status {
                         qc_drive::Status::Scp(attempt, status) if attempt == input.scp_attempt => {
                             Some(status)

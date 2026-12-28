@@ -3,6 +3,7 @@
 //! generation: keep their scan order until a pair is established.
 
 use firmware_core::calibration::{FIELDS, Found};
+use firmware_core::scp::{load_step, save_step};
 use firmware_core::settings::{
     AfcFindings, FcpFindings, NextBoot, ScpFindings, Settings, TimerMode,
 };
@@ -28,7 +29,7 @@ const FIRST: usize = 8;
 const SEAL_TAG: u8 = 0xa0;
 const SEAL_OFFSET: usize = 4;
 /// SCP rating record: tag in bits 31..24, field index in 23..16, and
-/// the reported u16 value in 15..0 (zero for an absent optional rating).
+/// the u16 rating in 15..0 (tagged step reply, zero for unknown).
 const SCP_TAG: u32 = 0x53;
 /// A reserved field index invalidates the rating group. Bits 15..8 hold
 /// the register if known; the low byte is the failure code plus one
@@ -151,8 +152,8 @@ fn scan(base: usize, found: &mut Records) -> usize {
                         max_mv,
                         min_ma,
                         max_ma,
-                        vstep_mv: (vstep != 0).then_some(vstep),
-                        istep_ma: (istep != 0).then_some(istep),
+                        vstep_mv: load_step(vstep),
+                        istep_ma: load_step(istep),
                         max_power_dw: (power != 0).then_some(power),
                     });
                 }
@@ -462,8 +463,8 @@ impl Store {
                 cap.max_mv,
                 cap.min_ma,
                 cap.max_ma,
-                cap.vstep_mv.unwrap_or(0),
-                cap.istep_ma.unwrap_or(0),
+                save_step(cap.vstep_mv),
+                save_step(cap.istep_ma),
                 cap.max_power_dw.unwrap_or(0),
             ];
             for (field, value) in ratings.into_iter().enumerate() {

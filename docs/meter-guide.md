@@ -90,7 +90,7 @@ point the way it flows (they follow the screen rotation).
 | **AVS** | the charger's eligible SPR and EPR AVS ranges, the set voltage and the current the meter asks for at it, the live output; `ACTIVE` or `NOT APPLIED`; with PD off for QC/SCP only `LEGACY MODE` | OK, Left/Right voltage (100 mV, 500 mV held), OK requests; in `LEGACY MODE` OK switches back to PD |
 | **QC 2.0** | 5, 9, 12 and 20 V and `OFF`, unverified voltages greyed out, the status on its row; under a PD contract only `PD MODE` | OK tests the charger, then opens at 5 V with the choice open (under a PD contract it first switches the charger out of PD); Left/Right choose, OK requests and closes the choice, Back closes it; the request stays in force on other screens until `OFF` |
 | **QC 3.0** | the step range, the set voltage, VBUS, D+ and D−; under a PD contract only `PD MODE` | OK tests the charger, then starts continuous mode at 5 V (under a PD contract it first switches the charger out of PD); Left/Right move it by 0.2 V (repeats held); OK or Back closes it; the steps stay in force on other screens until `OFF` on QC 2.0 |
-| **SCP** | identification, then the set voltage and current limit, the live output; `ACTIVE`, `SETTING`, `STOPPING` or `FAILED` | OK tests adapter-type registers; after a detection with ratings, OK, Left/Right voltage (20 mV, 100 mV held), OK, current limit (50 mA, 250 mA held), OK applies; Back cancels an edit, then leaves the page with the output still in force; hold OK: stop the output, or rescan when none runs; PD must stop first |
+| **SCP** | identification, then the set voltage and current limit, the live output; `ACTIVE`, `SETTING`, `STOPPING` or `FAILED` | OK starts the first test; with complete ratings, OK, Left/Right voltage (20 mV, 100 mV held), OK, current limit (50 mA, 250 mA held), OK applies; Back cancels an edit, then leaves the page with the output still in force; hold OK: stop the output, or rescan when none runs; PD must stop first |
 | **FCP** | identification, then the voltages the charger lists and `OFF`, the status on the requested row (`WAIT`, `SETTING`, `ACTIVE`, `STOPPING`); under a PD contract only `PD MODE` | OK tests the charger, then opens the choice at the voltage in force, else the first; Left/Right choose, OK requests and closes the choice, Back closes it; the request stays in force on other screens until `OFF`; hold OK: stop the output, or rescan when none runs; PD must stop first |
 | **AFC** | identification, then 5 V, 9 V, 12 V and `OFF`, the status on the requested row; under a PD contract only `PD MODE` | as FCP |
 | **PD Session** | sink: session state, CC levels, the source's offer and the port check (a dual-role device's sink PDOs and identity). Passthrough: CC pin, Rp level and the latest PD messages | OK to scroll; hold OK: port check (drops to fixed 5 V first, PD 3.x only) |
@@ -741,10 +741,14 @@ the PPS screen; [SCP](protocols.md#scp) explains the test and the output control
 - **`OUTPUT`**: the live output, with its state on the right: `ENTERING`,
   `SETTING` (waiting for VBUS), `ACTIVE`, `STOPPING` or `FAILED`. On a
   failure the reason replaces the reading.
-- **`MAX VOLTAGE`**, **`MAX CURRENT`** and **`MODE`** (`LVC`, `HVC` or
-  `LVC + HVC`, with `DETECTED`): shown instead when the charger is found but
-  its ratings are incomplete (`ratings not reported`), so no output can be
-  set.
+- **`READ ONLY`**: the meter identified the adapter but cannot offer an
+  output setting. `MAX VOLTAGE` and `MAX CURRENT` are ratings, not requests.
+  The bottom card shows the mode (`LVC`, `HVC` or `LVC + HVC`) and why:
+  `STEPS MISSING`, `POWER MISSING`, `RATINGS MISSING` or `NO SAFE SETPOINT`.
+- **`STEP`**: when a step is missing, check `V` (voltage) and `I` (current).
+  `NACK` means the charger rejected the read; `0x00` and `0x80` are two
+  ways to report zero. Neither permits adjustment. A short OK here does
+  nothing; **hold OK** to test again.
 - **`TESTING SCP` / `adapter identification`**: the test runs.
 - **`SCP DETECTED`, `NO SCP`, `SCP NOT VERIFIED` or `SCP NOT TESTED`**: the
   result, with the reason below it (for example `TYPE NOT PROGRAMMABLE`), or
@@ -752,10 +756,10 @@ the PPS screen; [SCP](protocols.md#scp) explains the test and the output control
 - **`PD MODE` / `PD must stop before SCP detection`**: a PD contract holds
   the charger.
 - **Hint row**: `< > tabs  OK test SCP`, and `BACK stop` while it runs.
-  Once the ratings are read, `< > tabs  OK adjust  HOLD OK rescan`, then
+  With usable ratings, `< > tabs  OK adjust  HOLD OK rescan`, then
   `< > volts  OK next: current` and `< > amps  OK request` while editing,
-  and `< > tabs  OK adjust  HOLD OK stop` while an output runs; without
-  complete ratings, `< > tabs  OK rescan SCP`. In `PD MODE`,
+  and `< > tabs  OK adjust  HOLD OK stop` while an output runs. After a
+  read-only or unsuccessful test, `< > tabs  HOLD OK rescan SCP`. In `PD MODE`,
   `< > tabs  OK switch to SCP detection`.
 
 #### 12. FCP
@@ -1065,8 +1069,10 @@ and returns to Charger info without opening the trigger controls.
 Always present. `SCP DETECTED` requires
 programmable-adapter type registers with checked framing, parity and CRC,
 and a measured 5 V output. Reported low/high-voltage modes are capabilities,
-not a negotiated output or current allowance. `NO SCP` means the adapter
-type check did not identify a programmable adapter. `NOT TESTED YET` means
+not a negotiated output or current allowance. If a step is missing, the
+`STEP` row and snapshot show both [step replies](#11-scp). `?` means an
+older saved rating did not distinguish zero from rejection. `NO SCP` means
+the type check did not identify a programmable adapter. `NOT TESTED YET` means
 no result. `SCP NOT VERIFIED` means the probe was inconclusive. The reason
 stays on **Charger** across the scan restart and appears in its snapshot:
 
