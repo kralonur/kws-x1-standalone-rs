@@ -58,6 +58,23 @@ fn qc2_pill(status: Status, request: Voltage) -> Option<(Voltage, &'static str, 
     })
 }
 
+/// Draw the tab strip and, when a saved scan blocks OK, its status
+/// instead of the trigger controls.
+fn trigger_header<D: Target>(target: &mut D, header: &Header<'_>, mode: QcMode) -> bool {
+    draw_header(target, header);
+    if mode == QcMode::ScanPending {
+        notice(
+            target,
+            "SCAN PENDING",
+            "see Charger for restart status",
+            YELLOW,
+        );
+        hint(target, header, "< > tabs");
+        return false;
+    }
+    true
+}
+
 pub struct Scp {
     pub probing: bool,
     pub mode: QcMode,
@@ -80,7 +97,9 @@ pub fn draw_scp<D: Target>(target: &mut D, header: &Header<'_>, scp: &Scp) {
     if let Some(snapshot) = target.snapshot() {
         control_values::record_scp(snapshot, scp);
     }
-    draw_header(target, header);
+    if !trigger_header(target, header, mode) {
+        return;
+    }
     if mode == QcMode::Pd {
         notice(
             target,
@@ -141,7 +160,10 @@ pub fn draw_scp<D: Target>(target: &mut D, header: &Header<'_>, scp: &Scp) {
         output_card(
             target,
             "OUTPUT",
-            failure.unwrap_or_else(|| live.as_ref().map_or("--.--V  -.--A", Label::as_str)),
+            failure
+                .as_ref()
+                .or(live.as_ref())
+                .map_or("--.--V  -.--A", Label::as_str),
             (caption, color),
         );
         hint(
@@ -188,6 +210,7 @@ pub fn draw_scp<D: Target>(target: &mut D, header: &Header<'_>, scp: &Scp) {
     if probing {
         notice(target, "TESTING SCP", "adapter identification", ORANGE);
     } else {
+        let (_, failure) = wire_progress(status);
         notice(
             target,
             match findings {
@@ -196,11 +219,10 @@ pub fn draw_scp<D: Target>(target: &mut D, header: &Header<'_>, scp: &Scp) {
                 Some(ScpFindings::Absent) => "NO SCP",
                 None => "SCP NOT TESTED",
             },
-            if let Some(firmware_core::single_wire::Status::Failed(error)) = status {
-                single_wire_error(error)
-            } else {
-                "no output requested"
-            },
+            failure
+                .map(single_wire_error)
+                .as_ref()
+                .map_or("no output requested", Label::as_str),
             SCP_ACCENT,
         );
     }
@@ -394,7 +416,9 @@ fn wire_progress(
 /// and an off row, laid out as the Quick Charge 2.0 tab.
 fn draw_levels<D: Target>(target: &mut D, header: &Header<'_>, page: &Levels) {
     let text = page.text;
-    draw_header(target, header);
+    if !trigger_header(target, header, page.mode) {
+        return;
+    }
     if page.mode == QcMode::Pd {
         notice(target, "PD MODE", text.pd, GREEN);
         hint(target, header, text.switch);
@@ -405,16 +429,18 @@ fn draw_levels<D: Target>(target: &mut D, header: &Header<'_>, page: &Levels) {
         hint(target, header, "BACK stop");
         return;
     }
-    let failure = page.failure;
+    let failure = page.failure.map(single_wire_error);
     let Some(levels) = page.levels else {
         notice(
             target,
-            match failure {
+            match page.failure {
                 Some(error) if error.absent(text.protocol) => text.absent,
                 Some(_) => text.unverified,
                 None => text.untested,
             },
-            failure.map_or("no output requested", single_wire_error),
+            failure
+                .as_ref()
+                .map_or("no output requested", Label::as_str),
             text.accent,
         );
         hint(target, header, text.test);
@@ -441,9 +467,9 @@ fn draw_levels<D: Target>(target: &mut D, header: &Header<'_>, page: &Levels) {
         page.preview == Some(levels.len()),
         None,
     );
-    let hint_text = match (page.preview, failure, page.request) {
+    let hint_text = match (page.preview, &failure, page.request) {
         (Some(_), ..) => "< > choose  OK request  BACK cancel",
-        (None, Some(error), _) => single_wire_error(error),
+        (None, Some(error), _) => error.as_str(),
         (None, None, None) => "< > tabs  OK choose  HOLD OK rescan",
         (None, None, Some(_)) => "< > tabs  OK change  HOLD OK stop",
     };
@@ -475,7 +501,9 @@ pub fn draw_qc2<D: Target>(target: &mut D, header: &Header<'_>, page: &Qc2) {
     if let Some(snapshot) = target.snapshot() {
         control_values::record_qc2(snapshot, page);
     }
-    draw_header(target, header);
+    if !trigger_header(target, header, mode) {
+        return;
+    }
     if mode == QcMode::Pd {
         pd_mode(target, header);
         return;
@@ -605,7 +633,9 @@ pub fn draw_qc3<D: Target>(target: &mut D, header: &Header<'_>, page: &Qc3) {
     if let Some(snapshot) = target.snapshot() {
         control_values::record_qc3(snapshot, page);
     }
-    draw_header(target, header);
+    if !trigger_header(target, header, mode) {
+        return;
+    }
     if mode == QcMode::Pd {
         pd_mode(target, header);
         return;

@@ -4,10 +4,19 @@ use qc_protocol::detect::Report;
 use qc_protocol::qc2::{Failure, Voltage};
 use qc_protocol::qc3::{MIN_MV, STEP_MV};
 
-pub(super) fn single_wire_error(error: firmware_core::single_wire::Failure) -> &'static str {
+pub(super) fn single_wire_error(error: firmware_core::single_wire::Failure) -> Label {
     use firmware_core::single_wire::{Failure, LineFault};
     use single_wire_protocols::Error;
-    match error {
+    let mut label = Label::new();
+    if let Failure::Read { register, .. } = error {
+        let hex = b"0123456789ABCDEF";
+        label = label.push(b"0x").push(&[
+            hex[usize::from(register >> 4)],
+            hex[usize::from(register & 0xf)],
+            b' ',
+        ]);
+    }
+    let message = match error {
         Failure::Entry => "LEGACY ENTRY FAILED",
         Failure::NoShort => "D- DID NOT FOLLOW D+",
         Failure::NoRelease => "D- STAYED HIGH",
@@ -31,13 +40,26 @@ pub(super) fn single_wire_error(error: firmware_core::single_wire::Failure) -> &
         Failure::RegisterPing => "REGISTER PING TIMEOUT",
         Failure::Control(error) => match error {
             single_wire_protocols::control::ControlError::Wire(error) => {
-                single_wire_error(Failure::Wire(error))
+                return single_wire_error(Failure::Wire(error));
             }
             single_wire_protocols::control::ControlError::Request(_) => "UNSUPPORTED SETPOINT",
             single_wire_protocols::control::ControlError::Readback => "REGISTER READBACK FAILED",
             single_wire_protocols::control::ControlError::Protection => "PROTECTION / MODE LOST",
         },
-        Failure::Wire(error) => match error {
+        // Leave room for the address in the 24-column Charger rows.
+        Failure::Read {
+            error: Error::Timeout,
+            ..
+        } => "OPEN PING TIMEOUT",
+        Failure::Read {
+            error: Error::DataTimeout,
+            ..
+        } => "DATA TIMEOUT",
+        Failure::Read {
+            error: Error::Framing,
+            ..
+        } => "BAD SYNC OR PING",
+        Failure::Read { error, .. } | Failure::Wire(error) => match error {
             Error::Transport(never) => match never {},
             Error::Timing => "EDGE TIMING FAILED",
             Error::Timeout => "TRANSACTION TIMEOUT",
@@ -52,7 +74,8 @@ pub(super) fn single_wire_error(error: firmware_core::single_wire::Failure) -> &
             Error::NotScp => "TYPE NOT PROGRAMMABLE",
             Error::NotFcp => "NO FCP VOLTAGES",
         },
-    }
+    };
+    label.push(message.as_bytes())
 }
 
 /// The SCP card's one line, laid out as a PPS or AVS range: the voltage
@@ -146,16 +169,16 @@ pub fn scp_charger_lines(
         Some(ScpFindings::Unverified | ScpFindings::Failed(_)) => {
             line(b"SCP NOT VERIFIED");
             if let Some(ScpFindings::Failed(error)) = findings {
-                line(single_wire_error(error).as_bytes());
+                line(single_wire_error(error).as_str().as_bytes());
             } else if let Some(firmware_core::single_wire::Status::Failed(error)) = status {
-                line(single_wire_error(error).as_bytes());
+                line(single_wire_error(error).as_str().as_bytes());
             }
             line(b"SUPPORT NOT DETERMINED");
         }
         Some(ScpFindings::Absent) => {
             line(b"NO SCP");
             if let Some(firmware_core::single_wire::Status::Failed(error)) = status {
-                line(single_wire_error(error).as_bytes());
+                line(single_wire_error(error).as_str().as_bytes());
             }
         }
         None => {
@@ -172,6 +195,7 @@ pub fn fcp_charger_lines(
     findings: Option<FcpFindings>,
     adapter: Option<single_wire_protocols::fcp::Adapter>,
     status: Option<firmware_core::single_wire::Status>,
+    scan_pending: bool,
 ) -> Lines {
     let mut rows = [[b' '; 24]; 8];
     let mut row = 0;
@@ -221,21 +245,23 @@ pub fn fcp_charger_lines(
         Some(FcpFindings::Unverified | FcpFindings::Failed(_)) => {
             line(b"FCP NOT VERIFIED");
             if let Some(FcpFindings::Failed(error)) = findings {
-                line(single_wire_error(error).as_bytes());
+                line(single_wire_error(error).as_str().as_bytes());
             } else if let Some(failure) = failure {
-                line(failure.as_bytes());
+                line(failure.as_str().as_bytes());
             }
             line(b"SUPPORT NOT DETERMINED");
         }
         Some(FcpFindings::Absent) => {
             line(b"NO FCP");
             if let Some(failure) = failure {
-                line(failure.as_bytes());
+                line(failure.as_str().as_bytes());
             }
         }
         None => line(b"NOT TESTED YET"),
     }
-    line(b"HOLD OK: FULL RESCAN");
+    if !scan_pending {
+        line(b"HOLD OK: FULL RESCAN");
+    }
     rows
 }
 
@@ -243,6 +269,7 @@ pub fn fcp_charger_lines(
 pub fn afc_charger_lines(
     findings: Option<AfcFindings>,
     status: Option<firmware_core::single_wire::Status>,
+    scan_pending: bool,
 ) -> Lines {
     let mut rows = [[b' '; 24]; 8];
     let mut row = 0;
@@ -293,19 +320,21 @@ pub fn afc_charger_lines(
         Some(AfcFindings::Unverified) => {
             line(b"AFC NOT VERIFIED");
             if let Some(failure) = failure {
-                line(failure.as_bytes());
+                line(failure.as_str().as_bytes());
             }
             line(b"SUPPORT NOT DETERMINED");
         }
         Some(AfcFindings::Absent) => {
             line(b"NO AFC");
             if let Some(failure) = failure {
-                line(failure.as_bytes());
+                line(failure.as_str().as_bytes());
             }
         }
         None => line(b"NOT TESTED YET"),
     }
-    line(b"HOLD OK: FULL RESCAN");
+    if !scan_pending {
+        line(b"HOLD OK: FULL RESCAN");
+    }
     rows
 }
 
@@ -355,7 +384,12 @@ pub fn qc_charger_sections(findings: Option<QcFindings>) -> u32 {
 
 /// Section `section` of [`qc_charger_sections`]: what each Quick Charge
 /// version took in the last probe, or how to get one.
-pub fn qc_charger_lines(findings: Option<QcFindings>, mode: QcMode, section: u32) -> Lines {
+pub fn qc_charger_lines(
+    findings: Option<QcFindings>,
+    mode: QcMode,
+    section: u32,
+    scan_pending: bool,
+) -> Lines {
     let mut rows = [[b' '; 24]; 8];
     let mut row = 0;
     let mut line = |text: &[u8]| {
@@ -426,14 +460,18 @@ pub fn qc_charger_lines(findings: Option<QcFindings>, mode: QcMode, section: u32
         None if mode == QcMode::Pd => {
             line(b"QUICK CHARGE");
             line(b"NOT SCANNED YET");
-            line(b"HOLD OK: FULL RESCAN");
-            line(b"(QC/SCP/FCP/AFC AND PD)");
+            if !scan_pending {
+                line(b"HOLD OK: FULL RESCAN");
+                line(b"(QC/SCP/FCP/AFC AND PD)");
+            }
         }
         None => {
             line(b"QUICK CHARGE");
             line(b"NOT TESTED YET");
-            line(b"HOLD OK: FULL SCAN");
-            line(b"(QC/SCP/FCP/AFC)");
+            if !scan_pending {
+                line(b"HOLD OK: FULL SCAN");
+                line(b"(QC/SCP/FCP/AFC)");
+            }
         }
     }
     rows

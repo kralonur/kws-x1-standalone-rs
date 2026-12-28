@@ -59,6 +59,15 @@ The 23% receiver clock tolerance is not an extra allowance on pulse width.
 The receiver accounts for timestamp uncertainty, measures the clock from
 the ping and waits through the fifth bit interval at the slowest clock.
 
+If a read exhausts its retries after discovery at 0.6 V, identification can
+try one communication reset (Appendix B.3.4, Figure B.11). After checking
+VBUS and the lines, the meter waits 100 UI with D− released, checks it low,
+drives it high for 100 UI (16 ms) and low for one UI, then releases it.
+After 300 ms and fresh checks, one new discovery ping starts the first
+register again. This is not a PD reset or a voltage request. It is never
+used with raised D+, on silent discovery, for a negative answer or a local
+timing fault, or when setting an output.
+
 ### Output control
 
 When the charger reports complete ratings (voltage and current ranges, both
@@ -97,7 +106,9 @@ D− was above 0.6 V. After a register reply the raised D+ may fall to 2.5 V.
 The meter stops before sending the output request. Neither `EDGE TIMING FAILED`
 nor a register timeout proves that the charger lacks SCP. The
 Charger snapshot keeps the reason for an inconclusive SCP or FCP probe
-even after the scan restarts into PD.
+even after the scan restarts into PD. If communication fails again during
+recovery, it keeps the original read error and register address instead
+of replacing them with a later timeout.
 
 The portable detector lives in the `scp` module of `single-wire-protocols`
 in the charging-protocols workspace. Its source is selected in the root
@@ -208,6 +219,13 @@ The meter clears the saved restart once the probe finishes or is cancelled
 (or after 10 s if still pending). The current boot remains PD-silent, but a
 later plug-in starts normally.
 
+**Divider entry (experimental).** Some [automatic charging ports](https://www.ti.com/lit/ds/symlink/tps25860-q1.pdf)
+start with both data lines biased at 2.7 V before switching to a BC1.2 short
+(§10.3.17.3). Only on this passive signature (`DIVIDER 5V 2.40A`), QC
+detection and read-only SCP/FCP probes first pull D− low with D+ undriven
+for 300 ms. They then release D− and run the entire handshake. This does
+not establish what caused an interruption or guarantee uninterrupted power.
+
 **The test** (`TESTING THE CHARGER`) runs the first time Quick Charge starts
 in a boot, without a PD contract on OK, or straight after the switch out of
 PD. It holds D+ at 0.6 V until the charger releases D−, then requests Quick
@@ -276,6 +294,8 @@ charger ignores Quick Charge under a PD contract, so the meter:
 If step 1 or 3 shows **`PD RESET FAILED`**, keep the load disconnected and
 [reconnect the meter to the same port](meter-guide.md#15-charger) to resume.
 In step 3, the completed legacy results remain below the reset warning.
+While a scan restart is pending, OK cannot replace it with another scan
+or a legacy trigger. Scrolling and snapshots still work.
 A steady 5 V alone cannot distinguish a reset from an existing 5 V PD
 contract, so the meter does not start Quick Charge on that alone. A charger
 that keeps 5 V up but talks again while the meter stays silent has ended the

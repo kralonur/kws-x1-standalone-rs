@@ -977,7 +977,9 @@ charger the last part, the 5 A cable test, still needs a reconnect.
 
 Before Quick Charge, the full scan is saved but has not started. If the reset
 fails **after** the legacy tests, their results are still listed below the
-warning and only the PD part is pending.
+warning and only the PD part is pending. While the restart is pending,
+the legacy trigger tabs say `SCAN PENDING`. Holding OK again cannot
+start a new scan or replace the saved one.
 
 Disconnect any load. Save the Charger and PD Session snapshots before
 unplugging the meter. Wait for it to power off and reconnect it to the
@@ -1057,14 +1059,16 @@ stays on **Charger** across the scan restart and appears in its snapshot:
 - `D- STAYED HIGH`: the meter saw the short but did not see D− stay low.
 - `NO PING RESPONSE`: entry succeeded, but the meter never sampled D− high
   while waiting for the charger's discovery pings.
-- After discovery, these messages identify where the last register
-  attempt timed out:
-  - `REGISTER PING TIMEOUT`: no answer to a new opening ping.
+- After discovery, the hexadecimal prefix identifies the register, for
+  example `0x7E REPLY PING TIMEOUT`. A silent retry does not erase the
+  original error:
+  - `OPEN PING TIMEOUT`: no answer to a new opening ping.
   - `REPLY PING TIMEOUT`: no ping after the register command.
-  - `REGISTER DATA TIMEOUT`: the response data did not arrive in full.
+  - `DATA TIMEOUT`: the response data did not arrive in full.
   - `FINAL PING TIMEOUT`: no closing ping after the data.
-- Older scans used `FIRST EXCHANGE TIMEOUT` or `TRANSACTION TIMEOUT`
-  without distinguishing these stages.
+- Older scans may show `REGISTER PING TIMEOUT` or `REGISTER DATA TIMEOUT`
+  without an address, or `FIRST EXCHANGE TIMEOUT` or `TRANSACTION TIMEOUT`
+  without a stage.
 - `D+ LOW`, `D+ HIGH` or `D- HIGH` means a line was outside its allowed
   range. `ADC FAILED` means the meter could not read the lines.
   `BEFORE REPLY` and `AFTER REPLY` tell you whether the charger had

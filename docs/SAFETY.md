@@ -129,8 +129,15 @@ early entry failure. If the initial short was seen but D− did not stay low, th
 releases both lines. It waits for the line driver to report idle and for 10 s of silent
 boot uptime (nCapsCount × maximum tTypeCSendSourceCap). This is not proof
 that PD offers have stopped. The retry requires a new default VBUS reading
-and the complete handshake; no D+/D− threshold or drive interval changes.
-A second failure in the same boot is final. Output requests are never retried.
+and the complete handshake. A second failure in the same boot is final.
+Output requests are never retried by this entry path.
+
+On a passive 2.7 V / 2.7 V divider signature only, QC detection and read-only
+SCP/FCP probes first pull D− low with D+ undriven. This experimental step
+allows 300 ms for a fresh VBUS average. Missing line data, D− above 0.6 V
+or VBUS missing or outside 4.5–5.5 V aborts it. The meter then releases D−
+as it starts the normal handshake. The pull-down cannot count toward either
+the initial short or the charger's release of D−.
 
 In a PD-silent boot, a power loss before the result repeats the test. The scan's Quick
 Charge stage and a standalone test start at most six times in a row. The sixth start
@@ -171,9 +178,17 @@ After a register reply the raised level may drop to 2.5 V: 2.56 V was
 measured in a working SCP session. The 0.5 V minimum at the lower level
 never changes. The meter yields between discovery attempts and rechecks
 VBUS and both lines. A valid discovery ping opens the first read in that
-same checked step. A failed electrical check takes precedence over earlier
-timeouts. Register retries stay at the same D+ level, use fresh opening
-pings and never restart discovery.
+same checked step. Register retries use fresh opening pings at that level.
+
+Only after a valid discovery reply and exhausted read retries may identification
+try **one** communication reset. It rechecks default VBUS and both lines, waits
+16 ms with D− released, samples it low, then drives it high for 16 ms and low
+for 160 µs before release. D+ must stay at the 0.6 V setting: raising both
+lines could request 20 V. After at least 300 ms and fresh voltage and line
+checks, one new ping can start identification from scratch. No reset on
+silent discovery, local timing failure, a negative reply or an output request.
+A failed check stops transmission even if the screen retains the original
+register error. A VBUS failure takes priority.
 
 This AFC path performs no register reads: detection sends the 5 V request, which a
 charger already at its default output keeps, and VBUS must still be at 5 V
@@ -320,9 +335,11 @@ in the charger's receptacle (Rp on both CCs at startup) and the boot runs the
 user-started 5 A cable test is SOP' reception on. The test is the last part
 of the full scan (a long OK on the charger page, above) and ends with Back on
 the charger page. Entering the scan and ending the test, the meter saves the
-next boot's mode, ends the session at its idle contract (the stop path, held
-1 s), and sends Hard Reset Signaling (`pd_trial::restart`): the charger cycles VBUS and VCONN and starts over as at
-attach, and the checked transition-to-default follows. Releasing Rd did not
+next boot's mode, ends the session at its idle contract and sends Hard Reset
+Signaling (`pd_trial::restart`). An explicit restart skips the manual Back
+hold (1 s), not the EPR exit, quiet-link or voltage checks. The charger
+cycles VBUS and VCONN and starts over as at attach, and the checked
+transition-to-default follows. Releasing Rd did not
 make the charger detach, so it is not used. The test runs only on a boot
 after a power-up (no reset cause flag other than power-on, reset pin or
 multiple), once its mode was cleared and read back before any task starts;

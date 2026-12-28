@@ -226,7 +226,7 @@ fn control(
     }
 }
 
-/// Back or a restart ends the session, once held or pending for [`STOP_HOLD`].
+/// Only manual Back needs a hold; a restart is already confirmed.
 fn end_requested() -> Option<End> {
     if restart_requested() {
         Some(End::Restart)
@@ -420,6 +420,7 @@ async fn session(observation: &mut pd::Observation, setup: Setup) -> Outcome {
                 shared.stop();
             }
             match end_requested() {
+                Some(End::Restart) => ending = Some(End::Restart),
                 None => held_since = None,
                 wanted if now >= *held_since.get_or_insert(now) + STOP_HOLD => ending = wanted,
                 Some(_) => {}

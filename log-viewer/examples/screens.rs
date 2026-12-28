@@ -601,6 +601,7 @@ fn charger_scp(canvas: &mut Canvas) -> Result<()> {
                 )),
                 Some(fcp_fixture_adapter()?),
                 None,
+                false,
             ),
         ],
         0,
@@ -648,6 +649,7 @@ fn detail<const W: usize>(
         &mut sections.into_iter(),
         top,
         true,
+        false,
     );
 }
 
@@ -663,7 +665,7 @@ fn pd_detail(canvas: &mut Canvas, observation: Observation, passthrough: bool) {
             .map(pd::widen)
             .chain(
                 (0..pd::port_sections(&observation))
-                    .map(|section| pd::port_lines(&observation, section)),
+                    .map(|section| pd::port_lines(&observation, section, false)),
             ),
         0,
     );
@@ -722,7 +724,7 @@ fn scanned_port() -> Result<Observation> {
 fn port_check(canvas: &mut Canvas, heading: &str) -> Result<()> {
     let observation = scanned_port()?;
     let sections: Vec<_> = (0..pd::port_sections(&observation))
-        .map(|section| pd::port_lines(&observation, section))
+        .map(|section| pd::port_lines(&observation, section, false))
         .collect();
     let top = shown_rows(&sections)
         .position(|row| row.starts_with(heading))
@@ -785,17 +787,17 @@ fn charger_sections(observation: Observation, findings: Settings) -> Vec<[[u8; 2
     let offer = partner.min(pd::CAPABILITY_SECTIONS);
     let qc = findings.qc_findings;
     (0..offer)
-        .map(|section| pd::partner_lines(&observation, section))
+        .map(|section| pd::partner_lines(&observation, section, false))
         .chain(
             (0..ui::qc_charger_sections(qc))
-                .map(|section| ui::qc_charger_lines(qc, QcMode::Pd, section)),
+                .map(|section| ui::qc_charger_lines(qc, QcMode::Pd, section, false)),
         )
         .chain([
             ui::scp_charger_lines(findings.scp_findings, findings.scp_ratings, None),
-            ui::fcp_charger_lines(findings.fcp_findings, None, None),
-            ui::afc_charger_lines(findings.afc_findings, None),
+            ui::fcp_charger_lines(findings.fcp_findings, None, None, false),
+            ui::afc_charger_lines(findings.afc_findings, None, false),
         ])
-        .chain((offer..partner).map(|section| pd::partner_lines(&observation, section)))
+        .chain((offer..partner).map(|section| pd::partner_lines(&observation, section, false)))
         .collect()
 }
 
@@ -1169,20 +1171,29 @@ mod tests {
     // pictures would silently disagree with the screen.
     #[test]
     fn snapshot_redraws_the_page_pixel_for_pixel() {
+        check_detail_redraw(Level::Page, true, false);
+        // A pending restart hides the scan footer even with scrollable results.
+        check_detail_redraw(Level::Tabs, false, true);
+    }
+
+    fn check_detail_redraw(level: Level, scrolling: bool, scan_pending: bool) {
         let observation = five_volt_session();
         let (page, top) = (Detail::Charger, 2);
         let mut shown = Canvas::new();
         let mut snapshot = Box::new(Snapshot::EMPTY);
-        snapshot.start(page as u8, SCROLLING | 2 << 2, top, 7, "test");
+        let flags = (u8::from(scrolling) * SCROLLING)
+            | ((level as u8) << firmware_core::snapshot::LEVEL_SHIFT);
+        snapshot.start(page as u8, flags, top, 7, "test");
         shown.1 = Some(snapshot);
         let mut strip = Vec::new();
         ui::draw_detail(
             &mut shown,
-            &tabs(Tab::detail(page), Level::Page, false, &mut strip),
+            &tabs(Tab::detail(page), level, false, &mut strip),
             page,
             &mut charger_sections(observation, Settings::default()).into_iter(),
             top,
-            true,
+            scrolling,
+            scan_pending,
         );
         let snapshot = shown.1.take().unwrap();
         let raw: Vec<u8> = snapshot.chunks(256).flatten().copied().collect();
@@ -1238,7 +1249,10 @@ mod tests {
             ("qc2 already in range", qc2_in_range),
             ("qc2 choosing", qc2_choosing),
             ("qc2 no dcp", qc2_failed),
-            ("qc2 pd mode", qc2_pd_mode),
+            ("qc2 pd mode", |canvas| qc2_mode(canvas, QcMode::Pd)),
+            ("qc2 pending scan", |canvas| {
+                qc2_mode(canvas, QcMode::ScanPending)
+            }),
             ("qc3", qc3),
             ("qc3 untested", qc3_untested),
             ("probe", probe),
@@ -1250,6 +1264,15 @@ mod tests {
                 scp_failed(
                     canvas,
                     single_wire_drive::Failure::Wire(single_wire_protocols::Error::Crc),
+                )
+            }),
+            ("scp failed read", |canvas| {
+                scp_failed(
+                    canvas,
+                    single_wire_drive::Failure::Wire(
+                        single_wire_protocols::Error::ReplyPingTimeout,
+                    )
+                    .at_register(0x7e),
                 )
             }),
             ("scp no ping", |canvas| {
@@ -1376,13 +1399,13 @@ mod tests {
         )
     }
 
-    fn qc2_pd_mode(canvas: &mut Canvas) -> Result<()> {
+    fn qc2_mode(canvas: &mut Canvas, mode: QcMode) -> Result<()> {
         qc2_page(
             canvas,
             Qc2 {
                 preview: None,
                 request: None,
-                mode: QcMode::Pd,
+                mode,
                 status: QcStatus::Off,
                 qc: QcOffer::default(),
             },
@@ -1666,7 +1689,11 @@ mod tests {
     fn port_text(observation: Observation) -> String {
         String::from_utf8(
             (0..pd::port_sections(&observation))
-                .flat_map(|section| pd::port_lines(&observation, section).into_iter().flatten())
+                .flat_map(|section| {
+                    pd::port_lines(&observation, section, false)
+                        .into_iter()
+                        .flatten()
+                })
                 .collect(),
         )
         .unwrap()
@@ -1878,7 +1905,7 @@ mod tests {
                 vbus_pre_mv,
                 ..SprObservation::pending()
             });
-            let row = pd::partner_lines(&observation, 0)[1];
+            let row = pd::partner_lines(&observation, 0, false)[1];
             assert_eq!(str::from_utf8(&row).unwrap().trim_end(), expected);
             assert!(pd::lines(&observation)[5].starts_with(b"ERR:0002"));
             observation.pc13_high = Some(false);
@@ -1921,7 +1948,7 @@ mod tests {
         observation.phase = Phase::NoCapabilities;
         assert_eq!(pd::partner_sections(&observation), 5);
         for section in pd::CAPABILITY_SECTIONS..pd::CAPABILITY_SECTIONS + 3 {
-            let rows = pd::partner_lines(&observation, section);
+            let rows = pd::partner_lines(&observation, section, false);
             let text = String::from_utf8(rows.into_iter().flatten().collect()).unwrap();
             assert!(text.contains("CHARGER MUST SUPPORT PD"));
             assert!(!text.contains("WAITING"));
@@ -1972,8 +1999,11 @@ mod tests {
             sources.qc = QcStatus::Afc(1, status);
             assert!(!matches!(identify(&sources), ui::Protocol::Afc { .. }));
         }
-        let rows =
-            ui::afc_charger_lines(Some(firmware_core::settings::AfcFindings::Detected), None);
+        let rows = ui::afc_charger_lines(
+            Some(firmware_core::settings::AfcFindings::Detected),
+            None,
+            false,
+        );
         let text = String::from_utf8(rows.into_iter().flatten().collect()).unwrap();
         assert!(text.contains("AFC DETECTED"));
         assert!(text.contains("5V EXCHANGE CHECKED"));
@@ -1989,6 +2019,7 @@ mod tests {
                 restore_failed: true,
             })),
             None,
+            false,
         );
         let text = String::from_utf8(rows.into_iter().flatten().collect()).unwrap();
         assert!(text.contains("9V: NOT VERIFIED"));
@@ -2002,6 +2033,7 @@ mod tests {
                 ..ScanReport::default()
             })),
             None,
+            false,
         );
         let text = String::from_utf8(rows.into_iter().flatten().collect()).unwrap();
         assert!(text.contains("UNPLUG AND RECONNECT"));
@@ -2018,6 +2050,7 @@ mod tests {
             Some(firmware_core::settings::QcFindings::Detected(report)),
             ui::QcMode::Pd,
             0,
+            false,
         );
         assert!(rows[1].starts_with(b"VERIFIED UP TO 9V"));
         assert!(rows[4].starts_with(b"12V  NO"));
@@ -2034,6 +2067,7 @@ mod tests {
             Some(firmware_core::settings::QcFindings::Detected(report)),
             ui::QcMode::Pd,
             0,
+            false,
         );
         assert!(rows[1].starts_with(b"ENTRY OK, 9V UNVERIFIED"));
         assert!(rows[3].starts_with(b"9V   NO"));
@@ -2049,12 +2083,25 @@ mod tests {
         let scp = ui::scp_charger_lines(Some(ScpFindings::failed(Failure::NoShort)), None, None);
         assert!(scp[1].starts_with(b"SCP NOT VERIFIED"));
         assert!(scp[2].starts_with(b"D- DID NOT FOLLOW D+"));
-        let fcp = ui::fcp_charger_lines(Some(FcpFindings::failed(Failure::Silent)), None, None);
+        let fcp = ui::fcp_charger_lines(
+            Some(FcpFindings::failed(Failure::Silent)),
+            None,
+            None,
+            false,
+        );
         assert!(fcp[1].starts_with(b"FCP NOT VERIFIED"));
         assert!(fcp[2].starts_with(b"FIRST EXCHANGE TIMEOUT"));
-        let silent = ui::fcp_charger_lines(Some(FcpFindings::failed(Failure::NoPing)), None, None);
+        let silent = ui::fcp_charger_lines(
+            Some(FcpFindings::failed(Failure::NoPing)),
+            None,
+            None,
+            false,
+        );
         assert!(silent[1].starts_with(b"FCP NOT VERIFIED"));
         assert!(silent[2].starts_with(b"NO PING RESPONSE"));
+        let error = Failure::Wire(single_wire_protocols::Error::Timeout).at_register(0x30);
+        let fcp = ui::fcp_charger_lines(Some(FcpFindings::failed(error)), None, None, false);
+        assert!(fcp[2].starts_with(b"0x30 OPEN PING TIMEOUT"));
     }
 
     #[test]

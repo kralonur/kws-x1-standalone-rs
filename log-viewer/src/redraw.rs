@@ -310,9 +310,14 @@ mod values {
     }
 
     fn qc_mode(r: &mut Reader<'_>) -> Option<QcMode> {
-        [QcMode::Plain, QcMode::Pd, QcMode::Silent]
-            .get(usize::from(r.u8()?))
-            .copied()
+        [
+            QcMode::Plain,
+            QcMode::Pd,
+            QcMode::Silent,
+            QcMode::ScanPending,
+        ]
+        .get(usize::from(r.u8()?))
+        .copied()
     }
 
     fn voltage(code: u8) -> Option<Voltage> {
@@ -395,6 +400,8 @@ mod values {
             6 => WireStatus::Stopping,
             7 => WireStatus::Stopped,
             8 => WireStatus::Failed(Failure1::from_code(failure)?),
+            // For a failed read the wire code is the tag and the second byte is the address.
+            0x10..=0x1f => WireStatus::Failed(Failure1::from_code(tag)?.at_register(failure)),
             _ => return None,
         }))
     }
@@ -920,6 +927,7 @@ fn redraw_detail(saved: &Saved<'_>, page: Detail) -> Result<(Canvas, Canvas, Str
             &mut sections.iter().copied(),
             top,
             scrolling,
+            saved.flags & snapshot::SCAN_RESTART_PENDING != 0,
         );
         canvas
     };

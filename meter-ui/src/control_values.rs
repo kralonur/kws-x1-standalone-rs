@@ -59,7 +59,7 @@ fn qc_offer(values: &mut Values, qc: QcOffer) {
 /// A single-wire status as a tag and failure. The pages draw the output
 /// and adapter only from their own fields, so neither is kept.
 fn wire_status(values: &mut Values, status: Option<firmware_core::single_wire::Status>) {
-    use firmware_core::single_wire::Status;
+    use firmware_core::single_wire::{Failure, Status};
     let (tag, failure) = match status {
         None => (0, 0),
         Some(Status::Entering) => (1, 0),
@@ -68,6 +68,11 @@ fn wire_status(values: &mut Values, status: Option<firmware_core::single_wire::S
         Some(Status::Output { applied, .. }) => (4 + applied as u8, 0),
         Some(Status::Stopping) => (6, 0),
         Some(Status::Stopped | Status::AfcScanned(_)) => (7, 0),
+        // Read errors use the wire code (0x1_) as the tag so the address
+        // fits in the same two bytes without shifting the adapter fields.
+        Some(Status::Failed(failure @ Failure::Read { register, .. })) => {
+            (failure.code(), register)
+        }
         Some(Status::Failed(failure)) => (8, failure.code()),
     };
     values.u8(tag).u8(failure);

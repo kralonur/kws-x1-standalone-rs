@@ -10,6 +10,8 @@
 
 use embassy_time::Duration;
 use firmware_core::buttons::QcTarget;
+use firmware_core::dcp::{self, Dcp};
+use firmware_core::lines::LineVoltages;
 use firmware_core::qc::{FixedCheck, Probe};
 use hc32f460_hal::gpio::{Level as GpioLevel, OutputGroup, Port};
 use qc_protocol::detect::{Action, Outcome, Report};
@@ -71,6 +73,23 @@ impl DataDrive {
         self.pins.drive([dp1, dp2, dm1, dm2]);
     }
 
+    /// Some automatic DCPs start with both lines biased at 2.7 V before
+    /// switching to the BC1.2 short (TPS25860-Q1 §10.3.17.3). Experiment:
+    /// draw D− low first, leaving D+ floating. This is not short evidence.
+    pub(crate) fn stage_divider(&mut self, lines: Option<LineVoltages>) -> bool {
+        if lines.and_then(|l| dcp::read(l.dp_mv, l.dm_mv)) != Some(Dcp::Divider3) {
+            return false;
+        }
+        self.set(None, Some(Level::Low));
+        true
+    }
+
+    /// Start the *whole* handshake, releasing any divider pull-down.
+    pub(crate) fn enter(&mut self, now_ms: u64) -> Handshake {
+        self.set(Some(Level::Mid), None);
+        Handshake::start(now_ms)
+    }
+
     /// Hold D+ at `dp` and drive D− as the digital data line: low or high,
     /// or released (`None`) for the charger's replies.
     pub(crate) fn wire(&mut self, dp: WireDp, high: Option<bool>) {
@@ -112,6 +131,7 @@ impl DataDrive {
 enum State {
     Off,
     Releasing(u64),
+    Divider(u64),
     /// SCP, FCP or AFC, for this attempt.
     Wire(u8, single_wire_drive::Trigger),
     Entering(Handshake),
@@ -175,13 +195,13 @@ impl Trigger {
         }
     }
 
-    /// Move toward `target`; `None` releases D+/D−. `dm_mv` is the latest D−
-    /// measurement and `vbus_mv` the output's, `None` after a failed read.
+    /// Move toward `target`; `None` releases D+/D−. `lines` and `vbus_mv`
+    /// are the latest measurements, `None` after a failed read.
     pub fn update(
         &mut self,
         now_ms: u64,
         target: Option<QcTarget>,
-        lines: Option<crate::line_adc::LineVoltages>,
+        lines: Option<LineVoltages>,
         vbus_mv: Option<u16>,
         adc: &mut crate::line_adc::LineAdc,
     ) -> Status {
@@ -239,6 +259,7 @@ impl Trigger {
             }
         }
         let dm_mv = lines.map(|lines| lines.dm_mv);
+        let at_default = vbus_mv.is_some_and(|mv| single_wire_drive::DEFAULT_VBUS_MV.contains(&mv));
         let state = core::mem::replace(&mut self.state, State::Off);
         self.state = match (state, target) {
             (State::Off, None) => State::Off,
@@ -256,15 +277,28 @@ impl Trigger {
             // A bounded single-wire stop releases ownership even if reset
             // failed. That timeout is not evidence of 5 V: never start QC
             // on a still-raised or unmeasured output.
-            (State::Off | State::Releasing(_) | State::Wire(..), Some(_))
-                if !vbus_mv.is_some_and(|mv| single_wire_drive::DEFAULT_VBUS_MV.contains(&mv)) =>
-            {
+            (State::Off | State::Releasing(_) | State::Wire(..), Some(_)) if !at_default => {
                 self.drive.set(None, None);
                 State::Releasing(now_ms)
             }
-            (State::Off | State::Releasing(_) | State::Wire(..), Some(_)) => {
-                self.drive.set(Some(Level::Mid), None);
-                State::Entering(Handshake::start(now_ms))
+            (State::Off | State::Releasing(_) | State::Wire(..), Some(target)) => {
+                if target == QcTarget::Detect && self.drive.stage_divider(lines) {
+                    State::Divider(now_ms)
+                } else {
+                    State::Entering(self.drive.enter(now_ms))
+                }
+            }
+            // Don't count our own low as a reply. Wait for a new VBUS
+            // average before handing the lines to the ordinary handshake.
+            (State::Divider(since), Some(target)) => {
+                if !at_default || dm_mv.is_none_or(|mv| mv > single_wire_drive::IDLE_MAX_MV) {
+                    self.drive.set(None, None);
+                    State::Failed(Failure::NotDcp, target)
+                } else if now_ms.saturating_sub(since) < crate::ina226::DEFAULT_SETTLE_MS {
+                    State::Divider(since)
+                } else {
+                    State::Entering(self.drive.enter(now_ms))
+                }
             }
             (State::Entering(handshake), Some(target)) => match dm_mv {
                 // A failed scan waits for the next one.
@@ -359,7 +393,7 @@ impl Trigger {
         };
         match &mut self.state {
             State::Off => Status::Off,
-            State::Entering(_) | State::Releasing(_) => Status::Entering,
+            State::Divider(_) | State::Entering(_) | State::Releasing(_) => Status::Entering,
             State::Wire(attempt, trigger) => Status::wire(
                 trigger.protocol(),
                 *attempt,

@@ -30,8 +30,9 @@ const SEAL_OFFSET: usize = 4;
 /// SCP rating record: tag in bits 31..24, field index in 23..16, and
 /// the reported u16 value in 15..0 (zero for an absent optional rating).
 const SCP_TAG: u32 = 0x53;
-/// A reserved field index invalidates the rating group. Its unused low
-/// byte carries the failure code plus one (zero for an ordinary clear).
+/// A reserved field index invalidates the rating group. Bits 15..8 hold
+/// the register if known; the low byte is the failure code plus one
+/// (zero for an ordinary clear).
 const SCP_CLEAR: usize = 0xff;
 /// Four range bounds, two steps, and rated power.
 const SCP_FIELDS: usize = 7;
@@ -133,7 +134,7 @@ fn scan(base: usize, found: &mut Records) -> usize {
             if field == 0 || field == SCP_CLEAR {
                 found.scp_ratings = None;
                 found.scp_failure = if field == SCP_CLEAR && check == !word {
-                    Failure::from_saved_code(word as u8)
+                    Failure::from_saved_code(word as u16)
                 } else {
                     None
                 };

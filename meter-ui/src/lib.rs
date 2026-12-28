@@ -985,6 +985,8 @@ pub enum QcMode {
     /// This boot keeps PD silent (`NextBoot::silent`); OK on a PD tab
     /// restarts the charger into PD.
     Silent,
+    /// A saved full scan owns the next boot. No new trigger can start.
+    ScanPending,
 }
 
 /// A Quick Charge tab under a PD contract, which the charger then ignores:

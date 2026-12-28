@@ -1026,6 +1026,16 @@ pub struct Input {
 }
 
 impl Input {
+    /// A full scan saved its next boot but hasn't restarted yet. A running
+    /// silent stage can also save its successor in advance for power loss.
+    pub fn scan_restart_pending(&self) -> bool {
+        !self.scan.is_running()
+            && matches!(
+                self.settings.next_boot,
+                NextBoot::ScanQuickCharge { .. } | NextBoot::ScanPd | NextBoot::CableTest
+            )
+    }
+
     /// What the Quick Charge trigger asks of the charger now: the active scan
     /// stage, the standalone probe while shown, else the request in force.
     pub fn qc_request(self) -> Option<QcTarget> {
@@ -1521,7 +1531,11 @@ impl Navigation {
     /// reopen identification. The line driver checks live 5 V before entry.
     /// No OK event is synthesized: it could select an output or start QC.
     pub fn retry_probe(&mut self) {
-        if self.input.passthrough || self.selectable || self.input.trigger.is_some() {
+        if self.input.passthrough
+            || self.selectable
+            || self.input.trigger.is_some()
+            || self.input.scan_restart_pending()
+        {
             return;
         }
         self.input.page = match self.input.page {
@@ -1730,6 +1744,19 @@ impl Navigation {
         }
         if let Page::Settings(SettingsFocus::Calibrate(wizard)) = &mut self.input.page {
             wizard.hold_ok(self.mean);
+            return Some(None);
+        }
+        // Consume the hold so release doesn't open a probe or toggle scrolling.
+        if self.input.scan_restart_pending()
+            && (self.input.page.view().quick_charge()
+                || matches!(
+                    self.input.page.tab(),
+                    Some(Tab::Detail {
+                        page: Detail::Charger | Detail::Pd,
+                        ..
+                    })
+                ))
+        {
             return Some(None);
         }
         // Hold OK stops a running SCP output, else rescans the adapter.
@@ -1995,6 +2022,18 @@ impl Navigation {
             Page::Tabs(Tab::Graph) => (Page::Open(Open::Graph(GraphFocus::Trace)), None),
             Page::Open(Open::Graph(GraphFocus::Trace)) => {
                 (Page::Open(Open::Graph(GraphFocus::Window)), None)
+            }
+            // Neither a legacy probe nor a switch out of silent mode may
+            // replace a full scan's saved restart after a failed reset.
+            Page::Tabs(Tab::Qc2 | Tab::Qc3 | Tab::Scp | Tab::Fcp | Tab::Afc)
+                if input.scan_restart_pending() =>
+            {
+                return None;
+            }
+            Page::Tabs(Tab::Fixed | Tab::Pps | Tab::Avs)
+                if self.silent && input.scan_restart_pending() =>
+            {
+                return None;
             }
             // Quick Charge holds the charger: restart into PD, back on this tab.
             page @ Page::Tabs(tab @ (Tab::Fixed | Tab::Pps | Tab::Avs)) if self.silent => {

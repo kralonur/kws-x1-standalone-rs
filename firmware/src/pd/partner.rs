@@ -39,10 +39,10 @@ fn reports_battery(partner: &firmware_core::pd_partner::PartnerInfo) -> bool {
 /// Section `page` of [`partner_sections`]: what the Source offers, then what
 /// it said about itself in reply to the information requests (`pd_partner`).
 /// These are the Source's claims, not measurements.
-pub fn partner_lines(observation: &Observation, page: u32) -> [[u8; 24]; 8] {
+pub fn partner_lines(observation: &Observation, page: u32, scan_pending: bool) -> [[u8; 24]; 8] {
     use firmware_core::pd_partner::Answer;
     if page < CAPABILITY_SECTIONS {
-        let rows = capability_rows(observation);
+        let rows = capability_rows(observation, scan_pending);
         let mut section = [[b' '; 24]; 8];
         section.copy_from_slice(&rows[page as usize * 8..][..8]);
         return section;
@@ -228,7 +228,7 @@ const TEST_RESET_COLUMN: usize = 13;
 /// seven positions repeat the SPR offer, section 6.5.18), else the latest
 /// Source_Capabilities. A `*` marks a fixed object the answer rates above the
 /// live offer: the charger gives that current only with a 5 A cable.
-fn capability_rows(observation: &Observation) -> [[u8; 24]; 16] {
+fn capability_rows(observation: &Observation, scan_pending: bool) -> [[u8; 24]; 16] {
     use firmware_core::pd_sniff::describe_pdo;
     use firmware_core::pd_spr::EprOffer;
     let mut rows = [[b' '; 24]; 16];
@@ -300,6 +300,8 @@ fn capability_rows(observation: &Observation) -> [[u8; 24]; 16] {
         b"5A TEST DID NOT START"
     } else if let Some(notice) = super::epr_notice(spr.epr_state) {
         notice.as_bytes()
+    } else if scan_pending {
+        b""
     } else if !scanned {
         b"HOLD OK: FULL RESCAN"
     } else if !epr_capable(live[0].raw) || spr.peer_revision != Some(3) {
@@ -317,6 +319,7 @@ fn capability_rows(observation: &Observation) -> [[u8; 24]; 16] {
     // The test locks this page whether or not the plug sits in the charger.
     let follow: &[u8] = match (plug_in_charger, observation.cable_test) {
         (_, true) => b"BACK ENDS 5A CABLE TEST",
+        _ if scan_pending => b"",
         (true, false) if observation.cable_test_skipped => b"HOLD OK TO TRY AGAIN",
         _ if scanned => b"",
         (true, false) => b"ALL + 5A TEST; RESTARTS",

@@ -2,8 +2,8 @@
 //! info on success or failure, not open the QC trigger's voltage selector.
 use firmware_core::afc::{ScanReport, VoltageCheck};
 use firmware_core::buttons::{
-    BACK, DEFAULT_THRESHOLD, Detail, Input, Navigation, OK, Open, POLL_MS, Page, PdCommand, QcPage,
-    QcTarget, Tab,
+    BACK, DEFAULT_THRESHOLD, Detail, Input, LEFT, Navigation, OK, Open, POLL_MS, Page, PdCommand,
+    QcPage, QcTarget, RIGHT, Tab,
 };
 use firmware_core::charger_scan::SILENT_STARTS;
 use firmware_core::qc::Status;
@@ -550,6 +550,81 @@ fn pd_full_scan_still_restarts_into_its_pd_stage() {
             input.settings.qc_findings,
             Some(QcFindings::Detected(REPORT))
         );
+    }
+}
+
+// A failed reset can leave neither a contract nor silent mode to exclude
+// local probes. The saved boot is then the only way to finish the scan.
+#[test]
+fn stalled_full_scan_restarts_keep_their_boot_and_findings() {
+    fn tap(nav: &mut Navigation, button: u8) -> Input {
+        for raw in [button, 0] {
+            for _ in 0..DEFAULT_THRESHOLD {
+                assert_eq!(nav.update(raw).1, None);
+            }
+        }
+        nav.update(0).0
+    }
+
+    let mut before = Navigation::new(CHARGER, Settings::default());
+    before.set_selectable(true);
+    assert_eq!(hold_ok(&mut before).1, Some(PdCommand::Restart));
+    for (mut nav, next) in [
+        (before, SCAN),
+        (silent_boot(SCAN, Screen::Afc), NextBoot::ScanPd),
+        (
+            silent_boot(
+                NextBoot::ScanQuickCharge {
+                    then_cable_test: true,
+                },
+                Screen::Afc,
+            ),
+            NextBoot::CableTest,
+        ),
+    ] {
+        if next != SCAN {
+            let input = nav.update(0).0;
+            assert!(!input.scan_restart_pending());
+            assert_eq!(
+                nav.finish_afc(input.afc_attempt, AfcFindings::Detected),
+                Some(PdCommand::Restart)
+            );
+        }
+        nav.set_selectable(false);
+        nav.set_silent(false, true);
+        let saved = nav.update(0).0.settings;
+        assert_eq!(saved.next_boot, next);
+        let (input, command) = hold_ok(&mut nav);
+        assert_eq!(
+            (input.page, input.qc_request(), command),
+            (CHARGER, None, None)
+        );
+        assert_eq!(input.settings, saved);
+        assert!(matches!(
+            tap(&mut nav, OK).page,
+            Page::Open(Open::Detail { .. })
+        ));
+        assert_eq!(tap(&mut nav, OK).page, CHARGER);
+        tap(&mut nav, BACK);
+        tap(&mut nav, LEFT);
+        let mut page = tap(&mut nav, OK).page;
+        // The trigger group remembers AFC if this boot ran the last stage.
+        if page == Page::Tabs(Tab::Afc) {
+            page = tap(&mut nav, RIGHT).page;
+        }
+        assert_eq!(page, Page::Tabs(Tab::Fixed));
+        tap(&mut nav, RIGHT);
+        tap(&mut nav, RIGHT);
+        for tab in [Tab::Qc2, Tab::Qc3, Tab::Scp, Tab::Fcp, Tab::Afc] {
+            assert_eq!(tap(&mut nav, RIGHT).page, Page::Tabs(tab));
+            assert_eq!(tap(&mut nav, OK).page, Page::Tabs(tab));
+            let (input, command) = hold_ok(&mut nav);
+            assert_eq!(
+                (input.page, input.qc_request(), command),
+                (Page::Tabs(tab), None, None)
+            );
+            assert_eq!(input.settings, saved);
+        }
     }
 }
 

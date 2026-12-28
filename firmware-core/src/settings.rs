@@ -382,7 +382,8 @@ pub enum FcpFindings {
 /// none), then for a detection the top voltage in 100 mV and the rated power
 /// in 500 mW (0 for none) in bits 15..8 and 7..0, the units the adapter
 /// reports them in (`single_wire_protocols::fcp`). For an unverified probe
-/// the unused low byte holds the failure code plus one (zero on older scans).
+/// the low byte holds the failure code plus one (zero on older scans) and
+/// bits 15..8 the register address, if known.
 const FCP_RECORD_TAG: u32 = 0xfc;
 const FCP_KIND_SHIFT: u32 = 16;
 const FCP_STEP_MV: u16 = 100;
@@ -433,7 +434,7 @@ impl FcpFindings {
         Some(match word >> FCP_KIND_SHIFT & 0b11 {
             0 => None,
             1 => Some(
-                WireFailure::from_saved_code(word as u8).map_or(Self::Unverified, Self::Failed),
+                WireFailure::from_saved_code(word as u16).map_or(Self::Unverified, Self::Failed),
             ),
             2 => Some(Self::Absent),
             _ => Some(Self::Detected {

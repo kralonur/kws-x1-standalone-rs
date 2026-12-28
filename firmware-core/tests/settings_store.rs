@@ -870,6 +870,8 @@ fn scan_preserves_inconclusive_probe_reasons_only_for_this_attachment() {
         Failure::Wire(Error::ReplyPingTimeout),
         Failure::Wire(Error::DataTimeout),
         Failure::Wire(Error::FinalPingTimeout),
+        Failure::Wire(Error::ReplyPingTimeout).at_register(0x7e),
+        Failure::Wire(Error::Timeout).at_register(0x30),
     ] {
         let timeout = Settings {
             scp_findings: Some(ScpFindings::failed(failure)),

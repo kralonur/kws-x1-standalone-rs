@@ -12,7 +12,7 @@ pub enum Status {
     /// D+ and D− undriven.
     #[default]
     Off,
-    /// D+ held at 0.6 V, waiting for the charger to release D−.
+    /// Preparing a divider port or holding D+ at 0.6 V until D− is released.
     Entering,
     /// Shown instead of the handshake while the source may still be retrying PD.
     NotReady {
