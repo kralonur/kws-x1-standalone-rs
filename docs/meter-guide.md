@@ -972,6 +972,14 @@ No voltage request is restored.
 
 **`SCAN INTERRUPTED`** shows the last saved stage of a local full scan and
 the reset flags (see **System**). The flags can include earlier resets.
+The meter saves each QC checkpoint **before** changing the data lines:
+
+- `QC`: scan started (also the only QC checkpoint on older builds).
+- `QC DIVIDER`: preparing a port with both lines biased near 2.7 V.
+- `QC HANDSHAKE`: starting the entry handshake.
+- `QC REQUESTS`: entry succeeded; the voltage tests come next. This covers
+  all test voltages, not just the first request.
+
 `STAGE START VBUS` is the latest reading when that stage was saved, rounded
 to 0.1 V, **not** the voltage when the meter stopped. Missing readings, readings
 over 200 ms old or outside 4.3–5.7 V show as `-.-V`. If you see `RELEASE KEYS`,

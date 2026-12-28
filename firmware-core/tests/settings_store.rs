@@ -596,8 +596,8 @@ fn standalone_results_do_not_consume_flash_records() {
 fn local_scan_checkpoints_only_stage_starts() {
     use firmware_core::buttons::{Detail, Navigation, OK, POLL_MS, Page, Tab};
     use firmware_core::settings::{
-        AfcFindings, CheckpointStage::*, FcpFindings, NextBoot, QcFindings, ScpFindings, Screen,
-        Settings,
+        AfcFindings, CheckpointStage::*, FcpFindings, NextBoot, QcFindings, QcPhase, ScpFindings,
+        Screen, Settings,
     };
     use settings_store::Store;
 
@@ -615,34 +615,48 @@ fn local_scan_checkpoints_only_stage_starts() {
     assert_eq!(Settings::decode(marker.encode()), Some(marker));
     let mut nav = Navigation::new(Page::Tabs(Tab::detail(Detail::Charger)), baseline);
     for _ in 0..600 / POLL_MS {
-        nav.update_with_vbus(OK, || Some(5049));
+        nav.update_with_vbus(OK, None, || Some(5049));
     }
     for (stage, sample, expected) in [
-        (Qc, Some(5049), Some(5000)),
+        (Qc(QcPhase::Start), Some(5049), Some(5000)),
+        (Qc(QcPhase::Divider), None, None),
+        (Qc(QcPhase::Handshake), Some(5100), Some(5100)),
+        (Qc(QcPhase::Requests), Some(5090), Some(5100)),
         (Scp, Some(5150), Some(5200)),
         (Fcp, None, None),
         (Afc, Some(9000), None),
     ] {
-        let input = nav.update_with_vbus(0, || sample).0;
+        let phase = match stage {
+            Qc(QcPhase::Start) => None,
+            Qc(phase) => Some(phase),
+            _ => None,
+        };
+        let input = nav.update_with_vbus(0, phase, || sample).0;
         let writes = flash::WRITES.load(Ordering::Relaxed);
         assert!(store.save(input.settings));
-        assert!(store.save(nav.update_with_vbus(0, || Some(4700)).0.settings));
+        assert!(store.save(nav.update_with_vbus(0, None, || Some(4700)).0.settings));
         assert_eq!(flash::WRITES.load(Ordering::Relaxed), writes + 1);
         let (_, mut saved) = Store::open_for_boot();
         let checkpoint = saved.scan_checkpoint.unwrap();
         assert_eq!((checkpoint.stage, checkpoint.vbus_mv()), (stage, expected));
         marker.scan_checkpoint = Some(checkpoint);
         assert_eq!(saved, marker);
+        let page = Page::resume(Screen::Charger, saved.next_boot.silent());
         saved.finish_boot();
         assert_eq!(saved, baseline);
+        // No checkpoint can turn a power cut into a voltage request.
+        let mut after_reset = Navigation::new(page, saved);
+        after_reset.retry_probe();
+        assert_eq!(after_reset.update(0).0.qc_request(), None);
         match stage {
-            Qc => nav.finish_scan(QcFindings::Failed(qc_protocol::qc2::Failure::NoEntry)),
+            Qc(QcPhase::Requests) => nav.finish_scan(QcFindings::Detected(Default::default())),
+            Qc(_) => continue,
             Scp => nav.finish_scp(input.scp_attempt, ScpFindings::Confirmed),
             Fcp => nav.finish_fcp(input.fcp_attempt, FcpFindings::Absent, None),
             Afc => nav.finish_afc(input.afc_attempt, AfcFindings::Absent),
         };
     }
-    assert!(store.save(nav.update_with_vbus(0, || None).0.settings));
+    assert!(store.save(nav.update_with_vbus(0, None, || None).0.settings));
     assert_eq!(Store::open_for_boot().1, baseline);
 }
 

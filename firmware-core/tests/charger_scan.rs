@@ -117,7 +117,7 @@ fn non_pd_failure_also_returns_to_charger_and_releases_the_probe() {
 #[test]
 fn back_cancels_the_local_probe_on_the_charger_page() {
     let mut nav = local_scan();
-    let start = nav.update_with_vbus(0, || Some(5000)).0;
+    let start = nav.update_with_vbus(0, None, || Some(5000)).0;
     assert!(start.settings.scan_checkpoint.is_some());
     for _ in 0..DEFAULT_THRESHOLD {
         let (_, command) = nav.update(BACK);

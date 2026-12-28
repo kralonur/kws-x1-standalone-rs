@@ -13,9 +13,11 @@ use firmware_core::buttons::QcTarget;
 use firmware_core::dcp::{self, Dcp};
 use firmware_core::lines::LineVoltages;
 use firmware_core::qc::{FixedCheck, Probe};
+use firmware_core::settings::QcPhase;
 use firmware_core::single_wire::LineFault;
 use hc32f460_hal::gpio::{Level as GpioLevel, OutputGroup, Port};
 use qc_protocol::detect::{Action, Outcome, Report};
+use qc_protocol::lines::{self, Request};
 use qc_protocol::qc2::{Failure, Handshake, Level, Progress, REQUEST_SETTLE_MS, Session, Voltage};
 use qc_protocol::qc3::{Continuous, PULSE_US};
 
@@ -74,16 +76,16 @@ impl DataDrive {
         self.pins.drive([dp1, dp2, dm1, dm2]);
     }
 
+    pub(crate) fn divider(lines: Option<LineVoltages>) -> bool {
+        lines.and_then(|l| dcp::read(l.dp_mv, l.dm_mv)) == Some(Dcp::Divider3)
+    }
+
     /// Some automatic DCPs start with both lines biased at 2.7 V before
     /// switching to the BC1.2 short (TPS25860-Q1 §10.3.17.3). Experiment:
     /// bring both lines low so D+ cannot stay biased above VDAT(REF)
     /// during the idle interval (CHY100). This is not short evidence.
-    pub(crate) fn stage_divider(&mut self, lines: Option<LineVoltages>) -> bool {
-        if lines.and_then(|l| dcp::read(l.dp_mv, l.dm_mv)) != Some(Dcp::Divider3) {
-            return false;
-        }
+    pub(crate) fn stage_divider(&mut self) {
         self.levels((Level::Low, Level::Low));
-        true
     }
 
     /// Neither driven line may remain in or above the comparator band.
@@ -147,6 +149,8 @@ enum State {
     /// SCP, FCP or AFC, for this attempt.
     Wire(u8, single_wire_drive::Trigger),
     Entering(Handshake),
+    /// The handshake finished; hold its levels while the checkpoint is saved.
+    Ready(Session),
     Failed(Failure, QcTarget),
     Active {
         session: Session,
@@ -208,7 +212,9 @@ impl Trigger {
     }
 
     /// Move toward `target`; `None` releases D+/D−. `lines` and `vbus_mv`
-    /// are the latest measurements, `None` after a failed read.
+    /// are the latest measurements, `None` after a failed read. Only local
+    /// full scans supply a phase. On Err, leave the pins alone, record that
+    /// phase, then poll again with fresh inputs before changing the lines.
     pub fn update(
         &mut self,
         now_ms: u64,
@@ -216,7 +222,8 @@ impl Trigger {
         lines: Option<LineVoltages>,
         vbus_mv: Option<u16>,
         adc: &mut crate::line_adc::LineAdc,
-    ) -> Status {
+        phase: Option<QcPhase>,
+    ) -> Result<Status, QcPhase> {
         let wire = match target {
             Some(QcTarget::Scp(attempt)) => Some((Protocol::Scp, attempt, None)),
             Some(QcTarget::ScpOutput { attempt, mv, ma }) => {
@@ -243,7 +250,7 @@ impl Trigger {
         {
             let status = trigger.stop(now_ms, &mut self.drive, adc, vbus_mv);
             if status != single_wire_drive::Status::Stopped {
-                return Status::wire(trigger.protocol(), *attempt, status);
+                return Ok(Status::wire(trigger.protocol(), *attempt, status));
             }
             self.state = State::Releasing(now_ms);
         }
@@ -263,11 +270,11 @@ impl Trigger {
                 if matches!(target, Some(QcTarget::AfcCancel(_))) {
                     trigger.cancel_afc_scan();
                 }
-                return Status::wire(
+                return Ok(Status::wire(
                     protocol,
                     attempt,
                     trigger.update(&mut self.drive, adc, now_ms, lines, vbus_mv, request),
-                );
+                ));
             }
         }
         let dm_mv = lines.map(|lines| lines.dm_mv);
@@ -294,10 +301,23 @@ impl Trigger {
                 State::Releasing(now_ms)
             }
             (State::Off | State::Releasing(_) | State::Wire(..), Some(target)) => {
-                if target == QcTarget::Detect && self.drive.stage_divider(lines) {
-                    State::Divider(now_ms)
+                let next = if target == QcTarget::Detect && DataDrive::divider(lines) {
+                    QcPhase::Divider
                 } else {
-                    State::Entering(self.drive.enter(now_ms))
+                    QcPhase::Handshake
+                };
+                match phase {
+                    Some(QcPhase::Start) => return Err(next),
+                    // Don't switch sequences or loop on flash writes if
+                    // the passive signature changes during the save.
+                    Some(saved) if saved != next || lines.is_none() => {
+                        State::Failed(Failure::NotDcp, target)
+                    }
+                    _ if next == QcPhase::Divider => {
+                        self.drive.stage_divider();
+                        State::Divider(now_ms)
+                    }
+                    _ => State::Entering(self.drive.enter(now_ms)),
                 }
             }
             // Don't count our own low as a reply. Wait for a new VBUS
@@ -308,6 +328,9 @@ impl Trigger {
                     State::Failed(Failure::NotDcp, target)
                 } else if now_ms.saturating_sub(since) < crate::ina226::DEFAULT_SETTLE_MS {
                     State::Divider(since)
+                } else if phase == Some(QcPhase::Divider) {
+                    self.state = State::Divider(since);
+                    return Err(QcPhase::Handshake);
                 } else {
                     State::Entering(self.drive.enter(now_ms))
                 }
@@ -317,6 +340,10 @@ impl Trigger {
                 None => State::Entering(handshake),
                 Some(dm_mv) => match handshake.poll(now_ms, dm_mv) {
                     Progress::Waiting(handshake) => State::Entering(handshake),
+                    Progress::Ready(session) if phase.is_some() => {
+                        self.state = State::Ready(session);
+                        return Err(QcPhase::Requests);
+                    }
                     Progress::Ready(session) => self.begin(session, target, now_ms, vbus_mv),
                     Progress::Failed(failure) => {
                         self.drive.set(None, None);
@@ -324,6 +351,19 @@ impl Trigger {
                     }
                 },
             },
+            (State::Ready(session), Some(target)) => {
+                // Entry must still be present after the save: D+ mid, D−
+                // low, the same pair as a 5 V request in an entered session.
+                if at_default
+                    && lines.and_then(|l| lines::request(l.dp_mv, l.dm_mv))
+                        == Some(Request::Fixed(Voltage::V5))
+                {
+                    self.begin(session, target, now_ms, vbus_mv)
+                } else {
+                    self.drive.set(None, None);
+                    State::Failed(Failure::NotDcp, target)
+                }
+            }
             (State::Failed(_, last), Some(next @ QcTarget::Volts { .. })) if next != last => {
                 State::Releasing(now_ms)
             }
@@ -403,9 +443,11 @@ impl Trigger {
                 self.begin(session, target, now_ms, vbus_mv)
             }
         };
-        match &mut self.state {
+        Ok(match &mut self.state {
             State::Off => Status::Off,
-            State::Divider(_) | State::Entering(_) | State::Releasing(_) => Status::Entering,
+            State::Divider(_) | State::Entering(_) | State::Releasing(_) | State::Ready(_) => {
+                Status::Entering
+            }
             State::Wire(attempt, trigger) => Status::wire(
                 trigger.protocol(),
                 *attempt,
@@ -421,7 +463,7 @@ impl Trigger {
             State::Stepping { continuous, .. } => Status::Stepping(continuous.set_mv()),
             State::Detecting(probe) => Status::Detecting(probe.stage()),
             State::Detected(_, report) => Status::Detected(*report),
-        }
+        })
     }
 
     /// Ask the charger for `target` in an entered session. A probe needs an

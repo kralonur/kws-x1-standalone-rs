@@ -15,8 +15,8 @@ use crate::panel::Orientation;
 use crate::tasks::screen_orientation;
 use crate::{
     BUTTON_GAP_MS, BUTTON_STATE, CABLE_ASKED, DETAIL_VIEW, METER_MEAN, ORIENTATION, PD_COMMANDS,
-    QC_STATUS, SETTINGS_SAVE, WindowPeak, qc_drive, settings_store, single_wire_drive,
-    with_observation,
+    QC_PHASE, QC_PHASE_HANDLED, QC_STATUS, SETTINGS_SAVE, WindowPeak, qc_drive, settings_store,
+    single_wire_drive, with_observation,
 };
 
 /// Only an interrupted Charger scan can accept a fresh OK during startup.
@@ -203,7 +203,8 @@ pub async fn button_task(
         } else {
             raw
         };
-        let (mut input, command) = navigation.update_with_vbus(raw, || {
+        let phase = QC_PHASE.try_take();
+        let (mut input, command) = navigation.update_with_vbus(raw, phase, || {
             let (at, mv) = crate::METER_VBUS.get()?;
             // Allow one missed meter period, never a stale reading after a stall.
             mv.filter(|_| at.elapsed() <= crate::METER_READ_PERIOD * 2)
@@ -240,6 +241,11 @@ pub async fn button_task(
             SETTINGS_SAVE.send_changed(store.status());
         }
         input_sender.send_changed(input);
+        // A cancellation or failed save must also wake the line task. A
+        // failed write leaves the previous verified marker, not a retry.
+        if phase.is_some() {
+            QC_PHASE_HANDLED.signal(());
+        }
         if restart {
             // Discard any status from before withdrawing the trigger, even
             // one sent while saving settings. A cached Off may be stale.

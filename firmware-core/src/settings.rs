@@ -530,18 +530,26 @@ impl AfcFindings {
     }
 }
 
-/// The local scan's last stage started, in the two SCP bits of its marker.
+/// A local scan records these boundaries before changing the data lines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
+pub enum QcPhase {
+    Start,
+    Divider,
+    Handshake,
+    Requests,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckpointStage {
-    Qc,
+    Qc(QcPhase),
     Scp,
     Fcp,
     Afc,
 }
 
-/// Display only. Local scans never carry protocol findings across boots, so
-/// the QC detected bit marks a checkpoint and its low nibble holds VBUS.
+/// Display only. The QC detected bit selects the original four stages.
+/// With it clear, nonzero SCP bits identify the new QC phases. The low
+/// nibble of the QC field holds VBUS in both layouts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScanCheckpoint {
     pub stage: CheckpointStage,
@@ -561,6 +569,39 @@ impl ScanCheckpoint {
                 1 + ((mv - Self::MIN_MV + Self::STEP_MV / 2) / Self::STEP_MV) as u8
             });
         Self { stage, voltage }
+    }
+
+    fn encode(self) -> (u32, u32) {
+        use CheckpointStage::*;
+        let (tag, scp) = match self.stage {
+            Qc(QcPhase::Start) => (FINDINGS_DETECTED, 0),
+            Scp => (FINDINGS_DETECTED, 1),
+            Fcp => (FINDINGS_DETECTED, 2),
+            Afc => (FINDINGS_DETECTED, 3),
+            Qc(QcPhase::Divider) => (0, 1),
+            Qc(QcPhase::Handshake) => (0, 2),
+            Qc(QcPhase::Requests) => (0, 3),
+        };
+        (tag | u32::from(self.voltage), scp)
+    }
+
+    fn decode(findings: u32, scp: u32) -> Option<Self> {
+        use CheckpointStage::*;
+        let stage = if findings & FINDINGS_DETECTED != 0 {
+            [Qc(QcPhase::Start), Scp, Fcp, Afc][scp as usize]
+        } else {
+            Qc(match scp {
+                1 => QcPhase::Divider,
+                2 => QcPhase::Handshake,
+                3 => QcPhase::Requests,
+                // Pre-checkpoint markers left both fields zero.
+                _ => return None,
+            })
+        };
+        Some(Self {
+            stage,
+            voltage: (findings & !FINDINGS_DETECTED) as u8,
+        })
     }
 
     pub fn vbus_mv(self) -> Option<u16> {
@@ -753,12 +794,7 @@ impl Settings {
         };
         let (findings, scp) =
             if self.next_boot == NextBoot::LocalProbe && self.resume == Some(Screen::Charger) {
-                self.scan_checkpoint.map_or((0, 0), |checkpoint| {
-                    (
-                        FINDINGS_DETECTED | u32::from(checkpoint.voltage),
-                        checkpoint.stage as u32,
-                    )
-                })
+                self.scan_checkpoint.map_or((0, 0), ScanCheckpoint::encode)
             } else {
                 let findings = match (self.qc_findings, self.silent_starts) {
                     (None, starts @ 1..) => FINDINGS_STARTS | u32::from(starts),
@@ -796,13 +832,7 @@ impl Settings {
         let scp = word >> SCP_SHIFT & SCP_MASK;
         let (scan_checkpoint, qc_findings, silent_starts, scp_findings) =
             if next_boot == NextBoot::LocalProbe && resume == Some(Screen::Charger) {
-                use CheckpointStage::*;
-                // Pre-checkpoint local markers left both fields zero.
-                let checkpoint = (findings & FINDINGS_DETECTED != 0).then_some(ScanCheckpoint {
-                    stage: [Qc, Scp, Fcp, Afc][scp as usize],
-                    voltage: (findings & !FINDINGS_DETECTED) as u8,
-                });
-                (checkpoint, None, 0, None)
+                (ScanCheckpoint::decode(findings, scp), None, 0, None)
             } else {
                 let (qc, starts) = match findings ^ FINDINGS_STARTS {
                     starts @ 1..FINDINGS_STARTS => (None, starts as u8),

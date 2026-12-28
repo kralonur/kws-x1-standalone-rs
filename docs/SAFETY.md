@@ -153,8 +153,13 @@ The final PD/cable part asks for the EPR offer and shows the carried results.
 Without PD, a user-started test saves its tab before probing. A full scan
 always saves **Charger**, never a standalone trigger. Its marker reuses the
 otherwise empty QC/SCP fields for a diagnostic checkpoint at the start of
-each stage: one settings record per stage, not per reading. It cannot supply
-a protocol finding, authorize an output or select a stage to resume.
+each stage. During QC, the line task also waits for a save attempt before
+the optional divider pull-down, the handshake and the first probe request.
+It then reads the current request, both lines and VBUS again. The handshake
+must still show D+ mid and D− low at default VBUS before probing. There are
+at most three extra settings records, none per pulse or sample. A failed
+write can leave an earlier checkpoint. No checkpoint can supply a protocol
+finding, authorize an output or select a stage to resume.
 Completion and Back clear the marker. After power loss the meter consumes
 it before starting tasks. A warm reset or failed clear disables recovery;
 the diagnostic can still be inspected on Charger.

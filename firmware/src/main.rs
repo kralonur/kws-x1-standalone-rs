@@ -63,7 +63,7 @@ use embassy_time::{Instant, Timer};
 use embedded_graphics::pixelcolor::{Rgb565, RgbColor};
 use firmware_core::buttons as button_logic;
 use firmware_core::calibration::Mean;
-use firmware_core::settings::{NextBoot, ScpFindings};
+use firmware_core::settings::{NextBoot, QcPhase, ScpFindings};
 use hc32f460_pac::interrupt;
 use panel::Orientation;
 #[cfg(not(any(feature = "pd-boot-diagnostic", feature = "cable-log")))]
@@ -428,6 +428,10 @@ static TEMPERATURE: Latest<Option<i16>> = Latest::new();
 static ADC_REFERENCE: Latest<Option<u16>> = Latest::new();
 /// Quick Charge trigger state: `line_task` sends it, `meter_task` draws it.
 static QC_STATUS: Latest<qc_drive::Status> = Latest::new();
+/// The line task waits for the button task to process one local checkpoint
+/// and publish the updated request. Diagnostics never authorize a drive.
+static QC_PHASE: Signal<CriticalSectionRawMutex, QcPhase> = Signal::new();
+static QC_PHASE_HANDLED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 // Terminal SCP evidence must survive a fast transition back to an idle driver.
 static SCP_RESULT: Latest<(u8, single_wire_drive::Status)> = Latest::new();
 /// Every FCP status, kept after the trigger goes idle so its result shows.

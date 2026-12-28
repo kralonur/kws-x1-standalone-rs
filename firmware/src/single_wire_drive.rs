@@ -371,8 +371,9 @@ impl Run {
                 self.dp = WireDp::Mid;
                 self.malformed_ping = false;
                 self.first_fault = None;
-                if request.is_none() && self.protocol != Protocol::Afc && drive.stage_divider(lines)
+                if request.is_none() && self.protocol != Protocol::Afc && DataDrive::divider(lines)
                 {
+                    drive.stage_divider();
                     State::Divider(now_ms)
                 } else {
                     State::Entering(drive.enter(now_ms))

@@ -313,7 +313,7 @@ pub fn interrupted_scan_lines(
     flags: u16,
     release_keys: bool,
 ) -> ui::Lines {
-    use firmware_core::settings::CheckpointStage;
+    use firmware_core::settings::{CheckpointStage, QcPhase};
 
     let mut rows = [[b' '; 24]; 8];
     put(&mut rows[0], b"SCAN INTERRUPTED");
@@ -321,7 +321,10 @@ pub fn interrupted_scan_lines(
     put(
         &mut rows[1][12..],
         match checkpoint.stage {
-            CheckpointStage::Qc => b"QC",
+            CheckpointStage::Qc(QcPhase::Start) => b"QC",
+            CheckpointStage::Qc(QcPhase::Divider) => b"QC DIVIDER",
+            CheckpointStage::Qc(QcPhase::Handshake) => b"QC HANDSHAKE",
+            CheckpointStage::Qc(QcPhase::Requests) => b"QC REQUESTS",
             CheckpointStage::Scp => b"SCP",
             CheckpointStage::Fcp => b"FCP",
             CheckpointStage::Afc => b"AFC",

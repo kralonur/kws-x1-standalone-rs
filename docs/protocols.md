@@ -311,8 +311,11 @@ always needs the power cycle.
 Without PD, QC, SCP, FCP and AFC identification run directly and finish on Charger
 info, without a PD restart. If power is interrupted, the meter reopens
 Charger for a fresh long OK rather than repeating a voltage-changing scan.
-The interruption notice shows the last checkpoint, not a live reading or
-proof that the charger removed power. Save it before retrying.
+The interruption notice shows the last saved checkpoint, not a live reading
+or proof that the charger removed power. For QC, a checkpoint precedes each
+of the optional divider pull-down, entry handshake and start of voltage
+requests. It does not prove the operation finished or identify a particular
+voltage. Save a snapshot before retrying.
 
 **Disconnect the load before a Full Scan.** Quick Charge can put up to 20 V
 on the output and AFC can put up to 12 V. The SCP and FCP stages only read

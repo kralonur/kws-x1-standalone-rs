@@ -11,7 +11,7 @@ use crate::power_history::{GraphTrace, GraphWindow};
 use crate::qc;
 use crate::ripple::{Scale as RippleScale, Timebase as RippleTimebase};
 use crate::settings::{
-    AfcFindings, CheckpointStage, FcpFindings, Item, NextBoot, QcFindings, ScanCheckpoint,
+    AfcFindings, CheckpointStage, FcpFindings, Item, NextBoot, QcFindings, QcPhase, ScanCheckpoint,
     ScpFindings, Screen, Settings,
 };
 use qc_protocol::detect::Report;
@@ -1555,6 +1555,7 @@ impl Navigation {
     pub fn update_with_vbus(
         &mut self,
         raw_pressed: u8,
+        qc_phase: Option<QcPhase>,
         vbus_mv: impl FnOnce() -> Option<u32>,
     ) -> (Input, Option<PdCommand>) {
         let (_, command) = self.update(raw_pressed);
@@ -1567,7 +1568,11 @@ impl Navigation {
             } = self.input.scan
         {
             let stage = match stage {
-                ScanStage::Qc => CheckpointStage::Qc,
+                ScanStage::Qc => match (qc_phase, settings.scan_checkpoint) {
+                    (Some(phase), _) => CheckpointStage::Qc(phase),
+                    (None, Some(checkpoint)) => checkpoint.stage,
+                    (None, None) => CheckpointStage::Qc(QcPhase::Start),
+                },
                 ScanStage::Scp { .. } => CheckpointStage::Scp,
                 ScanStage::Fcp { .. } => CheckpointStage::Fcp,
                 ScanStage::Afc { .. } | ScanStage::CancellingAfc { .. } => CheckpointStage::Afc,
