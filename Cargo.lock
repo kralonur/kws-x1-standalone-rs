@@ -1129,7 +1129,7 @@ checksum = "a513e167849a384b7f9b746e517604398518590a9142f4846a32e3c2a4de7b11"
 [[package]]
 name = "pd-inspect"
 version = "0.1.0"
-source = "git+https://github.com/kralonur/embedded-charging-protocols-rs?rev=8d245e09c5fe06d661821c61a206b490d1cfe685#8d245e09c5fe06d661821c61a206b490d1cfe685"
+source = "git+https://github.com/kralonur/embedded-charging-protocols-rs?rev=f0fa1061a310b7c1bae9ac052d5604d85e2bda3f#f0fa1061a310b7c1bae9ac052d5604d85e2bda3f"
 dependencies = [
  "pd-message",
 ]
@@ -1219,7 +1219,7 @@ dependencies = [
 [[package]]
 name = "qc-protocol"
 version = "0.1.0"
-source = "git+https://github.com/kralonur/embedded-charging-protocols-rs?rev=8d245e09c5fe06d661821c61a206b490d1cfe685#8d245e09c5fe06d661821c61a206b490d1cfe685"
+source = "git+https://github.com/kralonur/embedded-charging-protocols-rs?rev=f0fa1061a310b7c1bae9ac052d5604d85e2bda3f#f0fa1061a310b7c1bae9ac052d5604d85e2bda3f"
 
 [[package]]
 name = "quick-error"
@@ -1406,7 +1406,7 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 [[package]]
 name = "single-wire-protocols"
 version = "0.1.0"
-source = "git+https://github.com/kralonur/embedded-charging-protocols-rs?rev=8d245e09c5fe06d661821c61a206b490d1cfe685#8d245e09c5fe06d661821c61a206b490d1cfe685"
+source = "git+https://github.com/kralonur/embedded-charging-protocols-rs?rev=f0fa1061a310b7c1bae9ac052d5604d85e2bda3f#f0fa1061a310b7c1bae9ac052d5604d85e2bda3f"
 dependencies = [
  "crc",
  "thiserror",
