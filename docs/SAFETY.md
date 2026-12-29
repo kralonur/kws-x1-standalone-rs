@@ -129,10 +129,30 @@ early entry failure. If the initial short was seen but D− did not stay low, th
 releases both lines. It waits for the line driver to report idle and for 10 s of silent
 boot uptime (nCapsCount × maximum tTypeCSendSourceCap). This is not proof
 that PD offers have stopped. The retry requires a new default VBUS reading
-and the complete handshake; no D+/D− threshold or drive interval changes.
-A second failure in the same boot is final. Output requests are never retried.
+and the complete handshake. A second failure in the same boot is final.
+Output requests are never retried by this entry path.
 
-A power loss before the result repeats the test in the next boot. The scan's Quick
+Only on a passive 2.7 V / 2.7 V signature, QC detection and read-only
+SCP/FCP probes prepare the divider. In a full scan without PD, QC pulls
+only D+ low and samples both lines immediately. D+ must read below 0.25 V
+(the CHY100 VDAT(REF) minimum). The meter switches D+ to 0.6 V on the
+first sample with both lines below 0.25 V, within 300 ms. It does not wait
+for another VBUS average or write a checkpoint between these levels.
+Other QC tests and SCP/FCP still pull both lines low for 300 ms and
+require both to read low throughout. Missing samples or VBUS outside
+4.5–5.5 V abort preparation. No low reading here counts as evidence of
+a short or its release.
+
+A full scan without PD releases any previous QC output and waits for
+default VBUS rather than reusing that session. The handshake starts its
+timer on the first 0.5–0.7 V pair, not on the drive command. It requires
+a match on the next sample and a sustained D− release. D+ must stay in
+that band and VBUS in the default window. After release the meter checks
+these levels and low D− for at least 310 ms (a fresh VBUS average) and
+again after saving the requests checkpoint. A failed check releases both
+lines without starting the QC voltage tests. There is no automatic QC retry.
+
+In a PD-silent boot, a power loss before the result repeats the test. The scan's Quick
 Charge stage and a standalone test start at most six times in a row. The sixth start
 saves the boot that follows it in advance, so another power loss ends them. The scan's
 SCP, FCP and AFC stages are repeated once.
@@ -140,14 +160,54 @@ SCP, FCP and AFC stages are repeated once.
 The full scan retains QC, then runs read-only SCP and FCP identification
 and checks AFC at 5 V, 9 V and 12 V. It saves the current stage and completed results
 (including available SCP ratings) for source restarts and the PD/cable boot.
-Without PD, the scan completes on Charger info in the same boot without saving
-a restart request. The final PD/cable part asks for the EPR offer and shows
-the carried results.
+The final PD/cable part asks for the EPR offer and shows the carried results.
+
+Without PD, a full scan waits for the initiating OK hold to be released
+before saving its checkpoint or starting QC. A second key cancels the
+prompt, as does a live PD offer. This keeps the original hold from
+blocking recovery if the first drive interrupts power.
+
+A user-started local test saves its tab before probing. A full scan
+always saves **Charger**, never a standalone trigger. Its marker reuses the
+otherwise empty QC/SCP fields for a diagnostic checkpoint at the start of
+each stage. During QC, the line task waits for a save attempt before the
+initial drive and before the first probe request. On a divider port it also
+saves a checkpoint after two consecutive 0.5–0.7 V pairs, so a slow
+write cannot hide the confirming sample. After each save it reads the current
+request, both lines and VBUS again. D+ must still be mid and D− low at
+default VBUS before probing. There are at most three extra settings records,
+none per pulse or sample. A failed write can leave an earlier checkpoint.
+A checkpoint cannot supply a protocol finding, authorize an output or
+resume a full scan.
+Completion and Back clear the marker. After power loss the meter consumes
+it before starting tasks. A warm reset or failed clear disables recovery;
+the diagnostic can still be inspected on Charger.
+Quick Charge, AFC and full scans require a new OK gesture after release.
+For Charger the three idle polls can complete during display initialization.
+A key held across startup still blocks input until all keys are released.
+After a local interruption the only automatic probes are read-only SCP
+and FCP identification. The meter must clear the marker first, see no key pressed
+and find a quiet sink port without PD. A reconnect can look like a power
+cut, so it starts from scratch, never using earlier measurements, ratings
+or setpoints.
+
+A standalone probe retries that protocol once. For a local full scan,
+one new identification pass requires a `QC DIVIDER` or `QC HANDSHAKE`
+checkpoint and the power-on flag alone. Before each handshake the meter
+checks for 4.5–5.5 V and both undriven data lines at or below 1 V for
+300 ms. It verifies the short and sustained release as in a local scan,
+but discards the QC session. Only a definite SCP answer leads to FCP.
+There is no divider pull-down, raised D+, communication reset, QC or AFC
+request, or new boot marker. Any key cancels the pass and must be released
+before a new hold.
 
 SCP detection is read-only: only the type registers (0x7E, legacy 0x80/0x81)
 and the rating registers (0x90–0x97, 0x9C) are read. Register writes exist
 only in the explicit output session, started by a confirmed request on the
-SCP page and never by a scan. It writes only the control, watchdog,
+SCP page and never by a scan. A zero or rejected voltage or current step
+leaves the page read-only. A short OK on that result does not start
+another probe. Saved ratings are for display, never permission to write.
+The output session writes only the control, watchdog,
 boundary and setpoint registers, keeps the charger's D+ protection bit and
 temperature protection on, reads every write back, retries only damaged or
 unanswered absolute writes (never a NACK), and ends on any mismatch,
@@ -161,10 +221,19 @@ D+ and D− idle low on each detection step that transmits. D+ must be at
 use raised D+ (2.6–3.0 V). A malformed ping prevents that change.
 After a register reply the raised level may drop to 2.5 V: 2.56 V was
 measured in a working SCP session. The 0.5 V minimum at the lower level
-never changes. The meter yields between discovery pings and rechecks
-VBUS and both lines. A failed electrical check takes precedence over
-earlier timeouts. Once a valid ping arrives, register retries stay at the
-same D+ level and never restart discovery.
+never changes. The meter yields between discovery attempts and rechecks
+VBUS and both lines. A valid discovery ping opens the first read in that
+same checked step. Register retries use fresh opening pings at that level.
+
+Only after a valid discovery reply and exhausted read retries may identification
+try **one** communication reset. It rechecks default VBUS and both lines, waits
+16 ms with D− released, samples it low, then drives it high for 16 ms and low
+for 160 µs before release. D+ must stay at the 0.6 V setting: raising both
+lines could request 20 V. After at least 300 ms and fresh voltage and line
+checks, one new ping can start identification from scratch. No reset on
+silent discovery, local timing failure, a negative reply or an output request.
+A failed check stops transmission even if the screen retains the original
+register error. A VBUS failure takes priority.
 
 This AFC path performs no register reads: detection sends the 5 V request, which a
 charger already at its default output keeps, and VBUS must still be at 5 V
@@ -201,7 +270,14 @@ restored by a drop guard before ADC conversions can resume. GPIO unlocks
 are interrupt-guarded. No other pin is reconfigured.
 
 The portable PHY uses a DWT-derived microsecond clock, not the millisecond
-Embassy tick. Transmit overruns, slow samples, invalid sync, ping, parity,
+Embassy tick. Startup explicitly sets SysTick to priority zero so it keeps
+running under the external interrupt mask. Only an SCP/FCP transmit sync
+defers the tick: two or three nominal 40 µs pulses through the edge that
+starts the next bit or ping. That interval includes any pending tick work;
+interrupts are not disabled for the whole bit, ping or transaction. A sync
+counts GPIO setup time, with a 36 µs minimum wait and a 44 µs upper guard.
+These software timings are not a measurement of the physical waveform.
+Transmit overruns, slow samples, invalid sync, ping, parity,
 CRC or ACK get up to three attempts per register, each after a 100 UI idle
 gap or a completed closing ping, then fail; every attempt releases the data
 line. A NACK is an answer and is not retried. During a released 100 UI
@@ -311,9 +387,11 @@ in the charger's receptacle (Rp on both CCs at startup) and the boot runs the
 user-started 5 A cable test is SOP' reception on. The test is the last part
 of the full scan (a long OK on the charger page, above) and ends with Back on
 the charger page. Entering the scan and ending the test, the meter saves the
-next boot's mode, ends the session at its idle contract (the stop path, held
-1 s), and sends Hard Reset Signaling (`pd_trial::restart`): the charger cycles VBUS and VCONN and starts over as at
-attach, and the checked transition-to-default follows. Releasing Rd did not
+next boot's mode, ends the session at its idle contract and sends Hard Reset
+Signaling (`pd_trial::restart`). An explicit restart skips the manual Back
+hold (1 s), not the EPR exit, quiet-link or voltage checks. The charger
+cycles VBUS and VCONN and starts over as at attach, and the checked
+transition-to-default follows. Releasing Rd did not
 make the charger detach, so it is not used. The test runs only on a boot
 after a power-up (no reset cause flag other than power-on, reset pin or
 multiple), once its mode was cleared and read back before any task starts;
@@ -390,9 +468,9 @@ an interrupted move. Normal builds do not append diagnostics.
 Settings append changed 8-byte records (a word and its complement) after
 editing. Boot reads legacy `KWST` sectors in ascending address order, ignoring
 incomplete records. Writes go after the last occupied record, never into a
-hole. Only scan continuations persist protocol findings. A silent restart
-reserves room for its cancellation, including companion records. A stale
-request without that room is ignored at boot.
+hole. Only scan continuations persist protocol findings. Both local and
+silent probe requests reserve room for their cancellation, including any
+companion records. A stale silent request without that room is ignored at boot.
 
 On rollover, prefer a blank sector, then a legacy settings sector whose
 removal leaves the same decoded settings and calibration, and finally, only

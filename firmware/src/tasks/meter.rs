@@ -5,6 +5,7 @@ use core::sync::atomic::Ordering;
 use embassy_time::{Instant, Timer};
 use firmware_core::buttons::{self as button_logic, Detail, MAX_TABS, Page, QcTarget, Tab, View};
 use firmware_core::calibration::{Average, Calibration};
+use firmware_core::charger_scan::{ChargerScan, RecoveryStatus};
 use firmware_core::dcp::Driven;
 use firmware_core::energy::{Totals, Tracker};
 use firmware_core::power_history::{self, History};
@@ -127,13 +128,20 @@ fn overview_protocol(
 
 /// How the PD side of the port stands for Quick Charge.
 #[inline(never)]
-fn latest_qc_mode() -> ui::QcMode {
+fn latest_qc_mode(input: &button_logic::Input) -> ui::QcMode {
+    if input.scan_restart_pending() {
+        return ui::QcMode::ScanPending;
+    }
     with_observation(qc_mode).unwrap_or(ui::QcMode::Plain)
 }
 
 #[inline(never)]
-fn latest_offer() -> ui::Offer {
-    pd::offer(&latest_observation())
+fn latest_offer(input: &button_logic::Input) -> ui::Offer {
+    let mut offer = pd::offer(&latest_observation());
+    if offer.quick_charge && input.scan_restart_pending() && offer.pd_notice.is_none() {
+        offer.pd_notice = Some("Scan restart pending");
+    }
+    offer
 }
 
 fn qc_mode(observation: &pd::Observation) -> ui::QcMode {
@@ -399,6 +407,7 @@ pub async fn meter_task(
             last_raw_v = raw_v;
             last_raw_i = raw_i;
             let sample = reading(raw_v, raw_i, input.settings.calibration);
+            crate::METER_VBUS.send((now, sample.map(|r| r.mv)));
             // The calibration steps take the raw readings' average.
             match (raw_v, raw_i) {
                 (Some(raw_v), Some(raw_i)) if !bus_failed() => average.add(raw_v, raw_i),
@@ -553,7 +562,7 @@ pub async fn meter_task(
             match view {
                 View::Fcp { .. } | View::Afc { .. } => {
                     // Only the PD mode is shared with the generic live data.
-                    let mode = latest_qc_mode();
+                    let mode = latest_qc_mode(&input);
                     dirty |= mode != wire_mode;
                     wire_mode = mode;
                 }
@@ -682,6 +691,10 @@ fn draw_view(
     state: &FrameState<'_>,
 ) -> Option<(Detail, ui::ListView)> {
     let input = state.input;
+    if input.scan == ChargerScan::AwaitRelease {
+        ui::draw_scan_start(canvas, header);
+        return None;
+    }
     let last_raw_v = state.last_raw_v;
     let last_raw_i = state.last_raw_i;
     let lines = state.lines;
@@ -755,8 +768,9 @@ fn draw_view(
                 header,
                 &ui::Scp {
                     probing,
-                    mode: latest_qc_mode(),
+                    mode: latest_qc_mode(input),
                     findings: input.settings.scp_findings.or(carried_scp.findings),
+                    hold_to_rescan: input.settings.scp_findings.is_some(),
                     status: match qc_status {
                         qc_drive::Status::Scp(attempt, status) if attempt == input.scp_attempt => {
                             Some(status)
@@ -819,7 +833,7 @@ fn draw_view(
             None
         }
         View::Qc2(preview) => {
-            let mode = latest_qc_mode();
+            let mode = latest_qc_mode(input);
             ui::draw_qc2(
                 canvas,
                 header,
@@ -838,7 +852,7 @@ fn draw_view(
             None
         }
         View::Qc3 { adjusting } => {
-            let mode = latest_qc_mode();
+            let mode = latest_qc_mode(input);
             ui::draw_qc3(
                 canvas,
                 header,
@@ -855,14 +869,14 @@ fn draw_view(
             None
         }
         View::Fixed { choosing } => {
-            ui::draw_fixed(canvas, header, &latest_offer(), choosing);
+            ui::draw_fixed(canvas, header, &latest_offer(input), choosing);
             None
         }
         View::Pps(focus) => {
             ui::draw_pps(
                 canvas,
                 header,
-                &latest_offer(),
+                &latest_offer(input),
                 focus,
                 reading(last_raw_v, last_raw_i, input.settings.calibration),
             );
@@ -872,7 +886,7 @@ fn draw_view(
             ui::draw_avs(
                 canvas,
                 header,
-                &latest_offer(),
+                &latest_offer(input),
                 adjusting,
                 reading(last_raw_v, last_raw_i, input.settings.calibration),
             );
@@ -921,6 +935,7 @@ fn draw_view(
             scrolling,
         } => {
             let observation = detail_observation(last_raw_v, input.settings.calibration);
+            let scan_pending = input.scan_restart_pending();
             let view = match detail {
                 Detail::Pd => ui::draw_detail(
                     canvas,
@@ -932,10 +947,11 @@ fn draw_view(
                         .map(pd::widen)
                         .chain(
                             (0..pd::port_sections(&observation))
-                                .map(|section| pd::port_lines(&observation, section)),
+                                .map(|section| pd::port_lines(&observation, section, scan_pending)),
                         ),
                     top,
                     scrolling,
+                    scan_pending,
                 ),
                 Detail::Charger => {
                     // Replace the PD sections on a reset timeout. Only a
@@ -981,6 +997,9 @@ fn draw_view(
                     } else {
                         partner + qc_sections + 3
                     };
+                    let interrupted = input.interrupted_scan.map(|checkpoint| {
+                        pd::interrupted_scan_lines(checkpoint, reset_flags(), input)
+                    });
                     let sections = warning
                         .into_iter()
                         .chain((0..count).filter(|&i| Some(i) != warning));
@@ -988,11 +1007,13 @@ fn draw_view(
                         canvas,
                         header,
                         detail,
-                        &mut sections.map(|section| {
+                        &mut interrupted.into_iter().chain(sections.map(|section| {
                             if section < offer {
-                                restart.unwrap_or_else(|| pd::partner_lines(&observation, section))
+                                restart.unwrap_or_else(|| {
+                                    pd::partner_lines(&observation, section, scan_pending)
+                                })
                             } else if section < scp_section {
-                                ui::qc_charger_lines(qc, mode, section - offer)
+                                ui::qc_charger_lines(qc, mode, section - offer, scan_pending)
                             } else if section == scp_section {
                                 ui::scp_charger_lines(
                                     scp,
@@ -1008,6 +1029,7 @@ fn draw_view(
                                     fcp_status
                                         .filter(|(attempt, _)| *attempt == input.fcp_attempt)
                                         .map(|(_, status)| status),
+                                    scan_pending,
                                 )
                             } else if section == afc_section {
                                 ui::afc_charger_lines(
@@ -1015,13 +1037,21 @@ fn draw_view(
                                     afc_status
                                         .filter(|(attempt, _)| *attempt == input.afc_attempt)
                                         .map(|(_, status)| status),
+                                    scan_pending,
                                 )
                             } else {
-                                pd::partner_lines(&observation, section - qc_sections - 3)
+                                pd::partner_lines(
+                                    &observation,
+                                    section - qc_sections - 3,
+                                    scan_pending,
+                                )
                             }
-                        }),
+                        })),
                         if before_scan { 0 } else { top },
                         scrolling,
+                        scan_pending
+                            || input.release_keys
+                            || input.recovery == RecoveryStatus::WaitingForPort,
                     )
                 }
                 Detail::Cable => ui::draw_detail(
@@ -1042,6 +1072,7 @@ fn draw_view(
                     }),
                     top,
                     scrolling,
+                    false,
                 ),
                 Detail::System => {
                     let (stack_peak, stack_size) = stack_use();
@@ -1068,7 +1099,7 @@ fn draw_view(
                     #[cfg(feature = "flash-probe")]
                     let sections = sections.chain([flash_probe::lines()]);
                     let mut sections = sections;
-                    ui::draw_detail(canvas, header, detail, &mut sections, top, scrolling)
+                    ui::draw_detail(canvas, header, detail, &mut sections, top, scrolling, false)
                 }
             };
             Some((detail, view))

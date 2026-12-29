@@ -310,9 +310,14 @@ mod values {
     }
 
     fn qc_mode(r: &mut Reader<'_>) -> Option<QcMode> {
-        [QcMode::Plain, QcMode::Pd, QcMode::Silent]
-            .get(usize::from(r.u8()?))
-            .copied()
+        [
+            QcMode::Plain,
+            QcMode::Pd,
+            QcMode::Silent,
+            QcMode::ScanPending,
+        ]
+        .get(usize::from(r.u8()?))
+        .copied()
     }
 
     fn voltage(code: u8) -> Option<Voltage> {
@@ -395,12 +400,14 @@ mod values {
             6 => WireStatus::Stopping,
             7 => WireStatus::Stopped,
             8 => WireStatus::Failed(Failure1::from_code(failure)?),
+            // For a failed read the wire code is the tag and the second byte is the address.
+            0x10..=0x1f => WireStatus::Failed(Failure1::from_code(tag)?.at_register(failure)),
             _ => return None,
         }))
     }
 
     fn scp_adapter(r: &mut Reader<'_>) -> Option<Option<single_wire_protocols::scp::Adapter>> {
-        use single_wire_protocols::scp::{Adapter, Capabilities, Modes};
+        use single_wire_protocols::scp::{Adapter, Capabilities, Modes, Step};
         let modes = option(r)?;
         let has_cap = flag(r)?;
         let nonzero = |v: u16| (v != 0).then_some(v);
@@ -409,8 +416,8 @@ mod values {
             max_mv: r.u16()?,
             min_ma: r.u16()?,
             max_ma: r.u16()?,
-            vstep_mv: nonzero(r.u16()?),
-            istep_ma: nonzero(r.u16()?),
+            vstep_mv: Step::Decoded(r.u16()?),
+            istep_ma: Step::Decoded(r.u16()?),
             max_power_dw: nonzero(r.u16()?),
         };
         let Some(modes) = modes else {
@@ -601,8 +608,7 @@ mod values {
                 let mut status_reader = *r;
                 r.u8()?;
                 r.u8()?;
-                let detected = scp_adapter(r)?;
-                let status = wire_status(&mut status_reader, detected.map(WireAdapter::Scp))?;
+                let mut detected = scp_adapter(r)?;
                 let selected = scp_adapter(r)?;
                 let (mv, ma) = (r.u16()?, r.u16()?);
                 let selection =
@@ -619,15 +625,27 @@ mod values {
                         PpsFocus::Current
                     }
                 });
+                let active = flag(r)?;
+                let reading = reading(r)?;
+                // No suffix on older snapshots: preserve their original OK
+                // hint and don't infer a NACK from a missing decoded step.
+                let hold_to_rescan = flag(r);
+                if hold_to_rescan.is_some()
+                    && let Some(cap) = detected.as_mut().and_then(|a| a.capabilities.as_mut())
+                {
+                    cap.vstep_mv = firmware_core::scp::load_step(r.u16()?);
+                    cap.istep_ma = firmware_core::scp::load_step(r.u16()?);
+                }
                 let page = ui::Scp {
                     probing,
                     mode,
                     findings,
-                    status,
+                    hold_to_rescan: hold_to_rescan.unwrap_or(false),
+                    status: wire_status(&mut status_reader, detected.map(WireAdapter::Scp))?,
                     selection,
                     focus,
-                    active: flag(r)?,
-                    reading: reading(r)?,
+                    active,
+                    reading,
                 };
                 ui::draw_scp(target, &header, &page);
             }
@@ -920,6 +938,7 @@ fn redraw_detail(saved: &Saved<'_>, page: Detail) -> Result<(Canvas, Canvas, Str
             &mut sections.iter().copied(),
             top,
             scrolling,
+            saved.flags & snapshot::SCAN_RESTART_PENDING != 0,
         );
         canvas
     };

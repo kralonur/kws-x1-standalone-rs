@@ -2,8 +2,8 @@
 //! info on success or failure, not open the QC trigger's voltage selector.
 use firmware_core::afc::{ScanReport, VoltageCheck};
 use firmware_core::buttons::{
-    BACK, DEFAULT_THRESHOLD, Detail, Input, Navigation, OK, Open, POLL_MS, Page, PdCommand, QcPage,
-    QcTarget, Tab,
+    BACK, DEFAULT_THRESHOLD, Detail, Input, LEFT, Navigation, OK, Open, POLL_MS, Page, PdCommand,
+    QcPage, QcTarget, RIGHT, Tab,
 };
 use firmware_core::charger_scan::SILENT_STARTS;
 use firmware_core::qc::Status;
@@ -15,6 +15,8 @@ use qc_protocol::detect::Report;
 use qc_protocol::qc2::Failure;
 
 const CHARGER: Page = Page::Tabs(Tab::detail(Detail::Charger));
+/// Long enough to pass the 500 ms OK hold and debounce, in milliseconds.
+const HOLD_MS: u32 = 600;
 const REPORT: Report = Report {
     v9: true,
     v12: true,
@@ -24,7 +26,6 @@ const REPORT: Report = Report {
 
 fn hold_ok(nav: &mut Navigation) -> (Input, Option<PdCommand>) {
     // The public UI's long-press gesture, including debounce and release.
-    const HOLD_MS: u32 = 600;
     let mut input = Input::default();
     let mut command = None;
     for (pressed, samples) in [(OK, HOLD_MS / POLL_MS), (0, u32::from(DEFAULT_THRESHOLD))] {
@@ -44,6 +45,46 @@ fn local_scan() -> Navigation {
     assert_eq!(input.page, Page::Open(Open::Probe(QcPage::Charger)));
     assert_eq!(input.qc_request(), Some(QcTarget::Detect));
     nav
+}
+
+// If the divider transition cuts power while OK is still down, the next
+// boot must veto recovery. Don't drive or arm a checkpoint until release.
+#[test]
+fn local_scan_waits_for_a_clean_release_before_qc() {
+    let mut nav = Navigation::new(CHARGER, Settings::default());
+    for _ in 0..HOLD_MS / POLL_MS {
+        let (input, command) = nav.update_with_vbus(OK, None, || Some(5100));
+        assert_eq!(command, None);
+        assert_eq!(input.qc_request(), None);
+        assert_eq!(input.settings.next_boot, NextBoot::Normal);
+    }
+    for key in [BACK, OK | RIGHT] {
+        let mut mixed = nav;
+        for raw in [key, 0] {
+            for _ in 0..DEFAULT_THRESHOLD {
+                assert_eq!(mixed.update(raw).0.qc_request(), None);
+            }
+        }
+    }
+    let mut cancelled = nav;
+    cancelled.set_selectable(true);
+    cancelled.set_selectable(false);
+    for _ in 0..DEFAULT_THRESHOLD {
+        assert_eq!(cancelled.update(0).0.qc_request(), None);
+    }
+    // A bounce restarts the same three-sample debounce as an ordinary tap.
+    let short_release = |nav: &mut Navigation| {
+        for _ in 1..DEFAULT_THRESHOLD {
+            assert_eq!(nav.update(0).0.qc_request(), None);
+        }
+    };
+    short_release(&mut nav);
+    assert_eq!(nav.update(OK).0.qc_request(), None);
+    short_release(&mut nav);
+    let started = nav.update_with_vbus(0, None, || Some(5100)).0;
+    assert_eq!(started.qc_request(), Some(QcTarget::Detect));
+    assert_eq!(started.settings.next_boot, NextBoot::LocalProbe);
+    assert!(started.settings.scan_checkpoint.is_some());
 }
 
 #[test]
@@ -117,6 +158,8 @@ fn non_pd_failure_also_returns_to_charger_and_releases_the_probe() {
 #[test]
 fn back_cancels_the_local_probe_on_the_charger_page() {
     let mut nav = local_scan();
+    let start = nav.update_with_vbus(0, None, || Some(5000)).0;
+    assert!(start.settings.scan_checkpoint.is_some());
     for _ in 0..DEFAULT_THRESHOLD {
         let (_, command) = nav.update(BACK);
         assert_eq!(command, None);
@@ -125,6 +168,9 @@ fn back_cancels_the_local_probe_on_the_charger_page() {
     assert_eq!(command, None);
     assert_eq!(input.page, CHARGER);
     assert_eq!(input.qc_request(), None);
+    assert_eq!(input.settings.next_boot, NextBoot::Normal);
+    assert_eq!(input.settings.resume, None);
+    assert_eq!(input.settings.scan_checkpoint, None);
 }
 
 // Canceling a rescan before AFC runs must not restore selectable adapter
@@ -551,6 +597,81 @@ fn pd_full_scan_still_restarts_into_its_pd_stage() {
     }
 }
 
+// A failed reset can leave neither a contract nor silent mode to exclude
+// local probes. The saved boot is then the only way to finish the scan.
+#[test]
+fn stalled_full_scan_restarts_keep_their_boot_and_findings() {
+    fn tap(nav: &mut Navigation, button: u8) -> Input {
+        for raw in [button, 0] {
+            for _ in 0..DEFAULT_THRESHOLD {
+                assert_eq!(nav.update(raw).1, None);
+            }
+        }
+        nav.update(0).0
+    }
+
+    let mut before = Navigation::new(CHARGER, Settings::default());
+    before.set_selectable(true);
+    assert_eq!(hold_ok(&mut before).1, Some(PdCommand::Restart));
+    for (mut nav, next) in [
+        (before, SCAN),
+        (silent_boot(SCAN, Screen::Afc), NextBoot::ScanPd),
+        (
+            silent_boot(
+                NextBoot::ScanQuickCharge {
+                    then_cable_test: true,
+                },
+                Screen::Afc,
+            ),
+            NextBoot::CableTest,
+        ),
+    ] {
+        if next != SCAN {
+            let input = nav.update(0).0;
+            assert!(!input.scan_restart_pending());
+            assert_eq!(
+                nav.finish_afc(input.afc_attempt, AfcFindings::Detected),
+                Some(PdCommand::Restart)
+            );
+        }
+        nav.set_selectable(false);
+        nav.set_silent(false, true);
+        let saved = nav.update(0).0.settings;
+        assert_eq!(saved.next_boot, next);
+        let (input, command) = hold_ok(&mut nav);
+        assert_eq!(
+            (input.page, input.qc_request(), command),
+            (CHARGER, None, None)
+        );
+        assert_eq!(input.settings, saved);
+        assert!(matches!(
+            tap(&mut nav, OK).page,
+            Page::Open(Open::Detail { .. })
+        ));
+        assert_eq!(tap(&mut nav, OK).page, CHARGER);
+        tap(&mut nav, BACK);
+        tap(&mut nav, LEFT);
+        let mut page = tap(&mut nav, OK).page;
+        // The trigger group remembers AFC if this boot ran the last stage.
+        if page == Page::Tabs(Tab::Afc) {
+            page = tap(&mut nav, RIGHT).page;
+        }
+        assert_eq!(page, Page::Tabs(Tab::Fixed));
+        tap(&mut nav, RIGHT);
+        tap(&mut nav, RIGHT);
+        for tab in [Tab::Qc2, Tab::Qc3, Tab::Scp, Tab::Fcp, Tab::Afc] {
+            assert_eq!(tap(&mut nav, RIGHT).page, Page::Tabs(tab));
+            assert_eq!(tap(&mut nav, OK).page, Page::Tabs(tab));
+            let (input, command) = hold_ok(&mut nav);
+            assert_eq!(
+                (input.page, input.qc_request(), command),
+                (Page::Tabs(tab), None, None)
+            );
+            assert_eq!(input.settings, saved);
+        }
+    }
+}
+
 // Back must wait for fresh VBUS evidence, even if cancellation races AFC entry.
 #[test]
 fn cancelling_afc_waits_for_recovery_before_restarting_pd() {
@@ -669,8 +790,8 @@ fn finished_qc_probe_clears_persisted_boot_and_allows_saving() {
 }
 
 // Regression: cancelling a silent QC probe with Back clears the persisted
-// Quick Charge boot, and a local non-PD Charger scan never persists
-// ScanQuickCharge to flash.
+// Quick Charge boot. An interrupted local scan must return to Charger
+// for confirmation, even when it lost power during the read-only stages.
 #[test]
 fn back_and_local_charger_scan_do_not_leak_persisted_qc_boots() {
     let saved = Settings {
@@ -690,22 +811,85 @@ fn back_and_local_charger_scan_do_not_leak_persisted_qc_boots() {
     assert_eq!(input.qc_request(), None);
 
     let mut local = local_scan();
+    let pending = local.update(0).0.settings.persistent();
+    assert_eq!(pending.next_boot, NextBoot::LocalProbe);
+    assert_eq!(pending.resume, Some(Screen::Charger));
+    let mut restarted = after_power_loss(&mut local);
+    restarted.retry_probe(None);
+    let idle = restarted.update(0).0;
+    assert_eq!(idle.page, CHARGER);
+    assert_eq!(idle.qc_request(), None);
+    assert_eq!(
+        hold_ok(&mut restarted).0.qc_request(),
+        Some(QcTarget::Detect)
+    );
     local.finish_probe(REPORT);
     local.finish_scan(QcFindings::Detected(REPORT));
     let scp = local.update(0).0;
     assert_eq!(scp.page, Page::Open(Open::Scp));
-    assert_eq!(scp.settings.next_boot, NextBoot::Normal);
-    assert_eq!(scp.settings.resume, None);
+    assert_eq!(scp.settings.persistent(), pending);
     local.finish_scp(scp.scp_attempt, ScpFindings::Absent);
     let fcp = local.update(0).0;
     assert_eq!(fcp.page, Page::Open(Open::Fcp));
-    assert_eq!(fcp.settings.next_boot, NextBoot::Normal);
-    assert_eq!(fcp.settings.resume, None);
+    assert_eq!(fcp.settings.persistent(), pending);
     local.finish_fcp(fcp.fcp_attempt, FcpFindings::Absent, None);
     let afc = local.update(0).0;
     assert_eq!(afc.page, Page::Open(Open::Afc));
-    assert_eq!(afc.settings.next_boot, NextBoot::Normal);
-    assert_eq!(afc.settings.resume, None);
+    assert_eq!(afc.settings.persistent(), pending);
+}
+
+// Recovery must neither re-arm itself on another power cut nor fall
+// through from FCP to the full scan's AFC voltage checks.
+#[test]
+fn interrupted_entry_only_reads_scp_and_fcp_once() {
+    use firmware_core::charger_scan::Recovery;
+    use firmware_core::settings::QcPhase;
+
+    let mut saved = local_scan()
+        .update_with_vbus(0, Some(QcPhase::Divider), || Some(5100))
+        .0
+        .settings
+        .persistent();
+    let checkpoint = saved.scan_checkpoint;
+    saved.finish_boot();
+    let mut nav = Navigation::new(CHARGER, saved);
+    nav.retry_probe(checkpoint);
+    let scp = nav.update(0).0;
+    assert_eq!(
+        scp.qc_request(),
+        Some(QcTarget::Recover(Recovery::Scp(scp.scp_attempt)))
+    );
+    assert_eq!(scp.settings.persistent(), saved);
+
+    let mut failed = nav;
+    failed.finish_scp(scp.scp_attempt, ScpFindings::Failed(WireFailure::Vbus));
+    assert_eq!(failed.update(0).0.page, CHARGER);
+    assert_eq!(failed.update(0).0.qc_request(), None);
+
+    nav.finish_scp(scp.scp_attempt, ScpFindings::Confirmed);
+    let fcp = nav.update(0).0;
+    assert_eq!(
+        fcp.qc_request(),
+        Some(QcTarget::Recover(Recovery::Fcp(fcp.fcp_attempt)))
+    );
+    assert_eq!(fcp.settings.persistent(), saved);
+    let mut cancelled = nav;
+    assert!(cancelled.cancel_recovery());
+    cancelled.finish_fcp(fcp.fcp_attempt, FcpFindings::Absent, None);
+    assert_eq!(cancelled.update(0).0.settings.fcp_findings, None);
+    assert_eq!(cancelled.update(0).0.qc_request(), None);
+
+    assert_eq!(
+        nav.finish_fcp(fcp.fcp_attempt, FcpFindings::Absent, None),
+        None
+    );
+    let done = nav.update(0).0;
+    assert_eq!(done.page, CHARGER);
+    assert_eq!(done.qc_request(), None);
+    assert_eq!(done.settings.scp_findings, Some(ScpFindings::Confirmed));
+    assert_eq!(done.settings.fcp_findings, Some(FcpFindings::Absent));
+    assert_eq!(done.settings.persistent(), saved);
+    assert_eq!(hold_ok(&mut nav).0.qc_request(), Some(QcTarget::Detect));
 }
 
 // Regression: stale attempt IDs must never advance an active scan stage or
@@ -756,6 +940,7 @@ fn cancelling_local_afc_waits_for_safe_vbus_without_restarting_pd() {
         assert_eq!(nav.update(BACK).1, None);
     }
     let cancelling = nav.update(0).0;
+    assert_eq!(cancelling.settings.next_boot, NextBoot::Normal);
     assert_eq!(
         cancelling.qc_request(),
         Some(QcTarget::AfcCancel(afc.afc_attempt))
@@ -804,5 +989,6 @@ fn pd_becoming_active_aborts_local_scan() {
     let after = nav.update(0).0;
     assert!(!after.wire_scanning());
     assert_eq!(after.qc_request(), None);
+    assert_eq!(after.settings.next_boot, NextBoot::Normal);
     assert_eq!(after.page, Page::Tabs(Tab::Scp));
 }

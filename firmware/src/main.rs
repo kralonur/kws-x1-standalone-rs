@@ -63,7 +63,7 @@ use embassy_time::{Instant, Timer};
 use embedded_graphics::pixelcolor::{Rgb565, RgbColor};
 use firmware_core::buttons as button_logic;
 use firmware_core::calibration::Mean;
-use firmware_core::settings::{NextBoot, ScpFindings};
+use firmware_core::settings::{NextBoot, QcPhase, ScpFindings};
 use hc32f460_pac::interrupt;
 use panel::Orientation;
 #[cfg(not(any(feature = "pd-boot-diagnostic", feature = "cable-log")))]
@@ -428,6 +428,10 @@ static TEMPERATURE: Latest<Option<i16>> = Latest::new();
 static ADC_REFERENCE: Latest<Option<u16>> = Latest::new();
 /// Quick Charge trigger state: `line_task` sends it, `meter_task` draws it.
 static QC_STATUS: Latest<qc_drive::Status> = Latest::new();
+/// The line task waits for the button task to process one local checkpoint
+/// and publish the updated request. Diagnostics never authorize a drive.
+static QC_PHASE: Signal<CriticalSectionRawMutex, QcPhase> = Signal::new();
+static QC_PHASE_HANDLED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 // Terminal SCP evidence must survive a fast transition back to an idle driver.
 static SCP_RESULT: Latest<(u8, single_wire_drive::Status)> = Latest::new();
 /// Every FCP status, kept after the trigger goes idle so its result shows.
@@ -437,6 +441,8 @@ static AFC_RESULT: Latest<(u8, single_wire_drive::Status)> = Latest::new();
 /// The meter's averaged raw reading: `meter_task` sends it, the button task
 /// hands it to the calibration steps.
 static METER_MEAN: Latest<Option<Mean>> = Latest::new();
+/// Calibrated VBUS for passive scan diagnostics only, never a drive gate.
+static METER_VBUS: Latest<(Instant, Option<u32>)> = Latest::new();
 /// Ripple captures: acquisition task publishes, display task consumes.
 static RIPPLE: Latest<Option<firmware_core::ripple::Reading>> = Latest::new();
 
@@ -492,6 +498,9 @@ const RIPPLE_DMA_EVENTS: [(u16, hc32f460_hal::intc::Line); 2] = [
     ),
     (ripple::DMA_UNIT.error_event().id(), line(41)),
 ];
+/// Highest hardware priority: the 1 ms tick must run even while the wire
+/// transport masks external interrupts with BASEPRI.
+const SYSTICK_PRIORITY: u8 = 0;
 /// NVIC priorities (lower is more urgent). Both stay below SysTick (0), so
 /// timing never starves; bus and tilt wakes rank ahead of the PD alert.
 const BUS_PRIORITY: u8 = 8;
@@ -665,11 +674,11 @@ const PULSE_MS: u64 = 500;
 const METER_TICK_MS: u64 = 10;
 /// INA226 read pace; a deadline, so a slow frame never queues extra reads.
 const METER_READ_PERIOD: embassy_time::Duration = embassy_time::Duration::from_millis(100);
-/// Line task pace while SCP enters, writes, refreshes or stops. Chosen:
-/// each step may block for one ~30 ms SCP transaction, and this gap lets
-/// the display and buttons run between them. VBUS still updates only every
-/// INA226 conversion (64 averages of 1.1 ms bus + shunt, about 141 ms).
-const SCP_STEP_PERIOD: embassy_time::Duration = embassy_time::Duration::from_millis(20);
+/// Line task pace while waiting for D− to fall on a divider port or
+/// stepping a single-wire transaction. Leave time for display and button
+/// tasks between reads (or ~30 ms transactions). VBUS still updates only
+/// every INA226 conversion (64 averages of 1.1 ms bus + shunt, about 141 ms).
+const FAST_LINE_PERIOD: embassy_time::Duration = embassy_time::Duration::from_millis(20);
 /// How long D− stays unwatched after an edge storm. Chosen: noise that
 /// persists then costs one millisecond of interrupts per second.
 const STORM_BACKOFF: embassy_time::Duration = embassy_time::Duration::from_secs(1);
@@ -744,7 +753,13 @@ async fn main(spawner: Spawner) {
             cortex_m::asm::wfi();
         }
     };
+    // SAFETY: startup has exclusive access before enabling interrupts.
+    // Replace any inherited priority before the HAL starts the timer.
     unsafe {
+        cortex_m::Peripherals::steal().SCB.set_priority(
+            cortex_m::peripheral::scb::SystemHandler::SysTick,
+            SYSTICK_PRIORITY,
+        );
         hc32f460_hal::init(clocks);
     }
     unsafe {
@@ -760,11 +775,11 @@ async fn main(spawner: Spawner) {
             InputPin::new_pull_up(Port::C, 14),
         ]
     };
-    let logger_boot = button_inputs
+    let boot_keys = button_inputs
         .iter()
         .enumerate()
-        .fold(0, |mask, (i, pin)| mask | (u8::from(pin.is_low()) << i))
-        == button_logic::LOG_CHORD;
+        .fold(0, |mask, (i, pin)| mask | (u8::from(pin.is_low()) << i));
+    let logger_boot = boot_keys == button_logic::LOG_CHORD;
     #[cfg(any(feature = "pd-boot-diagnostic", feature = "cable-log"))]
     if !logger_boot {
         flash_log::start();
@@ -785,13 +800,16 @@ async fn main(spawner: Spawner) {
     // token is always free (`SpawnError::Busy` needs a second instance).
     const ONE_SPAWN: &str = "each task is spawned once into its one-slot pool";
 
-    // A restart (`PdCommand::Restart`) left the mode of this boot and the
+    // A restart or pending local probe left the mode of this boot and the
     // screen it opens on in the saved settings. What only this boot needed
     // and the carried Quick Charge result are cleared here, before any task:
     // the flash write masks interrupts, which must not happen in the PD
     // session's start window, when the charger asks the cable question.
     let requested = settings.next_boot;
     let resume = settings.resume;
+    // Keep the checkpoint separate from findings. A warm reset can show
+    // it on Charger but cannot open a recovery page or start identification.
+    let interrupted_scan = settings.scan_checkpoint;
     // A normal new attachment must not inherit another charger's results.
     // Carry evidence only through explicit scan continuations.
     let scan = matches!(
@@ -822,6 +840,13 @@ async fn main(spawner: Spawner) {
     // The silent modes stay until left: a charger may restart the meter
     // before it gives up on PD.
     let powered_up = reset_flags() & RESET_WITHOUT_POWER_LOSS == 0;
+    // Consume a local probe before any task can retry it. If the clear
+    // failed or this was a warm reset, don't open even a confirmation tab.
+    let resume = if requested == NextBoot::LocalProbe && !(powered_up && cleared) {
+        None
+    } else {
+        resume
+    };
     let boot = match requested {
         NextBoot::CableTest if !(powered_up && cleared) => NextBoot::Normal,
         NextBoot::ScanPd if !cleared => NextBoot::Normal,
@@ -830,6 +855,7 @@ async fn main(spawner: Spawner) {
     let cable_test_skipped = requested == NextBoot::CableTest && boot != NextBoot::CableTest;
 
     let backlight_pwm;
+    let release_keys;
     let line_adc;
     let mut ripple_adc;
     let qc_trigger;
@@ -981,7 +1007,21 @@ async fn main(spawner: Spawner) {
             );
         }
         backlight_pwm = backlight.0;
-        if !panel::init(backlight.1).await {
+        // Count idle samples during the panel's sleep-out, before the
+        // first visible prompt. A fresh press needn't wait another debounce.
+        let (ready, gate) = embassy_futures::join::join(
+            panel::init(backlight.1),
+            tasks::buttons::startup_release(&button_inputs, requested, resume),
+        )
+        .await;
+        // A key already down at power-up vetoes automatic identification
+        // even if it was released before the panel started.
+        release_keys = if requested == NextBoot::LocalProbe && boot_keys != 0 {
+            button_logic::DEFAULT_THRESHOLD
+        } else {
+            gate
+        };
+        if !ready {
             // Backlight is already on, so a lit blank screen means the panel
             // sequence failed; a dark screen means we failed before this point.
             loop {
@@ -1019,7 +1059,15 @@ async fn main(spawner: Spawner) {
     spawner.spawn(tasks::lines::line_task(line_adc, qc_trigger).expect(ONE_SPAWN));
     spawner.spawn(ripple::run(ripple_adc, clocks.pclk[2]).expect(ONE_SPAWN));
     spawner.spawn(
-        tasks::buttons::button_task(button_inputs, store, settings, requested, resume)
-            .expect(ONE_SPAWN),
+        tasks::buttons::button_task(
+            button_inputs,
+            store,
+            settings,
+            requested,
+            resume,
+            interrupted_scan,
+            release_keys,
+        )
+        .expect(ONE_SPAWN),
     );
 }

@@ -2,11 +2,14 @@
 //!
 //! A scan probes legacy protocols in fixed order (`QC → SCP → FCP → AFC`) and
 //! runs in one of two modes:
-//! - [`ScanMode::Local`]: non-PD charger, stays in RAM in the current boot and
-//!   never writes `NextBoot::ScanQuickCharge` to flash.
+//! - [`ScanMode::Local`]: non-PD charger, keeps all stages in RAM. Navigation
+//!   saves Charger and a checkpoint, never permission to repeat a full scan.
 //! - [`ScanMode::Persisted`]: PD-capable charger, runs in a PD-silent boot and
 //!   persists its stage in `Settings::resume` so a source reset resumes it,
 //!   then restarts into `ScanPd` or `CableTest` once AFC confirms safe 5 V.
+//!
+//! A separate [`Recovery`] starts identification from scratch and can never
+//! advance to either voltage test or arm a restart.
 //!
 //! All stage transitions, stale-attempt guards, Back cancellation (including
 //! waiting for AFC's 5 V restoration check), and passthrough/PD aborts live
@@ -73,11 +76,38 @@ pub enum AfcOutcome {
     Finished { keep_adapter: bool, restart: bool },
 }
 
+/// A fresh read-only pass after power loss, never a continuation of the
+/// voltage tests. Only these two requests can reach the recovery driver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recovery {
+    Scp(u8),
+    Fcp(u8),
+}
+
+/// Why this boot did or did not attempt read-only identification. Volatile:
+/// completed protocols report their findings separately on Charger.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RecoveryStatus {
+    #[default]
+    Ineligible,
+    ResetFlags,
+    NotCleared,
+    BootKey,
+    WaitingForPort,
+    KeyBeforeQuiet,
+    Attempted,
+    KeyCancelled,
+    PortChanged,
+}
+
 /// Explicit state of a Charger-page scan.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ChargerScan {
     #[default]
     Idle,
+    /// The local hold was accepted, but no probe or boot marker is armed yet.
+    AwaitRelease,
+    Recover(Recovery),
     Running {
         mode: ScanMode,
         stage: ScanStage,
@@ -177,16 +207,7 @@ impl ChargerScan {
     /// True while one of the single-wire stages (SCP, FCP, AFC, or AFC
     /// cancellation) is active.
     pub fn is_wire_stage(self) -> bool {
-        matches!(
-            self,
-            Self::Running {
-                stage: ScanStage::Scp { .. }
-                    | ScanStage::Fcp { .. }
-                    | ScanStage::Afc { .. }
-                    | ScanStage::CancellingAfc { .. },
-                ..
-            }
-        )
+        matches!(self, Self::Recover(_)) || self.is_past_qc()
     }
 
     /// True while waiting for AFC shutdown to confirm safe 5 V VBUS.
@@ -202,6 +223,12 @@ impl ChargerScan {
 
     /// The screen locked in place while the scan runs.
     pub fn page(self) -> Option<Page> {
+        if let Self::Recover(probe) = self {
+            return Some(Page::Open(match probe {
+                Recovery::Scp(_) => Open::Scp,
+                Recovery::Fcp(_) => Open::Fcp,
+            }));
+        }
         let Self::Running { mode, stage } = self else {
             return None;
         };
@@ -218,6 +245,9 @@ impl ChargerScan {
 
     /// The line-trigger target driven by the active scan stage.
     pub fn qc_request(self) -> Option<QcTarget> {
+        if let Self::Recover(probe) = self {
+            return Some(QcTarget::Recover(probe));
+        }
         let Self::Running { stage, .. } = self else {
             return None;
         };
@@ -298,7 +328,7 @@ impl ChargerScan {
         true
     }
 
-    /// Complete the SCP stage for `attempt` and advance to FCP.
+    /// Consume a matching SCP result. Recovery can stop here on failure.
     pub fn finish_scp(
         &mut self,
         settings: &mut Settings,
@@ -306,6 +336,17 @@ impl ChargerScan {
         findings: ScpFindings,
         next_fcp_attempt: u8,
     ) -> bool {
+        if *self == Self::Recover(Recovery::Scp(attempt)) {
+            settings.scp_findings = Some(findings);
+            // Only a definite answer warrants another handshake.
+            *self = match findings {
+                ScpFindings::Confirmed | ScpFindings::Absent => {
+                    Self::Recover(Recovery::Fcp(next_fcp_attempt))
+                }
+                ScpFindings::Failed(_) | ScpFindings::Unverified => Self::Idle,
+            };
+            return true;
+        }
         let Self::Running {
             mode,
             stage: ScanStage::Scp { attempt: current },
@@ -333,7 +374,7 @@ impl ChargerScan {
         true
     }
 
-    /// Complete the FCP stage for `attempt` and advance to AFC.
+    /// Consume a matching FCP result. Only a full scan advances to AFC.
     pub fn finish_fcp(
         &mut self,
         settings: &mut Settings,
@@ -341,6 +382,11 @@ impl ChargerScan {
         findings: FcpFindings,
         next_afc_attempt: u8,
     ) -> bool {
+        if *self == Self::Recover(Recovery::Fcp(attempt)) {
+            settings.fcp_findings = Some(findings);
+            *self = Self::Idle;
+            return true;
+        }
         let Self::Running {
             mode,
             stage: ScanStage::Fcp { attempt: current },
@@ -440,6 +486,10 @@ impl ChargerScan {
     pub fn cancel(&mut self, settings: &mut Settings, silent: bool) -> CancelOutcome {
         match *self {
             Self::Idle => CancelOutcome::NotScanning,
+            Self::AwaitRelease | Self::Recover(_) => {
+                *self = Self::Idle;
+                CancelOutcome::Cancelled { restart: false }
+            }
             Self::Running {
                 stage: ScanStage::CancellingAfc { .. },
                 ..
@@ -484,10 +534,12 @@ impl ChargerScan {
     pub fn abort_local(&mut self) {
         if matches!(
             self,
-            Self::Running {
-                mode: ScanMode::Local,
-                ..
-            }
+            Self::AwaitRelease
+                | Self::Recover(_)
+                | Self::Running {
+                    mode: ScanMode::Local,
+                    ..
+                }
         ) {
             *self = Self::Idle;
         }

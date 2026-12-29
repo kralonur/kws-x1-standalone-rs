@@ -2,12 +2,13 @@
 
 use embassy_time::{Instant, Timer};
 use firmware_core::buttons::{self as button_logic, Detail, View};
+use firmware_core::settings::CheckpointStage;
 
 use crate::bus::{bus_failed, read_meter};
 use crate::{
-    ADC_REFERENCE, AFC_RESULT, BUTTON_STATE, FCP_RESULT, LINE_VOLTAGES, METER_READ_PERIOD,
-    QC_STATUS, SCP_RESULT, SCP_STEP_PERIOD, STORM_BACKOFF, TEMPERATURE, dm_sniff, ina226, line_adc,
-    qc_drive, single_wire_drive,
+    ADC_REFERENCE, AFC_RESULT, BUTTON_STATE, FAST_LINE_PERIOD, FCP_RESULT, LINE_VOLTAGES,
+    METER_READ_PERIOD, QC_PHASE, QC_PHASE_HANDLED, QC_STATUS, SCP_RESULT, STORM_BACKOFF,
+    TEMPERATURE, dm_sniff, ina226, line_adc, qc_drive, single_wire_drive,
 };
 
 /// Scan the line voltages, reference and experimental thermistor estimate at
@@ -74,7 +75,26 @@ pub async fn line_task(mut adc: line_adc::LineAdc, mut trigger: qc_drive::Trigge
             false => None,
         };
         let now_ms = Instant::now().as_millis();
-        status = trigger.update(now_ms, request, lines, vbus_mv, &mut adc);
+        let phase = input.and_then(|input| match input.settings.scan_checkpoint?.stage {
+            CheckpointStage::Qc(phase) => Some(phase),
+            _ => None,
+        });
+        // A cancellation during the ADC or I2C awaits wins over the old scan.
+        if (phase.is_some() || matches!(request, Some(button_logic::QcTarget::Recover(_))))
+            && BUTTON_STATE.get().and_then(button_logic::Input::qc_request) != request
+        {
+            continue;
+        }
+        let was_checking_divider = trigger.checking_divider();
+        status = match trigger.update(now_ms, request, lines, vbus_mv, &mut adc, phase) {
+            Ok(status) => status,
+            Err(next) => {
+                QC_PHASE.signal(next);
+                QC_PHASE_HANDLED.wait().await;
+                // Re-read the request, ADC and VBUS even after a slow rollover.
+                continue;
+            }
+        };
         if let qc_drive::Status::Scp(
             attempt,
             terminal @ (single_wire_drive::Status::Detected(_)
@@ -90,8 +110,13 @@ pub async fn line_task(mut adc: line_adc::LineAdc, mut trigger: qc_drive::Trigge
             AFC_RESULT.send_changed((attempt, afc));
         }
         status_sender.send(status);
-        Timer::after(if trigger.single_wire_busy() {
-            SCP_STEP_PERIOD
+        // Sample immediately after pulling D+ low. If D− is still high,
+        // recheck at the faster line cadence rather than polling in a loop.
+        if trigger.checking_divider() && !was_checking_divider {
+            continue;
+        }
+        Timer::after(if trigger.fast_poll() {
+            FAST_LINE_PERIOD
         } else {
             METER_READ_PERIOD
         })

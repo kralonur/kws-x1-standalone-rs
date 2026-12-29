@@ -38,7 +38,7 @@ pub use ripple::{Ripple, draw_ripple};
 pub use settings::{draw_calibration, draw_settings};
 pub use wire_triggers::{
     AFC_LEVELS_MV, Afc, Fcp, Qc2, Qc3, Scp, draw_afc, draw_fcp, draw_probe, draw_qc2, draw_qc3,
-    draw_scp,
+    draw_scan_start, draw_scp,
 };
 
 // Resolve each font's array length at compile time, before erasing it to a slice.
@@ -985,6 +985,8 @@ pub enum QcMode {
     /// This boot keeps PD silent (`NextBoot::silent`); OK on a PD tab
     /// restarts the charger into PD.
     Silent,
+    /// A saved full scan owns the next boot. No new trigger can start.
+    ScanPending,
 }
 
 /// A Quick Charge tab under a PD contract, which the charger then ignores:

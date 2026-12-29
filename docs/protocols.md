@@ -35,11 +35,14 @@ stops the probe.
 [Huawei's driver](https://github.com/Huawei-Dev/android_kernel_huawei_kirin970/blob/f99bc558da4d80203fe5a50143f244b27faab1d2/drivers/hwpower/cc_hardware_ic/switch_capacitor/sc8545/sc8545_protocol.c#L416-L489)
 and its [retry limit](https://github.com/Huawei-Dev/android_kernel_huawei_kirin970/blob/f99bc558da4d80203fe5a50143f244b27faab1d2/drivers/hwpower/cc_hardware_ic/switch_capacitor/sc8545/sc8545_protocol.h#L25-L30)
 distinguish link discovery from register access. The meter sends up to
-three groups of five standalone pings, waiting at least 82 ms before each
-group. It sends one ping per line task step (at least 20 ms apart) so it
-can check cancellation, VBUS and both data lines before the next ping.
-A valid reply ends discovery. Only checked register responses identify
-SCP or FCP. A failed read does not restart discovery or switch D+.
+three groups of five discovery pings, waiting at least 82 ms before each
+group. Unanswered attempts are at least 20 ms apart to check cancellation,
+VBUS and both data lines. A valid reply opens the first register read:
+the meter sends the command after 1.5 measured bit intervals (nominally
+240 µs, within Figure B.12's 1–2 UI request window), not after another
+line task step and ping. This is a compatibility experiment. Only checked
+register responses identify SCP or FCP. Read retries use fresh opening
+pings without restarting discovery or switching D+.
 
 [NXP, slide 22](https://community.nxp.com/pwmxy87654/attachments/pwmxy87654/ftf2016/7/1/MHW-N1922%20Smart%20USB%20Fast%20Charging%20Products.pdf)
 describes keeping D+ at 0.6 V after BC1.2. Table B.2 of the
@@ -56,7 +59,25 @@ The 23% receiver clock tolerance is not an extra allowance on pulse width.
 The receiver accounts for timestamp uncertainty, measures the clock from
 the ping and waits through the fifth bit interval at the slowest clock.
 
+If a read exhausts its retries after discovery at 0.6 V, identification can
+try one communication reset (Appendix B.3.4, Figure B.11). After checking
+VBUS and the lines, the meter waits 100 UI with D− released, checks it low,
+drives it high for 100 UI (16 ms) and low for one UI, then releases it.
+After 300 ms and fresh checks, one new discovery ping starts the first
+register again. This is not a PD reset or a voltage request. It is never
+used with raised D+, on silent discovery, for a negative answer or a local
+timing fault, or when setting an output.
+
 ### Output control
+
+The voltage and current step registers (`0x96` and `0x97`) must both
+give positive increments. The SCP and Charger screens distinguish a checked
+`NACK` from either zero encoding (`0x00` or `0x80`). A damaged reply still
+fails the probe. Table B.14 of the approval draft gives maximum increments,
+not defaults for missing values in Table B.19. The meter does not guess.
+On a read-only result, short OK neither probes nor requests power. Hold OK
+to rescan. Older snapshots retain their original hint and cannot tell why
+a step was missing.
 
 When the charger reports complete ratings (voltage and current ranges, both
 steps and rated power), OK on the SCP page opens the setpoint: Left/Right
@@ -91,10 +112,16 @@ Even after successful detection, the meter checks D+ and D− again before
 activating the output. `LINE LEVEL CHECK FAILED` means the meter could not
 read the lines, D+ was outside 0.5–0.7 V (or 2.6–3.0 V when raised), or idle
 D− was above 0.6 V. After a register reply the raised D+ may fall to 2.5 V.
-The meter stops before sending the output request. Neither `EDGE TIMING FAILED`
-nor `FIRST EXCHANGE TIMEOUT` proves that the charger lacks SCP. The
+The meter stops before sending the output request. Local timing diagnostics
+distinguish a slow input read, missed sample deadline, overlong transmit sync
+and other overlong holds. After a two-pulse sync the receiver uses the
+first bit it already sampled at the centre instead of checking that deadline
+twice. Three-pulse syncs still require a separate centre sample. Neither a
+timing failure nor a register timeout proves that the charger lacks SCP. The
 Charger snapshot keeps the reason for an inconclusive SCP or FCP probe
-even after the scan restarts into PD.
+even after the scan restarts into PD. If communication fails again during
+recovery, it keeps the original read error and register address instead
+of replacing them with a later timeout.
 
 The portable detector lives in the `scp` module of `single-wire-protocols`
 in the charging-protocols workspace. Its source is selected in the root
@@ -205,6 +232,23 @@ The meter clears the saved restart once the probe finishes or is cancelled
 (or after 10 s if still pending). The current boot remains PD-silent, but a
 later plug-in starts normally.
 
+**Divider entry (experimental).** Some [automatic charging ports](https://www.ti.com/lit/ds/symlink/tps25860-q1.pdf)
+start with both data lines biased at 2.7 V and pass through a 1.2 V mode
+before switching to a BC1.2 short (§10.3.17.3). Only on this passive
+signature (`DIVIDER 5V 2.40A`), a Full Scan without PD first pulls D+ low
+and leaves D− undriven. It samples immediately and, if D− is still high,
+checks again at 20 ms intervals. The first reading with both lines below
+0.25 V starts the 0.6 V drive. The 300 ms limit is a deadline, not a hold.
+Other QC tests and read-only SCP/FCP probes still pull both lines low
+during preparation. This does not guarantee uninterrupted power.
+
+In a Full Scan without PD the meter then drives D+ to 0.6 V and waits up
+to 1.5 s for D− to follow, even if there was no divider. This is a scan
+timeout, not a protocol requirement. A 1.2 V bias cannot start the clock.
+The first 0.5–0.7 V pair starts a fresh QC handshake. Both lines must
+still be in that band on the next sample. After the charger releases D−
+the meter waits for a fresh 5 V average before testing voltages.
+
 **The test** (`TESTING THE CHARGER`) runs the first time Quick Charge starts
 in a boot, without a PD contract on OK, or straight after the switch out of
 PD. It holds D+ at 0.6 V until the charger releases D−, then requests Quick
@@ -273,14 +317,30 @@ charger ignores Quick Charge under a PD contract, so the meter:
 If step 1 or 3 shows **`PD RESET FAILED`**, keep the load disconnected and
 [reconnect the meter to the same port](meter-guide.md#15-charger) to resume.
 In step 3, the completed legacy results remain below the reset warning.
+While a scan restart is pending, OK cannot replace it with another scan
+or a legacy trigger. Scrolling and snapshots still work.
 A steady 5 V alone cannot distinguish a reset from an existing 5 V PD
 contract, so the meter does not start Quick Charge on that alone. A charger
 that keeps 5 V up but talks again while the meter stays silent has ended the
 contract, and the scan goes on without a replug. The 5 A cable test in step 3
 always needs the power cycle.
 
-Without PD, QC, SCP, FCP and AFC identification run directly and finish on Charger
-info, without a PD restart.
+Without PD, release OK at `RELEASE OK TO START`. Only then does the meter
+begin QC, SCP, FCP and AFC testing. It finishes on Charger info without a
+PD restart. If power is interrupted, the meter reopens
+Charger rather than repeating a voltage-changing scan. After a power-on
+reset during QC divider preparation or handshake it can identify SCP and
+FCP once at 5 V on a quiet port. It starts from new measurements, skips
+FCP if SCP could not be verified, and stops without running QC or AFC
+voltage tests. Any key cancels identification. A new full scan always
+requires a fresh long OK.
+
+The interruption notice shows the last saved checkpoint, not a live reading
+or proof that the charger removed power. QC records a checkpoint before
+driving the lines, another on a divider port after two consecutive
+0.5–0.7 V pairs, and a final one before testing voltages. It does not prove the
+operation finished or identify a particular voltage. Save a snapshot before
+retrying.
 
 **Disconnect the load before a Full Scan.** Quick Charge can put up to 20 V
 on the output and AFC can put up to 12 V. The SCP and FCP stages only read

@@ -1,4 +1,6 @@
-use super::charger::{scp_range, single_wire_error, step_range, step_size};
+use super::charger::{
+    missing_scp_rating, scp_range, scp_steps, single_wire_error, step_range, step_size,
+};
 use super::overview::{line_volts, volts_or_blank};
 use super::pd_triggers::{output_card, range_card, selector_row, value_box};
 use super::*;
@@ -58,10 +60,29 @@ fn qc2_pill(status: Status, request: Voltage) -> Option<(Voltage, &'static str, 
     })
 }
 
+/// Draw the tab strip and, when a saved scan blocks OK, its status
+/// instead of the trigger controls.
+fn trigger_header<D: Target>(target: &mut D, header: &Header<'_>, mode: QcMode) -> bool {
+    draw_header(target, header);
+    if mode == QcMode::ScanPending {
+        notice(
+            target,
+            "SCAN PENDING",
+            "see Charger for restart status",
+            YELLOW,
+        );
+        hint(target, header, "< > tabs");
+        return false;
+    }
+    true
+}
+
 pub struct Scp {
     pub probing: bool,
     pub mode: QcMode,
     pub findings: Option<ScpFindings>,
+    /// This boot has a result. Older snapshots offered a tap instead.
+    pub hold_to_rescan: bool,
     pub status: Option<firmware_core::single_wire::Status>,
     pub selection: Option<firmware_core::scp::Selection>,
     pub focus: Option<PpsFocus>,
@@ -80,7 +101,9 @@ pub fn draw_scp<D: Target>(target: &mut D, header: &Header<'_>, scp: &Scp) {
     if let Some(snapshot) = target.snapshot() {
         control_values::record_scp(snapshot, scp);
     }
-    draw_header(target, header);
+    if !trigger_header(target, header, mode) {
+        return;
+    }
     if mode == QcMode::Pd {
         notice(
             target,
@@ -141,7 +164,10 @@ pub fn draw_scp<D: Target>(target: &mut D, header: &Header<'_>, scp: &Scp) {
         output_card(
             target,
             "OUTPUT",
-            failure.unwrap_or_else(|| live.as_ref().map_or("--.--V  -.--A", Label::as_str)),
+            failure
+                .as_ref()
+                .or(live.as_ref())
+                .map_or("--.--V  -.--A", Label::as_str),
             (caption, color),
         );
         hint(
@@ -166,7 +192,16 @@ pub fn draw_scp<D: Target>(target: &mut D, header: &Header<'_>, scp: &Scp) {
             Some(cap) => scp_range(cap),
             None => Label::new().push(b"ratings not reported"),
         };
-        let (volts_box, amps_box) = range_card(target, "SCP RANGE", SCP_ACCENT, [lines]);
+        let steps = adapter
+            .capabilities
+            .filter(|_| scp.hold_to_rescan)
+            .map(scp_steps);
+        let (volts_box, amps_box) = range_card(
+            target,
+            "SCP RANGE",
+            SCP_ACCENT,
+            [Some(lines), steps].into_iter().flatten(),
+        );
         let (volts, amps) = match adapter.capabilities {
             Some(cap) => (
                 Label::new().hundredths(u32::from(cap.max_mv)),
@@ -181,13 +216,23 @@ pub fn draw_scp<D: Target>(target: &mut D, header: &Header<'_>, scp: &Scp) {
             single_wire_protocols::scp::Modes::HighVoltage => "HVC",
             single_wire_protocols::scp::Modes::Both => "LVC + HVC",
         };
-        output_card(target, "MODE", mode_text, ("DETECTED", GREEN));
-        hint(target, header, "< > tabs  OK rescan SCP");
+        if scp.hold_to_rescan {
+            let reason = match adapter.capabilities {
+                Some(cap) => missing_scp_rating(cap).unwrap_or("NO SAFE SETPOINT"),
+                None => "RATINGS MISSING",
+            };
+            output_card(target, "READ ONLY", mode_text, (reason, YELLOW));
+            hint(target, header, "< > tabs  HOLD OK rescan SCP");
+        } else {
+            output_card(target, "MODE", mode_text, ("DETECTED", GREEN));
+            hint(target, header, "< > tabs  OK rescan SCP");
+        }
         return;
     }
     if probing {
         notice(target, "TESTING SCP", "adapter identification", ORANGE);
     } else {
+        let (_, failure) = wire_progress(status);
         notice(
             target,
             match findings {
@@ -196,11 +241,10 @@ pub fn draw_scp<D: Target>(target: &mut D, header: &Header<'_>, scp: &Scp) {
                 Some(ScpFindings::Absent) => "NO SCP",
                 None => "SCP NOT TESTED",
             },
-            if let Some(firmware_core::single_wire::Status::Failed(error)) = status {
-                single_wire_error(error)
-            } else {
-                "no output requested"
-            },
+            failure
+                .map(single_wire_error)
+                .as_ref()
+                .map_or("no output requested", Label::as_str),
             SCP_ACCENT,
         );
     }
@@ -209,6 +253,8 @@ pub fn draw_scp<D: Target>(target: &mut D, header: &Header<'_>, scp: &Scp) {
         header,
         if probing {
             "BACK stop"
+        } else if scp.hold_to_rescan {
+            "< > tabs  HOLD OK rescan SCP"
         } else {
             "< > tabs  OK test SCP"
         },
@@ -394,7 +440,9 @@ fn wire_progress(
 /// and an off row, laid out as the Quick Charge 2.0 tab.
 fn draw_levels<D: Target>(target: &mut D, header: &Header<'_>, page: &Levels) {
     let text = page.text;
-    draw_header(target, header);
+    if !trigger_header(target, header, page.mode) {
+        return;
+    }
     if page.mode == QcMode::Pd {
         notice(target, "PD MODE", text.pd, GREEN);
         hint(target, header, text.switch);
@@ -405,16 +453,18 @@ fn draw_levels<D: Target>(target: &mut D, header: &Header<'_>, page: &Levels) {
         hint(target, header, "BACK stop");
         return;
     }
-    let failure = page.failure;
+    let failure = page.failure.map(single_wire_error);
     let Some(levels) = page.levels else {
         notice(
             target,
-            match failure {
+            match page.failure {
                 Some(error) if error.absent(text.protocol) => text.absent,
                 Some(_) => text.unverified,
                 None => text.untested,
             },
-            failure.map_or("no output requested", single_wire_error),
+            failure
+                .as_ref()
+                .map_or("no output requested", Label::as_str),
             text.accent,
         );
         hint(target, header, text.test);
@@ -441,9 +491,9 @@ fn draw_levels<D: Target>(target: &mut D, header: &Header<'_>, page: &Levels) {
         page.preview == Some(levels.len()),
         None,
     );
-    let hint_text = match (page.preview, failure, page.request) {
+    let hint_text = match (page.preview, &failure, page.request) {
         (Some(_), ..) => "< > choose  OK request  BACK cancel",
-        (None, Some(error), _) => single_wire_error(error),
+        (None, Some(error), _) => error.as_str(),
         (None, None, None) => "< > tabs  OK choose  HOLD OK rescan",
         (None, None, Some(_)) => "< > tabs  OK change  HOLD OK stop",
     };
@@ -475,7 +525,9 @@ pub fn draw_qc2<D: Target>(target: &mut D, header: &Header<'_>, page: &Qc2) {
     if let Some(snapshot) = target.snapshot() {
         control_values::record_qc2(snapshot, page);
     }
-    draw_header(target, header);
+    if !trigger_header(target, header, mode) {
+        return;
+    }
     if mode == QcMode::Pd {
         pd_mode(target, header);
         return;
@@ -516,6 +568,13 @@ pub fn draw_qc2<D: Target>(target: &mut D, header: &Header<'_>, page: &Qc2) {
         (None, Some(_)) => qc_running_hint(status, "< > tabs  OK change"),
     };
     hint(target, header, hint_text);
+}
+
+/// The hold has not started a probe. A second key cancels the prompt.
+pub fn draw_scan_start<D: Target>(target: &mut D, header: &Header<'_>) {
+    draw_header(target, header);
+    notice(target, "RELEASE OK TO START", "Disconnect any load", ORANGE);
+    hint(target, header, "BACK cancel  up to 20V on the output");
 }
 
 /// The probe, on either Quick Charge tab: what it is asking the charger.
@@ -605,7 +664,9 @@ pub fn draw_qc3<D: Target>(target: &mut D, header: &Header<'_>, page: &Qc3) {
     if let Some(snapshot) = target.snapshot() {
         control_values::record_qc3(snapshot, page);
     }
-    draw_header(target, header);
+    if !trigger_header(target, header, mode) {
+        return;
+    }
     if mode == QcMode::Pd {
         pd_mode(target, header);
         return;

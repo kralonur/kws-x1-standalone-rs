@@ -90,7 +90,7 @@ point the way it flows (they follow the screen rotation).
 | **AVS** | the charger's eligible SPR and EPR AVS ranges, the set voltage and the current the meter asks for at it, the live output; `ACTIVE` or `NOT APPLIED`; with PD off for QC/SCP only `LEGACY MODE` | OK, Left/Right voltage (100 mV, 500 mV held), OK requests; in `LEGACY MODE` OK switches back to PD |
 | **QC 2.0** | 5, 9, 12 and 20 V and `OFF`, unverified voltages greyed out, the status on its row; under a PD contract only `PD MODE` | OK tests the charger, then opens at 5 V with the choice open (under a PD contract it first switches the charger out of PD); Left/Right choose, OK requests and closes the choice, Back closes it; the request stays in force on other screens until `OFF` |
 | **QC 3.0** | the step range, the set voltage, VBUS, D+ and D−; under a PD contract only `PD MODE` | OK tests the charger, then starts continuous mode at 5 V (under a PD contract it first switches the charger out of PD); Left/Right move it by 0.2 V (repeats held); OK or Back closes it; the steps stay in force on other screens until `OFF` on QC 2.0 |
-| **SCP** | identification, then the set voltage and current limit, the live output; `ACTIVE`, `SETTING`, `STOPPING` or `FAILED` | OK tests adapter-type registers; after a detection with ratings, OK, Left/Right voltage (20 mV, 100 mV held), OK, current limit (50 mA, 250 mA held), OK applies; Back cancels an edit, then leaves the page with the output still in force; hold OK: stop the output, or rescan when none runs; PD must stop first |
+| **SCP** | identification, then the set voltage and current limit, the live output; `ACTIVE`, `SETTING`, `STOPPING` or `FAILED` | OK starts the first test; with complete ratings, OK, Left/Right voltage (20 mV, 100 mV held), OK, current limit (50 mA, 250 mA held), OK applies; Back cancels an edit, then leaves the page with the output still in force; hold OK: stop the output, or rescan when none runs; PD must stop first |
 | **FCP** | identification, then the voltages the charger lists and `OFF`, the status on the requested row (`WAIT`, `SETTING`, `ACTIVE`, `STOPPING`); under a PD contract only `PD MODE` | OK tests the charger, then opens the choice at the voltage in force, else the first; Left/Right choose, OK requests and closes the choice, Back closes it; the request stays in force on other screens until `OFF`; hold OK: stop the output, or rescan when none runs; PD must stop first |
 | **AFC** | identification, then 5 V, 9 V, 12 V and `OFF`, the status on the requested row; under a PD contract only `PD MODE` | as FCP |
 | **PD Session** | sink: session state, CC levels, the source's offer and the port check (a dual-role device's sink PDOs and identity). Passthrough: CC pin, Rp level and the latest PD messages | OK to scroll; hold OK: port check (drops to fixed 5 V first, PD 3.x only) |
@@ -741,10 +741,14 @@ the PPS screen; [SCP](protocols.md#scp) explains the test and the output control
 - **`OUTPUT`**: the live output, with its state on the right: `ENTERING`,
   `SETTING` (waiting for VBUS), `ACTIVE`, `STOPPING` or `FAILED`. On a
   failure the reason replaces the reading.
-- **`MAX VOLTAGE`**, **`MAX CURRENT`** and **`MODE`** (`LVC`, `HVC` or
-  `LVC + HVC`, with `DETECTED`): shown instead when the charger is found but
-  its ratings are incomplete (`ratings not reported`), so no output can be
-  set.
+- **`READ ONLY`**: the meter identified the adapter but cannot offer an
+  output setting. `MAX VOLTAGE` and `MAX CURRENT` are ratings, not requests.
+  The bottom card shows the mode (`LVC`, `HVC` or `LVC + HVC`) and why:
+  `STEPS MISSING`, `POWER MISSING`, `RATINGS MISSING` or `NO SAFE SETPOINT`.
+- **`STEP`**: when a step is missing, check `V` (voltage) and `I` (current).
+  `NACK` means the charger rejected the read; `0x00` and `0x80` are two
+  ways to report zero. Neither permits adjustment. A short OK here does
+  nothing; **hold OK** to test again.
 - **`TESTING SCP` / `adapter identification`**: the test runs.
 - **`SCP DETECTED`, `NO SCP`, `SCP NOT VERIFIED` or `SCP NOT TESTED`**: the
   result, with the reason below it (for example `TYPE NOT PROGRAMMABLE`), or
@@ -752,10 +756,10 @@ the PPS screen; [SCP](protocols.md#scp) explains the test and the output control
 - **`PD MODE` / `PD must stop before SCP detection`**: a PD contract holds
   the charger.
 - **Hint row**: `< > tabs  OK test SCP`, and `BACK stop` while it runs.
-  Once the ratings are read, `< > tabs  OK adjust  HOLD OK rescan`, then
+  With usable ratings, `< > tabs  OK adjust  HOLD OK rescan`, then
   `< > volts  OK next: current` and `< > amps  OK request` while editing,
-  and `< > tabs  OK adjust  HOLD OK stop` while an output runs; without
-  complete ratings, `< > tabs  OK rescan SCP`. In `PD MODE`,
+  and `< > tabs  OK adjust  HOLD OK stop` while an output runs. After a
+  read-only or unsuccessful test, `< > tabs  HOLD OK rescan SCP`. In `PD MODE`,
   `< > tabs  OK switch to SCP detection`.
 
 #### 12. FCP
@@ -963,6 +967,45 @@ about itself, plus QC tests and SCP, FCP and AFC identification. The PD
 parts are the charger's claims; legacy results come from active probes. It
 scrolls (OK) through the parts; a long offer takes two screens.
 
+**Full Scan without PD:** Disconnect the load first. Hold OK until
+`RELEASE OK TO START`, then release it. A second key cancels the prompt.
+The scan can request up to 20 V. Leave the keys released if the meter restarts.
+
+**If power drops during testing without PD**, keep the load disconnected.
+The meter returns to the test's tab. No voltage request is restored.
+A standalone **SCP** or **FCP** identification can retry once on a quiet
+5 V sink connection. Back cancels. On **QC 2.0**, **QC 3.0** or **AFC**,
+release OK and press it again to repeat the test.
+
+If a full scan stopped at **QC DIVIDER** or **QC HANDSHAKE**, leave the
+keys released. On a quiet 5 V port the meter may check SCP and then FCP
+once and return to **Charger**. Press any key to cancel these checks.
+**SCAN INTERRUPTED** shows whether automatic identification was skipped,
+cancelled or completed. A key held at startup (`KEY AT BOOT`) prevents it.
+Wait for the result before saving a snapshot: the shortcut also counts as
+a key press. Scroll down for the results and any failure details. QC and
+AFC voltages are **not** tested automatically. A new full scan requires
+another hold and release on the same port.
+
+**`SCAN INTERRUPTED`** shows the last saved stage of a local full scan and
+the reset flags (see **System**). The flags can include earlier resets.
+The QC checkpoints mean:
+
+- `QC`: scan started (also the only QC checkpoint on older builds).
+- `QC DIVIDER`: the port started near 2.7 V on both lines. This covers
+  pulling D+ low and switching to 0.6 V until two readings agree.
+- `QC HANDSHAKE`: on a divider port, D− has followed D+ to 0.6 V on
+  two consecutive samples. On other ports this checkpoint precedes the
+  first drive. The meter still has to verify sustained D− release at 5 V.
+  Earlier builds saved this checkpoint before driving 0.6 V on all ports.
+- `QC REQUESTS`: entry succeeded; the voltage tests come next. This covers
+  all test voltages, not just the first request.
+
+`STAGE START VBUS` is the latest reading when that stage was saved, rounded
+to 0.1 V, **not** the voltage when the meter stopped. Missing readings, readings
+over 200 ms old or outside 4.3–5.7 V show as `-.-V`. If you see `RELEASE KEYS`,
+let go of all keys. Save a Charger snapshot **before** holding OK to retry.
+
 **`PD RESET FAILED`** means the meter did not see VBUS drop below 0.8 V
 or did not see 5 V return. Some chargers never drop VBUS. The scan goes on by
 itself if such a charger offers PD again, but with the meter's plug in the
@@ -970,7 +1013,9 @@ charger the last part, the 5 A cable test, still needs a reconnect.
 
 Before Quick Charge, the full scan is saved but has not started. If the reset
 fails **after** the legacy tests, their results are still listed below the
-warning and only the PD part is pending.
+warning and only the PD part is pending. While the restart is pending,
+the legacy trigger tabs say `SCAN PENDING`. Holding OK again cannot
+start a new scan or replace the saved one.
 
 Disconnect any load. Save the Charger and PD Session snapshots before
 unplugging the meter. Wait for it to power off and reconnect it to the
@@ -1023,10 +1068,13 @@ scan or the last Quick Charge test, measured on VBUS:
   reads `VERIFIED UP TO 9V`. If the handshake succeeded but 9 V did not
   pass, it reads `ENTRY OK, 9V UNVERIFIED`. The 12 V and 20 V results still show.
 - **3.0**: `SUPPORTED` with `RANGE 3.6-12V` (up to 20 V for Class B) and
-  `STEP 0.2V`, or `NOT SUPPORTED` / `NO 0.2V STEPS`.
+  `STEP 0.2V`, or `0.2V STEPS NOT VERIFIED` if the scan did not see the
+  expected rise. This does not rule out QC 3.0 on another attempt.
 
-A failed handshake shows one `QUICK CHARGE` section with `NOT A CHARGING
-PORT` or `NO QUICK CHARGE`. Before any result it shows `NOT SCANNED YET`
+A failed handshake shows one `QUICK CHARGE` section. `ENTRY NOT VERIFIED`
+means the line or VBUS checks did not confirm entry, not that the port
+cannot charge. `NO QUICK CHARGE` means D− did not stay low after the short.
+Before any result it shows `NOT SCANNED YET`
 with `HOLD OK: FULL RESCAN` and `(QC/SCP/FCP/AFC AND PD)`, or without a PD
 contract `NOT TESTED YET` with `HOLD OK: FULL SCAN` and `(QC/SCP/FCP/AFC)`,
 which runs QC, read-only SCP and FCP identification, then AFC voltage tests
@@ -1041,8 +1089,10 @@ and returns to Charger info without opening the trigger controls.
 Always present. `SCP DETECTED` requires
 programmable-adapter type registers with checked framing, parity and CRC,
 and a measured 5 V output. Reported low/high-voltage modes are capabilities,
-not a negotiated output or current allowance. `NO SCP` means the adapter
-type check did not identify a programmable adapter. `NOT TESTED YET` means
+not a negotiated output or current allowance. If a step is missing, the
+`STEP` row and snapshot show both [step replies](#11-scp). `?` means an
+older saved rating did not distinguish zero from rejection. `NO SCP` means
+the type check did not identify a programmable adapter. `NOT TESTED YET` means
 no result. `SCP NOT VERIFIED` means the probe was inconclusive. The reason
 stays on **Charger** across the scan restart and appears in its snapshot:
 
@@ -1050,16 +1100,29 @@ stays on **Charger** across the scan restart and appears in its snapshot:
 - `D- STAYED HIGH`: the meter saw the short but did not see D− stay low.
 - `NO PING RESPONSE`: entry succeeded, but the meter never sampled D− high
   while waiting for the charger's discovery pings.
-- `FIRST EXCHANGE TIMEOUT`: the charger answered a discovery ping, but
-  the first register exchange timed out. Older scans also used this for
-  incomplete pings or silence.
+- After discovery, the hexadecimal prefix identifies the register, for
+  example `0x7E REPLY PING TIMEOUT`. A silent retry does not erase the
+  original error:
+  - `OPEN PING TIMEOUT`: no answer to a new opening ping.
+  - `REPLY PING TIMEOUT`: no ping after the register command.
+  - `DATA TIMEOUT`: the response data did not arrive in full.
+  - `FINAL PING TIMEOUT`: no closing ping after the data.
+- Older scans may show `REGISTER PING TIMEOUT` or `REGISTER DATA TIMEOUT`
+  without an address, or `FIRST EXCHANGE TIMEOUT` or `TRANSACTION TIMEOUT`
+  without a stage.
 - `D+ LOW`, `D+ HIGH` or `D- HIGH` means a line was outside its allowed
   range. `ADC FAILED` means the meter could not read the lines.
   `BEFORE REPLY` and `AFTER REPLY` tell you whether the charger had
   already answered a register read. After a reply, D+ must stay at least
   0.5 V at the lower level or 2.5 V at the raised level. Older scans show
   `LINE LEVEL CHECK FAILED`.
-- Other reasons identify a VBUS, timing or reply check that failed.
+- `RX SAMPLE TOO SLOW` means the input read took over 8 µs. `RX SAMPLE LATE`
+  means the meter missed the sampling deadline by over 8 µs.
+- `TX SYNC TOO LONG` means the meter exceeded its timing budget for a
+  40 µs sync pulse. `TX HOLD TOO LONG` means another driven interval ran
+  long. Older versions show `EDGE TIMING FAILED` for any of these local
+  faults. None establishes whether the charger supports the protocol.
+- Other reasons identify a VBUS or reply check that failed.
 
 The result and any reported voltage, current, step and power ratings survive
 scan restarts alongside QC. `RATINGS NOT AVAILABLE`

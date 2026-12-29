@@ -60,6 +60,30 @@ impl core::ops::DerefMut for Observation {
     }
 }
 impl Observation {
+    /// A quiet legacy port may lack a usable CC line. Do not treat an
+    /// unsafe voltage, ambiguous PD traffic or any other fault as silence.
+    fn quiet_port(&self, spr: &SprObservation) -> bool {
+        use fusb302_pd::{port::START_MV, register::status0};
+        let (Some(mv), Some([cc1, cc2])) = (spr.vbus_pre_mv, self.cc_status) else {
+            return false;
+        };
+        (self.phase == Phase::NoCapabilities
+            || self.phase == Phase::Guarded && self.rx_error == ERR_NOT_STARTED)
+            && START_MV.contains(&u32::from(mv))
+            && (cc1 | cc2) & status0::ACTIVITY == 0
+            && self.listen.is_none_or(|heard| heard == Default::default())
+    }
+
+    /// Retry local identification only after sink startup has definitively
+    /// found a quiet port, not while waiting for an offer or after a fault.
+    pub fn can_retry_probe(&self) -> bool {
+        self.pc13_high == Some(false)
+            && !self.restore_unverified
+            && self.capabilities.is_none()
+            && self.rx_packets == 0
+            && self.spr.as_ref().is_some_and(|spr| self.quiet_port(spr))
+    }
+
     pub const fn new() -> Self {
         Self {
             phy: fusb302_pd::observation::Observation::new(),
@@ -281,6 +305,81 @@ pub fn type_c_current(observation: &Observation, lines: Option<LineVoltages>) ->
         }
     }
     .map(type_c)
+}
+
+/// Keep the previous checkpoint distinct from this boot's fresh results.
+pub fn interrupted_scan_lines(
+    checkpoint: firmware_core::settings::ScanCheckpoint,
+    flags: u16,
+    input: &firmware_core::buttons::Input,
+) -> ui::Lines {
+    use firmware_core::charger_scan::RecoveryStatus;
+    use firmware_core::settings::{CheckpointStage, FcpFindings, QcPhase, ScpFindings};
+
+    let mut rows = [[b' '; 24]; 8];
+    put(&mut rows[0], b"SCAN INTERRUPTED");
+    put(&mut rows[1], b"LAST STAGE: ");
+    put(
+        &mut rows[1][12..],
+        match checkpoint.stage {
+            CheckpointStage::Qc(QcPhase::Start) => b"QC",
+            CheckpointStage::Qc(QcPhase::Divider) => b"QC DIVIDER",
+            CheckpointStage::Qc(QcPhase::Handshake) => b"QC HANDSHAKE",
+            CheckpointStage::Qc(QcPhase::Requests) => b"QC REQUESTS",
+            CheckpointStage::Scp => b"SCP",
+            CheckpointStage::Fcp => b"FCP",
+            CheckpointStage::Afc => b"AFC",
+        },
+    );
+    put(&mut rows[2], b"STAGE START VBUS: -.-V");
+    if let Some(mv) = checkpoint.vbus_mv() {
+        crate::render::decimal(&mut rows[2], 18, 1, u32::from(mv / 1000));
+        crate::render::decimal(&mut rows[2], 20, 1, u32::from(mv / 100 % 10));
+    }
+    put(&mut rows[3], b"RESET FLAGS: 0x");
+    hex(&mut rows[3], 15, flags);
+    crate::render::reset_names(&mut rows[4], flags);
+    if flags == 0 {
+        put(&mut rows[4], b"NO FLAGS SET");
+    }
+    put(&mut rows[5], b"DISCONNECT ANY LOAD");
+    put(
+        &mut rows[6],
+        match input.recovery {
+            RecoveryStatus::Ineligible => b"NO AUTO ID: SCAN STAGE",
+            RecoveryStatus::ResetFlags => b"NO AUTO ID: RESET FLAGS",
+            RecoveryStatus::NotCleared => b"NO AUTO ID: CLEAR FAILED",
+            RecoveryStatus::BootKey => b"NO AUTO ID: KEY AT BOOT",
+            RecoveryStatus::WaitingForPort => b"WAITING FOR QUIET PORT",
+            RecoveryStatus::KeyBeforeQuiet => b"KEY BEFORE PORT READY",
+            RecoveryStatus::KeyCancelled => b"AUTO ID CANCELLED: KEY",
+            RecoveryStatus::PortChanged => b"STOPPED: PORT CHANGED",
+            RecoveryStatus::Attempted => {
+                match (input.settings.scp_findings, input.settings.fcp_findings) {
+                    (_, Some(FcpFindings::Failed(_) | FcpFindings::Unverified)) => {
+                        b"FCP FAILED: SEE BELOW"
+                    }
+                    (_, Some(_)) => b"SCP/FCP RESULTS BELOW",
+                    (Some(ScpFindings::Failed(_) | ScpFindings::Unverified), _) => {
+                        b"SCP FAILED: SEE BELOW"
+                    }
+                    (Some(_), _) => b"SCP RESULT BELOW",
+                    _ => b"NO AUTO ID: NOT READY",
+                }
+            }
+        },
+    );
+    put(
+        &mut rows[7],
+        if input.release_keys {
+            b"RELEASE KEYS"
+        } else if input.recovery == RecoveryStatus::WaitingForPort {
+            b"ANY KEY CANCELS AUTO ID"
+        } else {
+            b"HOLD OK: FULL SCAN"
+        },
+    );
+    rows
 }
 
 /// A saved full scan can stall at either reset: entering the silent boot

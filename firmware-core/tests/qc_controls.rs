@@ -1,5 +1,6 @@
 use firmware_core::buttons::{DEFAULT_THRESHOLD, Navigation, OK, Page, Tab};
-use firmware_core::qc::{FixedCheck, Probe, Status};
+use firmware_core::lines::LineVoltages;
+use firmware_core::qc::{FixedCheck, Probe, ScanEntry, Status};
 use firmware_core::settings::Settings;
 use qc_protocol::detect::{Action, Outcome, Report, Stage};
 use qc_protocol::qc2::Voltage::{V5, V9, V12, V20};
@@ -16,6 +17,53 @@ fn entered() -> Session {
         }
     }
     panic!("expected QC entry")
+}
+
+// An automatic port can pass through 1.2 V, inside the QC "mid" band.
+// Neither that bias nor an isolated 0.6 V sample may authorize a voltage test.
+#[test]
+fn local_scan_requires_a_fresh_short_and_stable_release() {
+    let sample = |dm_mv| {
+        Some(LineVoltages {
+            dp_mv: 600,
+            dm_mv,
+            ..Default::default()
+        })
+    };
+    let bias = ScanEntry::AwaitShort(0)
+        .poll(100, sample(1_200), Some(5_100))
+        .unwrap();
+    assert!(bias.poll(1_600, sample(0), Some(5_100)).is_err());
+
+    // An isolated pair must not trigger a checkpoint. Confirm with the
+    // next sample, not one taken after a potentially slow flash write.
+    let first = ScanEntry::AwaitShort(0)
+        .poll(100, sample(600), Some(5_100))
+        .unwrap();
+    assert!(matches!(first, ScanEntry::ConfirmShort(_)));
+    assert!(first.poll(200, sample(0), Some(5_100)).is_err());
+
+    // The short appears after the normal one-second entry minimum. It
+    // starts a full handshake, not an immediate failure or a fast pass.
+    let mut entry = ScanEntry::AwaitShort(0);
+    for (ms, dm) in [
+        (100, 1_200),
+        (1_100, 600),
+        (1_200, 600),
+        (2_100, 0),
+        (2_200, 0),
+        (2_509, 0),
+    ] {
+        entry = entry.poll(ms, sample(dm), Some(5_100)).unwrap();
+        assert!(!matches!(entry, ScanEntry::Ready(_)));
+        if ms == 1_200 {
+            assert!(matches!(entry, ScanEntry::Entering(_)));
+        }
+    }
+    let ready = entry.poll(2_510, sample(0), Some(5_100)).unwrap();
+    assert!(matches!(ready, ScanEntry::Ready(_)));
+    // A stale proof cannot survive a lost rail during the checkpoint save.
+    assert!(ready.poll(2_530, sample(0), None).is_err());
 }
 
 // One line scan every 105 ms (100 ms sleep plus measurement time). The

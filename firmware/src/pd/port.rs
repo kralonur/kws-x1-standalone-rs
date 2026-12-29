@@ -93,7 +93,7 @@ pub fn port_sections(observation: &Observation) -> u32 {
     partner(observation).map_or(0, |info| sections(info.port).count() as u32)
 }
 
-pub fn port_lines(observation: &Observation, section: u32) -> Rows {
+pub fn port_lines(observation: &Observation, section: u32, scan_pending: bool) -> Rows {
     let mut rows = [[b' '; SINK_PDO_COLUMNS]; 8];
     let Some(info) = partner(observation) else {
         return rows;
@@ -120,7 +120,9 @@ pub fn port_lines(observation: &Observation, section: u32) -> Rows {
                 }
                 // The session scans PD 3.x partners only (`pd_trial::control`).
                 None if observation.spr.and_then(|spr| spr.peer_revision) == Some(3) => {
-                    put(&mut rows[2], b"HOLD OK: SCAN AT 5V")
+                    if !scan_pending {
+                        put(&mut rows[2], b"HOLD OK: SCAN AT 5V");
+                    }
                 }
                 None => put(&mut rows[2], b"SCAN:PD2 N/A"),
             }

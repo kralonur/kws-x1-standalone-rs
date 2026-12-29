@@ -6,12 +6,15 @@
 //! the device.
 
 use crate::calibration::{Calibration, Mean, Wizard};
-use crate::charger_scan::{AfcOutcome, CancelOutcome, ChargerScan};
+use crate::charger_scan::{
+    AfcOutcome, CancelOutcome, ChargerScan, Recovery, RecoveryStatus, ScanMode, ScanStage,
+};
 use crate::power_history::{GraphTrace, GraphWindow};
 use crate::qc;
 use crate::ripple::{Scale as RippleScale, Timebase as RippleTimebase};
 use crate::settings::{
-    AfcFindings, FcpFindings, Item, NextBoot, QcFindings, ScpFindings, Screen, Settings,
+    AfcFindings, CheckpointStage, FcpFindings, Item, NextBoot, QcFindings, QcPhase, ScanCheckpoint,
+    ScpFindings, Screen, Settings,
 };
 use qc_protocol::detect::Report;
 use qc_protocol::qc2::Voltage;
@@ -136,6 +139,7 @@ impl Default for Page {
 
 impl Page {
     /// A PD-silent restart resumes the requested probe. Otherwise show the saved tab.
+    /// Local read-only retries wait for the sink check in [`Navigation::retry_probe`].
     pub fn resume(screen: Screen, silent: bool) -> Self {
         match Tab::from(screen) {
             Tab::Qc2 if silent => Self::Open(Open::Probe(QcPage::Qc2)),
@@ -652,6 +656,8 @@ pub enum QcTarget {
         voltage: Voltage,
         attempt: u8,
     },
+    /// One-shot identification after an interrupted scan, at 0.6 V D+ only.
+    Recover(Recovery),
     /// Read-only SCP uses the same exclusive line owner as QC.
     Scp(u8),
     /// Explicit standalone output request; never used by automatic scans.
@@ -1017,6 +1023,11 @@ pub struct Input {
     pub ripple_scale: RippleScale,
     /// Explicit state of a Charger-page multi-protocol scan.
     pub scan: ChargerScan,
+    /// Previous boot's diagnostic, kept separate from current results.
+    pub interrupted_scan: Option<ScanCheckpoint>,
+    pub recovery: RecoveryStatus,
+    /// A held key from before the interruption cannot confirm a retry.
+    pub release_keys: bool,
     /// A probe's request is withdrawn until the charger has given PD up
     /// ([`Navigation::wait_for_pd_end`]).
     pub waiting: bool,
@@ -1025,6 +1036,16 @@ pub struct Input {
 }
 
 impl Input {
+    /// A full scan saved its next boot but hasn't restarted yet. A running
+    /// silent stage can also save its successor in advance for power loss.
+    pub fn scan_restart_pending(&self) -> bool {
+        !self.scan.is_running()
+            && matches!(
+                self.settings.next_boot,
+                NextBoot::ScanQuickCharge { .. } | NextBoot::ScanPd | NextBoot::CableTest
+            )
+    }
+
     /// What the Quick Charge trigger asks of the charger now: the active scan
     /// stage, the standalone probe while shown, else the request in force.
     pub fn qc_request(self) -> Option<QcTarget> {
@@ -1224,6 +1245,13 @@ impl Navigation {
     /// meter into the same failed probe. The next boot runs PD and reopens
     /// this tab, which keeps the result (the scan keeps its own steps).
     pub fn fail_probe(&mut self) {
+        // A failed standalone QC test stays open to show the failure.
+        if matches!(self.input.page, Page::Open(Open::Probe(_)))
+            && !self.input.scan.is_running()
+            && self.input.settings.next_boot == NextBoot::LocalProbe
+        {
+            self.input.settings.set_next_boot(NextBoot::Normal, None);
+        }
         if self.silent && self.input.settings.next_boot == NextBoot::QuickCharge {
             let tab = self.input.page.tab().map(Screen::from);
             self.input.settings.set_next_boot(NextBoot::Normal, tab);
@@ -1357,9 +1385,13 @@ impl Navigation {
             .scan
             .finish_fcp(&mut self.input.settings, attempt, findings, next_afc)
         {
-            self.input.afc_adapter = None;
-            self.input.afc_attempt = next_afc;
-            self.input.page = Page::Open(Open::Afc);
+            if let Some(page) = self.input.scan.page() {
+                self.input.afc_adapter = None;
+                self.input.afc_attempt = next_afc;
+                self.input.page = page;
+            } else {
+                self.input.page = Page::Tabs(Tab::detail(Detail::Charger));
+            }
             return None;
         }
         self.input.settings.fcp_findings = Some(findings);
@@ -1431,9 +1463,13 @@ impl Navigation {
             .scan
             .finish_scp(&mut self.input.settings, attempt, findings, next_fcp)
         {
-            self.input.fcp_adapter = None;
-            self.input.fcp_attempt = next_fcp;
-            self.input.page = Page::Open(Open::Fcp);
+            if let Some(page) = self.input.scan.page() {
+                self.input.fcp_adapter = None;
+                self.input.fcp_attempt = next_fcp;
+                self.input.page = page;
+            } else {
+                self.input.page = Page::Tabs(Tab::detail(Detail::Charger));
+            }
             return None;
         }
         self.input.settings.scp_findings = Some(findings);
@@ -1509,6 +1545,79 @@ impl Navigation {
         (raw & !chord, fired)
     }
 
+    /// After a consumed local boot request and a quiet sink startup, only
+    /// reopen identification. The line driver checks live 5 V before entry.
+    /// No OK event is synthesized: it could select an output or start QC.
+    pub fn retry_probe(&mut self, interrupted: Option<ScanCheckpoint>) {
+        if self.input.passthrough
+            || self.selectable
+            || self.input.trigger.is_some()
+            || self.input.settings.next_boot != NextBoot::Normal
+            || self.input.scan.is_running()
+        {
+            return;
+        }
+        let early_qc = interrupted.is_some_and(ScanCheckpoint::early_qc);
+        self.input.page = match self.input.page {
+            Page::Tabs(Tab::Detail {
+                page: Detail::Charger,
+                ..
+            }) if early_qc => {
+                self.input.scp_attempt = self.input.scp_attempt.wrapping_add(1);
+                self.input.scan = ChargerScan::Recover(Recovery::Scp(self.input.scp_attempt));
+                Page::Open(Open::Scp)
+            }
+            Page::Tabs(Tab::Scp) => Page::Open(Open::Scp),
+            Page::Tabs(Tab::Fcp) => Page::Open(Open::Fcp),
+            page => page,
+        };
+    }
+
+    /// Withdraw both read-only probes if a key is pressed or the port stops
+    /// being quiet. Never leave a standalone probe open after cancelling.
+    pub fn cancel_recovery(&mut self) -> bool {
+        if !matches!(self.input.scan, ChargerScan::Recover(_)) {
+            return false;
+        }
+        self.input.scan = ChargerScan::Idle;
+        self.input.page = Page::Tabs(Tab::detail(Detail::Charger));
+        true
+    }
+
+    /// Capture a recent meter sample only when entering a local scan stage.
+    /// Repeated polls, even with a different voltage, keep the same flash word.
+    pub fn update_with_vbus(
+        &mut self,
+        raw_pressed: u8,
+        qc_phase: Option<QcPhase>,
+        vbus_mv: impl FnOnce() -> Option<u32>,
+    ) -> (Input, Option<PdCommand>) {
+        let (_, command) = self.update(raw_pressed);
+        let settings = &mut self.input.settings;
+        if settings.next_boot == NextBoot::LocalProbe
+            && settings.resume == Some(Screen::Charger)
+            && let ChargerScan::Running {
+                mode: ScanMode::Local,
+                stage,
+            } = self.input.scan
+        {
+            let stage = match stage {
+                ScanStage::Qc => match (qc_phase, settings.scan_checkpoint) {
+                    (Some(phase), _) => CheckpointStage::Qc(phase),
+                    (None, Some(checkpoint)) => checkpoint.stage,
+                    (None, None) => CheckpointStage::Qc(QcPhase::Start),
+                },
+                ScanStage::Scp { .. } => CheckpointStage::Scp,
+                ScanStage::Fcp { .. } => CheckpointStage::Fcp,
+                ScanStage::Afc { .. } | ScanStage::CancellingAfc { .. } => CheckpointStage::Afc,
+            };
+            if settings.scan_checkpoint.map(|c| c.stage) != Some(stage) {
+                settings.scan_checkpoint = Some(ScanCheckpoint::new(stage, vbus_mv()));
+            }
+        }
+        (self.input, command)
+    }
+
     /// Feed one sample; returns the input state and any PD session request.
     pub fn update(&mut self, raw_pressed: u8) -> (Input, Option<PdCommand>) {
         if self.input.scan.is_cancelling_afc() {
@@ -1518,6 +1627,11 @@ impl Navigation {
         if page_before == Page::Settings(SettingsFocus::Logs(LogFocus::Confirm)) {
             self.confirm_log_clear(raw_pressed);
             return (self.input, None);
+        }
+        // A chord consumes OK without a physical release. Cancel before the
+        // shortcut can hide that key from the debouncer.
+        if self.input.scan == ChargerScan::AwaitRelease && raw_pressed & !OK != 0 {
+            self.input.scan = ChargerScan::Idle;
         }
         let raw_pressed = self.log_shortcut(raw_pressed);
         let before = self.debounce.stable();
@@ -1571,8 +1685,12 @@ impl Navigation {
                 }
             }
         } else {
-            if falling & OK != 0 && !self.ok_long {
-                command = self.ok().or(command);
+            if falling & OK != 0 {
+                if self.input.scan == ChargerScan::AwaitRelease {
+                    self.input.scan.start_local();
+                } else if !self.ok_long {
+                    command = self.ok().or(command);
+                }
             }
             self.ok_held = 0;
             self.ok_long = false;
@@ -1622,6 +1740,26 @@ impl Navigation {
         }
         if self.silent {
             command = command.filter(|c| *c == PdCommand::Restart);
+        }
+        // Only a user action entering a probe arms recovery. A retry was
+        // already open before this update, and must never arm itself again.
+        // A local multi-stage scan keeps Charger as its confirmation page.
+        let settings = &mut self.input.settings;
+        if settings.next_boot == NextBoot::LocalProbe
+            && (!self.input.page.probes() || self.selectable)
+        {
+            settings.set_next_boot(NextBoot::Normal, None);
+        } else if settings.next_boot == NextBoot::Normal
+            && !self.silent
+            && !self.selectable
+            && !self.input.passthrough
+            && !page_before.probes()
+            && self.input.page.probes()
+        {
+            settings.set_next_boot(
+                NextBoot::LocalProbe,
+                self.input.page.tab().map(Screen::from),
+            );
         }
         // A restart starts from 5 V, which a charger still holding a Quick
         // Charge request never returns to: release D+/D− first.
@@ -1690,6 +1828,19 @@ impl Navigation {
             wizard.hold_ok(self.mean);
             return Some(None);
         }
+        // Consume the hold so release doesn't open a probe or toggle scrolling.
+        if self.input.scan_restart_pending()
+            && (self.input.page.view().quick_charge()
+                || matches!(
+                    self.input.page.tab(),
+                    Some(Tab::Detail {
+                        page: Detail::Charger | Detail::Pd,
+                        ..
+                    })
+                ))
+        {
+            return Some(None);
+        }
         // Hold OK stops a running SCP output, else rescans the adapter.
         if self.input.page == Page::Tabs(Tab::Scp)
             && matches!(self.input.trigger, Some(QcTarget::ScpOutput { .. }))
@@ -1748,10 +1899,17 @@ impl Navigation {
                 ChargerScan::schedule_persisted(&mut self.input.settings, self.plug_in_charger);
                 Some(Some(PdCommand::Restart))
             }
-            // Without PD, test directly and return to Charger info.
+            // The first drive can cut power immediately. A key held into
+            // that boot would veto read-only recovery.
             Detail::Charger => {
-                self.input.scan.start_local();
-                self.input.page = Page::Open(Open::Probe(QcPage::Charger));
+                if self.input.pressed == OK
+                    && !self.input.passthrough
+                    && !self.input.scan.is_running()
+                {
+                    self.input.trigger = None;
+                    self.input.scan = ChargerScan::AwaitRelease;
+                    self.input.page = Page::Tabs(Tab::detail(Detail::Charger));
+                }
                 Some(None)
             }
             _ => None,
@@ -1954,6 +2112,18 @@ impl Navigation {
             Page::Open(Open::Graph(GraphFocus::Trace)) => {
                 (Page::Open(Open::Graph(GraphFocus::Window)), None)
             }
+            // Neither a legacy probe nor a switch out of silent mode may
+            // replace a full scan's saved restart after a failed reset.
+            Page::Tabs(Tab::Qc2 | Tab::Qc3 | Tab::Scp | Tab::Fcp | Tab::Afc)
+                if input.scan_restart_pending() =>
+            {
+                return None;
+            }
+            Page::Tabs(Tab::Fixed | Tab::Pps | Tab::Avs)
+                if self.silent && input.scan_restart_pending() =>
+            {
+                return None;
+            }
             // Quick Charge holds the charger: restart into PD, back on this tab.
             page @ Page::Tabs(tab @ (Tab::Fixed | Tab::Pps | Tab::Avs)) if self.silent => {
                 input
@@ -1973,6 +2143,9 @@ impl Navigation {
             Page::Tabs(Tab::Scp) if !self.selectable => {
                 if input.scp_selection.is_some() {
                     (Page::Open(Open::ScpSet(PpsFocus::Voltage)), None)
+                } else if input.settings.scp_findings.is_some() {
+                    // A tap meant for the editor must not start another handshake.
+                    return None;
                 } else {
                     input.scp_attempt = input.scp_attempt.wrapping_add(1);
                     (Page::Open(Open::Scp), None)

@@ -2,6 +2,7 @@
 //! A failed save must never become a successful repeat: restart-mode clearing
 //! relies on the result, and failed brightness saves must remain visible.
 
+use single_wire_protocols::scp::Step;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -557,8 +558,8 @@ fn standalone_results_do_not_consume_flash_records() {
             max_mv: 11_000,
             min_ma: 300,
             max_ma: 3_200,
-            vstep_mv: Some(20),
-            istep_ma: None,
+            vstep_mv: Step::Decoded(20),
+            istep_ma: Step::Decoded(0),
             max_power_dw: Some(350),
         }),
         fcp_findings: Some(FcpFindings::Absent),
@@ -588,6 +589,131 @@ fn standalone_results_do_not_consume_flash_records() {
     assert!(store.save(current));
     assert_eq!(flash::WRITES.load(Ordering::Relaxed), writes + 2);
     assert_eq!(Store::open().1, Some(current));
+}
+
+// The checkpoint shares the findings bits. A stage change must append just
+// one word; a changing voltage must neither wear flash nor invent findings.
+#[test]
+fn local_scan_checkpoints_only_stage_starts() {
+    use firmware_core::buttons::{
+        DEFAULT_THRESHOLD, Detail, Navigation, OK, POLL_MS, Page, QcTarget, Tab,
+    };
+    use firmware_core::charger_scan::Recovery;
+    use firmware_core::settings::{
+        AfcFindings, CheckpointStage::*, FcpFindings, NextBoot, QcFindings, QcPhase, ScpFindings,
+        Screen, Settings,
+    };
+    use settings_store::Store;
+
+    let _turn = flash_turn();
+    flash::reset(flash::BLANK, usize::MAX);
+    let (mut store, _) = Store::open();
+    let baseline = Settings {
+        log_enabled: true,
+        ..Settings::default()
+    };
+    assert!(store.save(baseline));
+    let mut marker = baseline;
+    marker.set_next_boot(NextBoot::LocalProbe, Some(Screen::Charger));
+    // A pre-checkpoint marker still decodes without inventing a QC stage.
+    assert_eq!(Settings::decode(marker.encode()), Some(marker));
+    let mut nav = Navigation::new(Page::Tabs(Tab::detail(Detail::Charger)), baseline);
+    for _ in 0..600 / POLL_MS {
+        nav.update_with_vbus(OK, None, || Some(5049));
+    }
+    for _ in 0..DEFAULT_THRESHOLD {
+        nav.update_with_vbus(0, None, || Some(5049));
+    }
+    for (stage, sample, expected) in [
+        (Qc(QcPhase::Start), Some(5049), Some(5000)),
+        (Qc(QcPhase::Divider), None, None),
+        (Qc(QcPhase::Handshake), Some(5100), Some(5100)),
+        (Qc(QcPhase::Requests), Some(5090), Some(5100)),
+        (Scp, Some(5150), Some(5200)),
+        (Fcp, None, None),
+        (Afc, Some(9000), None),
+    ] {
+        let phase = match stage {
+            Qc(QcPhase::Start) => None,
+            Qc(phase) => Some(phase),
+            _ => None,
+        };
+        let input = nav.update_with_vbus(0, phase, || sample).0;
+        let writes = flash::WRITES.load(Ordering::Relaxed);
+        assert!(store.save(input.settings));
+        assert!(store.save(nav.update_with_vbus(0, None, || Some(4700)).0.settings));
+        assert_eq!(flash::WRITES.load(Ordering::Relaxed), writes + 1);
+        let (_, mut saved) = Store::open_for_boot();
+        let checkpoint = saved.scan_checkpoint.unwrap();
+        assert_eq!((checkpoint.stage, checkpoint.vbus_mv()), (stage, expected));
+        marker.scan_checkpoint = Some(checkpoint);
+        assert_eq!(saved, marker);
+        let page = Page::resume(Screen::Charger, saved.next_boot.silent());
+        saved.finish_boot();
+        assert_eq!(saved, baseline);
+        // No checkpoint can turn a power cut into a voltage request.
+        let mut after_reset = Navigation::new(page, saved);
+        after_reset.retry_probe(Some(checkpoint));
+        let after = after_reset.update(0).0;
+        let eligible = matches!(stage, Qc(QcPhase::Divider | QcPhase::Handshake));
+        assert_eq!(
+            after.qc_request(),
+            eligible.then_some(QcTarget::Recover(Recovery::Scp(after.scp_attempt)))
+        );
+        assert_eq!(after.settings.persistent(), baseline);
+        match stage {
+            Qc(QcPhase::Requests) => nav.finish_scan(QcFindings::Detected(Default::default())),
+            Qc(_) => continue,
+            Scp => nav.finish_scp(input.scp_attempt, ScpFindings::Confirmed),
+            Fcp => nav.finish_fcp(input.fcp_attempt, FcpFindings::Absent, None),
+            Afc => nav.finish_afc(input.afc_attempt, AfcFindings::Absent),
+        };
+    }
+    assert!(store.save(nav.update_with_vbus(0, None, || None).0.settings));
+    assert_eq!(Store::open_for_boot().1, baseline);
+}
+
+// A second power loss, even before the first reply, must not loop a
+// probe. Only the two read-only protocols may run without a fresh OK.
+#[test]
+fn local_probe_is_consumed_before_a_single_read_only_retry() {
+    use firmware_core::buttons::{DEFAULT_THRESHOLD, Navigation, OK, Page, QcTarget, Tab};
+    use firmware_core::settings::{NextBoot, Screen, Settings};
+    use settings_store::Store;
+
+    let _turn = flash_turn();
+    for tab in [Tab::Scp, Tab::Fcp, Tab::Qc2, Tab::Qc3, Tab::Afc] {
+        flash::reset(flash::BLANK, usize::MAX);
+        let mut nav = Navigation::new(Page::Tabs(tab), Settings::default());
+        for key in [OK, 0] {
+            for _ in 0..DEFAULT_THRESHOLD {
+                nav.update(key);
+            }
+        }
+        let pending = nav.update(0).0;
+        assert!(pending.qc_request().is_some());
+        assert!(Store::open().0.save(pending.settings));
+
+        let (mut store, mut saved) = Store::open_for_boot();
+        assert_eq!(saved.next_boot, NextBoot::LocalProbe);
+        assert_eq!(saved.resume, Some(Screen::from(tab)));
+        let page = Page::resume(saved.resume.unwrap(), saved.next_boot.silent());
+        saved.finish_boot();
+        assert!(store.save(saved));
+        let mut nav = Navigation::new(page, saved);
+        assert_eq!(nav.update(0).0.qc_request(), None);
+        nav.retry_probe(None);
+        let retry = nav.update(0).0;
+        let expected = match tab {
+            Tab::Scp => Some(QcTarget::Scp(retry.scp_attempt)),
+            Tab::Fcp => Some(QcTarget::Fcp(retry.fcp_attempt)),
+            _ => None,
+        };
+        assert_eq!(retry.qc_request(), expected);
+        assert_eq!(retry.trigger, None);
+        assert!(store.save(retry.settings));
+        assert_eq!(Store::open_for_boot().1, Settings::default());
+    }
 }
 
 #[test]
@@ -820,6 +946,30 @@ fn scan_preserves_inconclusive_probe_reasons_only_for_this_attachment() {
     assert!(store.save(silent));
     assert_eq!(Store::open_for_boot().1, silent);
 
+    // A reboot must preserve the timeout stage without turning it into
+    // evidence that the adapter lacks either protocol.
+    for failure in [
+        Failure::RegisterPing,
+        Failure::Wire(Error::ReplyPingTimeout),
+        Failure::Wire(Error::DataTimeout),
+        Failure::Wire(Error::FinalPingTimeout),
+        Failure::Wire(Error::ReplyPingTimeout).at_register(0x7e),
+        Failure::Wire(Error::Timeout).at_register(0x30),
+        Failure::Wire(Error::Timing).at_register(0x21),
+        Failure::Wire(Error::SlowSample).at_register(0x21),
+        Failure::Wire(Error::LateSample).at_register(0x21),
+        Failure::Wire(Error::LongSync).at_register(0x21),
+        Failure::Wire(Error::LongPulse).at_register(0x21),
+    ] {
+        let timeout = Settings {
+            scp_findings: Some(ScpFindings::failed(failure)),
+            fcp_findings: Some(FcpFindings::failed(failure)),
+            ..results
+        };
+        assert!(store.save(timeout));
+        assert_eq!(Store::open_for_boot().1, timeout);
+    }
+
     // An electrical stop between reads is not a failure to start discovery.
     let lines = Settings {
         scp_findings: Some(ScpFindings::failed(Failure::LineAfterReply(
@@ -858,8 +1008,8 @@ fn scp_ratings_survive_reboot_but_an_incomplete_group_is_not_reported() {
         max_mv: 11_000,
         min_ma: 300,
         max_ma: 3_200,
-        vstep_mv: Some(20),
-        istep_ma: None,
+        vstep_mv: Step::Ack(0x80),
+        istep_ma: Step::Nack,
         max_power_dw: Some(350),
     };
     let mut settings = Settings {
@@ -989,8 +1139,8 @@ fn partial_scp_ratings_write_recommits_on_revert() {
         max_mv: 11_000,
         min_ma: 300,
         max_ma: 3_200,
-        vstep_mv: Some(20),
-        istep_ma: None,
+        vstep_mv: Step::Ack(20),
+        istep_ma: Step::Nack,
         max_power_dw: Some(350),
     };
     let updated = Capabilities {

@@ -5,15 +5,17 @@
 use core::convert::Infallible;
 use core::ops::RangeInclusive;
 use cortex_m::peripheral::{DWT, SYST};
+use firmware_core::qc::{ScanEntry, VDP_SRC_MV};
 use firmware_core::single_wire::LineFault;
-use qc_protocol::qc2::{Handshake, Level, Progress};
+use qc_protocol::qc2::{Handshake, Progress};
 use single_wire_protocols::{
-    Error, Transport, afc,
+    DiscoveryError, Error, Transport, afc,
     control::{ControlError, RequestError},
-    fcp,
+    fcp, scp,
 };
 
 use crate::{
+    ina226::DEFAULT_SETTLE_MS,
     line_adc::{DmInput, LineAdc, LineVoltages},
     qc_drive::{DataDrive, WireDp},
 };
@@ -24,6 +26,9 @@ pub use firmware_core::single_wire::{Adapter, DEFAULT_VBUS_MV, Failure, Output, 
 /// well past the charger's 20 ms minimum glitch filter (CHY100
 /// TGLITCH(V)CHANGE), so the charger sees the lines idle.
 pub(crate) const RELEASE_MS: u64 = 100;
+/// Passive D+/D− ceiling in mV for a one-shot recovery. Application guard
+/// below the 1.2 V bias range (TPS2513 §7.5); never clear a divider again.
+const RECOVERY_IDLE_MAX_MV: u16 = 1_000;
 /// Time in ms after release for VBUS to reach the default window before the
 /// probe gives up. Application choice.
 const SETTLE_MS: u64 = 1_000;
@@ -42,9 +47,6 @@ const SCP_DP_MV: RangeInclusive<u16> = 2_600..=3_000;
 /// Lower bound after a register reply, in mV. A working session loaded
 /// raised D+ to 2.56 V. Keep the Table B.2 VDP_THRESH floor even then.
 const LOADED_DP_MIN_MV: u16 = 2_500;
-/// D+ level in mV kept after entry: BC1.2 `VDP_SRC`, 0.5–0.7 V (USB
-/// Battery Charging 1.2, Table 5-2).
-const MID_DP_MV: RangeInclusive<u16> = 500..=700;
 /// Highest idle-low D− in mV, the terminal `VIL` (Table B.2).
 const IDLE_MAX_MV: u16 = 600;
 /// Application bounds in ms: verify a new setpoint within 2 s, and refresh
@@ -65,26 +67,18 @@ pub type Request = (u16, u16);
 fn dp_window(dp: WireDp) -> RangeInclusive<u16> {
     match dp {
         WireDp::Scp => SCP_DP_MV,
-        WireDp::Mid => MID_DP_MV,
+        WireDp::Mid => VDP_SRC_MV,
     }
 }
 
 /// A protocol's identification, one transaction per poll.
 enum Detection {
-    Scp(single_wire_protocols::scp::Detection),
+    Scp(scp::Detection),
     Fcp(fcp::Detection),
     Afc(afc::Detection),
 }
 
 impl Detection {
-    fn new(protocol: Protocol) -> Self {
-        match protocol {
-            Protocol::Scp => Self::Scp(single_wire_protocols::scp::Detection::new()),
-            Protocol::Fcp => Self::Fcp(fcp::Detection::new()),
-            Protocol::Afc => Self::Afc(afc::Detection::new()),
-        }
-    }
-
     fn answered(&self) -> bool {
         match self {
             Self::Scp(detection) => detection.answered(),
@@ -100,10 +94,14 @@ impl Detection {
             Self::Afc(detection) => detection.poll(phy).map(|a| a.map(Adapter::Afc)),
         };
         match result {
-            // SCP/FCP already returned a valid ping. A missed first
-            // register read is not silent discovery.
-            Err(Error::Timeout) if !self.answered() => Err(Failure::Silent),
-            other => other.map_err(Failure::Wire),
+            Err(Error::Timeout) if matches!(self, Self::Afc(_)) => Err(Failure::Silent),
+            // On failure neither detector advances past the failed read.
+            Err(error) => Err(Failure::Wire(error).at_register(match self {
+                Self::Scp(detection) => detection.next_register(),
+                Self::Fcp(detection) => detection.next_register(),
+                Self::Afc(_) => 0,
+            })),
+            Ok(adapter) => Ok(adapter),
         }
     }
 }
@@ -206,20 +204,30 @@ pub struct Trigger {
 
 struct Run {
     protocol: Protocol,
+    /// One-shot identification: no divider drive, raised D+ or bus reset.
+    recovering: bool,
     /// D+ while D− carries data: the level the charger answered at.
     dp: WireDp,
     /// Activity without a valid ping is not a silent bus.
     malformed_ping: bool,
+    /// Also consumes this identification's single bus-reset allowance.
+    first_fault: Option<Failure>,
     state: State,
 }
 
 enum State {
     Releasing(u64),
+    Divider(u64),
     Entering(Handshake),
+    Recovering(ScanEntry),
     /// Wait before a discovery group or for D+ to settle.
     Settling(u64, u8),
-    /// Remaining standalone discovery attempts, including this one.
+    /// Remaining discovery attempts, including this one.
     Pinging(u8),
+    /// A failed read yielded the bus. Recheck the lines before resetting.
+    ResetBus,
+    /// Wait for a fresh VBUS average before a single new opening ping.
+    AfterReset(u64),
     /// Identification and ratings, one register read per step.
     Detecting(Detection),
     Checking(Adapter),
@@ -246,12 +254,20 @@ impl Trigger {
         Self {
             run: Run {
                 protocol,
+                recovering: false,
                 dp: WireDp::Mid,
                 malformed_ping: false,
+                first_fault: None,
                 state: State::Releasing(now_ms),
             },
             afc_scan: None,
         }
+    }
+
+    pub fn recover(protocol: Protocol, now_ms: u64, drive: &mut DataDrive) -> Self {
+        let mut trigger = Self::start(protocol, now_ms, drive);
+        trigger.run.recovering = true;
+        trigger
     }
 
     pub fn start_afc_scan(now_ms: u64, drive: &mut DataDrive) -> Self {
@@ -269,6 +285,10 @@ impl Trigger {
 
     pub fn protocol(&self) -> Protocol {
         self.run.protocol
+    }
+
+    pub fn recovering(&self) -> bool {
+        self.run.recovering
     }
 
     pub fn update(
@@ -353,20 +373,61 @@ impl Run {
         let afc_output =
             self.protocol == Protocol::Afc && matches!(self.state, State::Output { .. });
         let state = core::mem::replace(&mut self.state, State::Failed(Failure::Vbus));
+        // Only a read-only probe at 0.6 V may reset. Holding D− high
+        // with raised D+ could look like a QC 20 V request.
+        let can_reset = !self.recovering
+            && request.is_none()
+            && dp == WireDp::Mid
+            && matches!(state, State::Pinging(_) | State::Detecting(_));
         self.state = match state {
+            _ if self.recovering && !at_default => State::Failed(Failure::Vbus),
+            _ if self.recovering && lines.is_none() => {
+                State::Failed(Failure::Line(LineFault::Unreadable))
+            }
+            State::Releasing(since) if self.recovering => match lines {
+                Some(l) if l.dp_mv > RECOVERY_IDLE_MAX_MV => {
+                    State::Failed(Failure::Line(LineFault::DpHigh))
+                }
+                Some(l) if l.dm_mv > RECOVERY_IDLE_MAX_MV => {
+                    State::Failed(Failure::Line(LineFault::DmHigh))
+                }
+                _ if now_ms.saturating_sub(since) < DEFAULT_SETTLE_MS => State::Releasing(since),
+                _ => {
+                    drive.set(Some(qc_protocol::qc2::Level::Mid), None);
+                    State::Recovering(ScanEntry::AwaitShort(now_ms))
+                }
+            },
+            State::Recovering(entry) => match entry.poll(now_ms, lines, vbus_mv) {
+                Ok(ScanEntry::Ready(_)) => State::Settling(now_ms, DISCOVERY_PINGS),
+                Ok(next) => State::Recovering(next),
+                Err(qc_protocol::qc2::Failure::NotDcp) => State::Failed(Failure::NoShort),
+                Err(qc_protocol::qc2::Failure::NoEntry) => State::Failed(Failure::NoRelease),
+            },
             State::Releasing(since) if now_ms.saturating_sub(since) < RELEASE_MS => {
                 State::Releasing(since)
             }
             State::Releasing(_) if at_default => {
                 self.dp = WireDp::Mid;
                 self.malformed_ping = false;
-                drive.set(Some(Level::Mid), None);
-                State::Entering(Handshake::start(now_ms))
+                self.first_fault = None;
+                if request.is_none() && self.protocol != Protocol::Afc && DataDrive::divider(lines)
+                {
+                    drive.stage_divider();
+                    State::Divider(now_ms)
+                } else {
+                    State::Entering(drive.enter(now_ms))
+                }
             }
             State::Releasing(since) if now_ms.saturating_sub(since) < SETTLE_MS => {
                 State::Releasing(since)
             }
             State::Releasing(_) => State::Failed(Failure::Vbus),
+            State::Divider(since) => match DataDrive::divider_fault(lines) {
+                _ if !at_default => State::Failed(Failure::Vbus),
+                Some(fault) => State::Failed(Failure::Line(fault)),
+                None if now_ms.saturating_sub(since) < DEFAULT_SETTLE_MS => State::Divider(since),
+                None => State::Entering(drive.enter(now_ms)),
+            },
             State::Entering(handshake) => match lines {
                 None => State::Failed(Failure::Line(LineFault::Unreadable)),
                 Some(lines) => match handshake.poll(now_ms, lines.dm_mv) {
@@ -382,10 +443,20 @@ impl Run {
                 State::Settling(since, left)
             }
             // Recheck the measurements on the step that actually transmits.
-            State::Settling(..) | State::Pinging(_) | State::Detecting(_) if !at_default => {
+            State::Settling(..)
+            | State::Pinging(_)
+            | State::Detecting(_)
+            | State::ResetBus
+            | State::AfterReset(_)
+                if !at_default =>
+            {
                 State::Failed(Failure::Vbus)
             }
-            State::Settling(..) | State::Pinging(_) | State::Detecting(_)
+            State::Settling(..)
+            | State::Pinging(_)
+            | State::Detecting(_)
+            | State::ResetBus
+            | State::AfterReset(_)
                 if let Some(fault) = line_fault =>
             {
                 State::Failed(if answered {
@@ -394,12 +465,26 @@ impl Run {
                     Failure::Line(fault)
                 })
             }
+            State::ResetBus => match Phy::new(drive, adc.dm_input(), dp) {
+                None => State::Failed(Failure::Clock),
+                Some(mut phy) => match single_wire_protocols::reset_bus(&mut phy) {
+                    Ok(()) => State::AfterReset(embassy_time::Instant::now().as_millis()),
+                    Err(error) => State::Failed(Failure::Wire(error)),
+                },
+            },
+            State::AfterReset(since) if now_ms.saturating_sub(since) < DEFAULT_SETTLE_MS => {
+                State::AfterReset(since)
+            }
+            // No partial ratings, level change or second discovery sweep.
+            State::AfterReset(_) => State::Pinging(1),
             State::Settling(..) if self.protocol == Protocol::Afc => {
-                State::Detecting(Detection::new(self.protocol))
+                State::Detecting(Detection::Afc(afc::Detection::new()))
             }
             // Compatibility policy, not a protocol requirement: reserve
             // the last group for raised D+ only after complete silence.
-            State::Settling(_, PINGS_PER_GROUP) if dp == WireDp::Mid && !self.malformed_ping => {
+            State::Settling(_, PINGS_PER_GROUP)
+                if !self.recovering && dp == WireDp::Mid && !self.malformed_ping =>
+            {
                 self.dp = WireDp::Scp;
                 drive.wire(self.dp, None);
                 State::Settling(embassy_time::Instant::now().as_millis(), PINGS_PER_GROUP)
@@ -528,11 +613,29 @@ impl Run {
             State::Stopping(since, error) => State::Stopping(since, error),
             State::Failed(error) => State::Failed(error),
         };
-        match self.state {
-            State::Releasing(_) | State::Entering(_) => Status::Entering,
-            State::Settling(..) | State::Pinging(_) | State::Detecting(_) | State::Checking(_) => {
-                Status::Reading
+        if let State::Failed(fault) = self.state {
+            match fault {
+                // Only a VBUS failure or a valid negative reply supersedes
+                // the original read. An aborted reset still releases both lines.
+                Failure::Vbus | Failure::Wire(Error::NotScp | Error::NotFcp | Error::Nack) => {}
+                _ if let Some(first) = self.first_fault => self.state = State::Failed(first),
+                Failure::Read { error, .. } if can_reset && !error.is_timing() => {
+                    self.first_fault = Some(fault);
+                    self.state = State::ResetBus;
+                }
+                _ => {}
             }
+        }
+        match self.state {
+            State::Releasing(_) | State::Divider(_) | State::Entering(_) | State::Recovering(_) => {
+                Status::Entering
+            }
+            State::Settling(..)
+            | State::Pinging(_)
+            | State::ResetBus
+            | State::AfterReset(_)
+            | State::Detecting(_)
+            | State::Checking(_) => Status::Reading,
             State::Detected(adapter) => Status::Detected(adapter),
             State::Output {
                 ref session,
@@ -560,11 +663,27 @@ impl Run {
         let Some(mut phy) = Phy::new(drive, adc.dm_input(), self.dp) else {
             return State::Failed(Failure::Clock);
         };
-        match single_wire_protocols::discovery_ping(&mut phy) {
-            Ok(()) => return State::Detecting(Detection::new(self.protocol)),
-            Err(Error::Timeout) => {}
-            Err(Error::Framing) => self.malformed_ping = true,
-            Err(error) => return State::Failed(Failure::Wire(error)),
+        // Use the reply as the opening ping of the first read. Yielding here
+        // would miss the 1–2 UI request window. AFC never uses this link.
+        let (register, result) = match self.protocol {
+            Protocol::Scp => (
+                scp::Detection::new().next_register(),
+                scp::Detection::discover(&mut phy).map(Detection::Scp),
+            ),
+            Protocol::Fcp => (
+                fcp::Detection::new().next_register(),
+                fcp::Detection::discover(&mut phy).map(Detection::Fcp),
+            ),
+            Protocol::Afc => return State::Detecting(Detection::Afc(afc::Detection::new())),
+        };
+        match result {
+            Ok(detection) => return State::Detecting(detection),
+            Err(DiscoveryError::Ping(Error::Timeout)) => {}
+            Err(DiscoveryError::Ping(Error::Framing)) => self.malformed_ping = true,
+            Err(DiscoveryError::Read(error)) => {
+                return State::Failed(Failure::Wire(error).at_register(register));
+            }
+            Err(DiscoveryError::Ping(error)) => return State::Failed(Failure::Wire(error)),
         }
         drop(phy);
         match left - 1 {
@@ -671,14 +790,14 @@ fn communicate<R>(
 
 /// BASEPRI during timed exchanges: masks every NVIC line (priorities 1
 /// and above, `NVIC_PRIO_BITS` = 4) so no handler stretches a bit; SysTick
-/// (priority 0) still runs. Unmasked, handlers delayed single samples by
+/// (priority 0) still runs outside syncs. Handlers delayed samples by
 /// 33 µs against the 8 µs budget on hardware. Masked lines stay pending and
 /// run on restore, including during a released recovery gap. Thread-mode
 /// tasks still wait for this busy loop.
 const TRANSACTION_BASEPRI: u8 = 1 << (8 - hc32f460_pac::NVIC_PRIO_BITS);
 
 /// The pinned transport's 100-UI retry gap (also before an AFC reset).
-/// Its only other delay this long is the *driven* AFC reset pulse.
+/// The *driven* AFC and SCP/FCP reset pulses are just as long.
 const RECOVERY_US: u32 = 100 * single_wire_protocols::UI_US;
 
 struct Phy<'a> {
@@ -754,6 +873,12 @@ impl Transport for Phy<'_> {
     }
     fn sample(&mut self) -> Result<bool, Infallible> {
         Ok(self.receiver.high())
+    }
+    fn with_tx_sync<R>(&mut self, send: impl FnOnce(&mut Self) -> R) -> R {
+        // BASEPRI leaves SysTick running, but even 5 µs of timer work can
+        // spoil a 40 µs sync. Defer it through the next edge only: at most
+        // three nominal 40 µs pulses, well under the 1 ms tick period.
+        cortex_m::interrupt::free(|_| send(self))
     }
     fn now_us(&self) -> u32 {
         // A bounded detection finishes well before one 32-bit counter wrap.

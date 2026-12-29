@@ -30,6 +30,8 @@ pub const NOT_DETAIL: u8 = u8::MAX;
 pub const PASSTHROUGH: u8 = 1 << 0;
 pub const SCROLLING: u8 = 1 << 1;
 pub const LEVEL_SHIFT: u8 = 2;
+/// Detail footer omits scan actions while a full scan awaits a restart.
+pub const SCAN_RESTART_PENDING: u8 = 1 << 4;
 pub const TRUNCATED: u8 = 1 << 7;
 /// Entry tags.
 pub const ROW: u8 = 1;
@@ -91,6 +93,10 @@ impl Snapshot {
         } else {
             self.raw[FLAGS_AT] |= TRUNCATED;
         }
+    }
+
+    pub fn mark_scan_restart_pending(&mut self) {
+        self.raw[FLAGS_AT] |= SCAN_RESTART_PENDING;
     }
 
     /// Add one section's rows as `ui::draw_detail` lists them.

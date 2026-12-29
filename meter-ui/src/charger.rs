@@ -3,11 +3,21 @@ use firmware_core::settings::{AfcFindings, FcpFindings, QcFindings, ScpFindings}
 use qc_protocol::detect::Report;
 use qc_protocol::qc2::{Failure, Voltage};
 use qc_protocol::qc3::{MIN_MV, STEP_MV};
+use single_wire_protocols::scp::{Capabilities, Step};
 
-pub(super) fn single_wire_error(error: firmware_core::single_wire::Failure) -> &'static str {
+pub(super) fn single_wire_error(error: firmware_core::single_wire::Failure) -> Label {
     use firmware_core::single_wire::{Failure, LineFault};
     use single_wire_protocols::Error;
-    match error {
+    let mut label = Label::new();
+    if let Failure::Read { register, .. } = error {
+        let hex = b"0123456789ABCDEF";
+        label = label.push(b"0x").push(&[
+            hex[usize::from(register >> 4)],
+            hex[usize::from(register & 0xf)],
+            b' ',
+        ]);
+    }
+    let message = match error {
         Failure::Entry => "LEGACY ENTRY FAILED",
         Failure::NoShort => "D- DID NOT FOLLOW D+",
         Failure::NoRelease => "D- STAYED HIGH",
@@ -28,18 +38,39 @@ pub(super) fn single_wire_error(error: firmware_core::single_wire::Failure) -> &
         Failure::Clock => "MICROSECOND CLOCK FAILED",
         Failure::Silent => "FIRST EXCHANGE TIMEOUT",
         Failure::NoPing => "NO PING RESPONSE",
+        Failure::RegisterPing => "REGISTER PING TIMEOUT",
         Failure::Control(error) => match error {
             single_wire_protocols::control::ControlError::Wire(error) => {
-                single_wire_error(Failure::Wire(error))
+                return single_wire_error(Failure::Wire(error));
             }
             single_wire_protocols::control::ControlError::Request(_) => "UNSUPPORTED SETPOINT",
             single_wire_protocols::control::ControlError::Readback => "REGISTER READBACK FAILED",
             single_wire_protocols::control::ControlError::Protection => "PROTECTION / MODE LOST",
         },
-        Failure::Wire(error) => match error {
+        // Leave room for the address in the 24-column Charger rows.
+        Failure::Read {
+            error: Error::Timeout,
+            ..
+        } => "OPEN PING TIMEOUT",
+        Failure::Read {
+            error: Error::DataTimeout,
+            ..
+        } => "DATA TIMEOUT",
+        Failure::Read {
+            error: Error::Framing,
+            ..
+        } => "BAD SYNC OR PING",
+        Failure::Read { error, .. } | Failure::Wire(error) => match error {
             Error::Transport(never) => match never {},
             Error::Timing => "EDGE TIMING FAILED",
+            Error::SlowSample => "RX SAMPLE TOO SLOW",
+            Error::LateSample => "RX SAMPLE LATE",
+            Error::LongSync => "TX SYNC TOO LONG",
+            Error::LongPulse => "TX HOLD TOO LONG",
             Error::Timeout => "TRANSACTION TIMEOUT",
+            Error::ReplyPingTimeout => "REPLY PING TIMEOUT",
+            Error::DataTimeout => "REGISTER DATA TIMEOUT",
+            Error::FinalPingTimeout => "FINAL PING TIMEOUT",
             Error::Framing => "INVALID SYNC OR PING",
             Error::Parity => "PARITY CHECK FAILED",
             Error::Crc => "CRC CHECK FAILED",
@@ -48,14 +79,15 @@ pub(super) fn single_wire_error(error: firmware_core::single_wire::Failure) -> &
             Error::NotScp => "TYPE NOT PROGRAMMABLE",
             Error::NotFcp => "NO FCP VOLTAGES",
         },
-    }
+    };
+    label.push(message.as_bytes())
 }
 
 /// The SCP card's one line, laid out as a PPS or AVS range: the voltage
 /// range, the maximum current and, only when the adapter reports it, the
 /// rated power. Power is never derived from the voltage and current maxima,
 /// which need not be available together. Steps are on Charger info.
-pub(super) fn scp_range(cap: single_wire_protocols::scp::Capabilities) -> Label {
+pub(super) fn scp_range(cap: Capabilities) -> Label {
     let line = Label::new()
         .hundredths(u32::from(cap.min_mv))
         .push(b"-")
@@ -71,9 +103,42 @@ pub(super) fn scp_range(cap: single_wire_protocols::scp::Capabilities) -> Label 
     }
 }
 
+/// Keep the positive pair in its original format. For missing steps show
+/// which register answered, including either encoding of zero (Table B.19).
+pub(super) fn scp_steps(cap: Capabilities) -> Label {
+    fn step(label: Label, reply: Step, unit: &[u8]) -> Label {
+        match (reply, reply.value()) {
+            (_, Some(size)) => label.fixed(u32::from(size), 0).push(unit),
+            (Step::Nack, _) => label.push(b"NACK"),
+            (Step::Ack(0), _) => label.push(b"0x00"),
+            (Step::Ack(0x80), _) => label.push(b"0x80"),
+            _ => label.push(b"?"),
+        }
+    }
+
+    let label = Label::new().push(b"STEP: ");
+    if cap.vstep_mv.value().is_some() && cap.istep_ma.value().is_some() {
+        let volts = step(label, cap.vstep_mv, b"MV");
+        step(volts.push(b" / "), cap.istep_ma, b"MA")
+    } else {
+        let volts = step(label.push(b"V="), cap.vstep_mv, b"MV");
+        step(volts.push(b" I="), cap.istep_ma, b"MA")
+    }
+}
+
+pub(super) fn missing_scp_rating(cap: Capabilities) -> Option<&'static str> {
+    if cap.vstep_mv.value().is_none() || cap.istep_ma.value().is_none() {
+        Some("STEPS MISSING")
+    } else if cap.max_power_dw.is_none() {
+        Some("POWER MISSING")
+    } else {
+        None
+    }
+}
+
 pub fn scp_charger_lines(
     findings: Option<ScpFindings>,
-    ratings: Option<single_wire_protocols::scp::Capabilities>,
+    ratings: Option<Capabilities>,
     status: Option<firmware_core::single_wire::Status>,
 ) -> Lines {
     let mut rows = [[b' '; 24]; 8];
@@ -118,14 +183,10 @@ pub fn scp_charger_lines(
                     .hundredths(u32::from(cap.max_ma))
                     .push(b"A");
                 line(iout.as_str().as_bytes());
-                if let (Some(vstep), Some(istep)) = (cap.vstep_mv, cap.istep_ma) {
-                    let step = Label::new()
-                        .push(b"STEP: ")
-                        .fixed(u32::from(vstep), 0)
-                        .push(b"MV / ")
-                        .fixed(u32::from(istep), 0)
-                        .push(b"MA");
-                    line(step.as_str().as_bytes());
+                line(scp_steps(cap).as_str().as_bytes());
+                if let Some(reason) = missing_scp_rating(cap) {
+                    let why = Label::new().push(b"READ ONLY: ").push(reason.as_bytes());
+                    line(why.as_str().as_bytes());
                 }
                 if let Some(dw) = cap.max_power_dw {
                     let power = Label::new()
@@ -137,21 +198,22 @@ pub fn scp_charger_lines(
             } else {
                 line(b"TYPE REGISTER VERIFIED");
                 line(b"RATINGS NOT AVAILABLE");
+                line(b"READ ONLY");
             }
         }
         Some(ScpFindings::Unverified | ScpFindings::Failed(_)) => {
             line(b"SCP NOT VERIFIED");
             if let Some(ScpFindings::Failed(error)) = findings {
-                line(single_wire_error(error).as_bytes());
+                line(single_wire_error(error).as_str().as_bytes());
             } else if let Some(firmware_core::single_wire::Status::Failed(error)) = status {
-                line(single_wire_error(error).as_bytes());
+                line(single_wire_error(error).as_str().as_bytes());
             }
             line(b"SUPPORT NOT DETERMINED");
         }
         Some(ScpFindings::Absent) => {
             line(b"NO SCP");
             if let Some(firmware_core::single_wire::Status::Failed(error)) = status {
-                line(single_wire_error(error).as_bytes());
+                line(single_wire_error(error).as_str().as_bytes());
             }
         }
         None => {
@@ -168,6 +230,7 @@ pub fn fcp_charger_lines(
     findings: Option<FcpFindings>,
     adapter: Option<single_wire_protocols::fcp::Adapter>,
     status: Option<firmware_core::single_wire::Status>,
+    scan_pending: bool,
 ) -> Lines {
     let mut rows = [[b' '; 24]; 8];
     let mut row = 0;
@@ -217,21 +280,23 @@ pub fn fcp_charger_lines(
         Some(FcpFindings::Unverified | FcpFindings::Failed(_)) => {
             line(b"FCP NOT VERIFIED");
             if let Some(FcpFindings::Failed(error)) = findings {
-                line(single_wire_error(error).as_bytes());
+                line(single_wire_error(error).as_str().as_bytes());
             } else if let Some(failure) = failure {
-                line(failure.as_bytes());
+                line(failure.as_str().as_bytes());
             }
             line(b"SUPPORT NOT DETERMINED");
         }
         Some(FcpFindings::Absent) => {
             line(b"NO FCP");
             if let Some(failure) = failure {
-                line(failure.as_bytes());
+                line(failure.as_str().as_bytes());
             }
         }
         None => line(b"NOT TESTED YET"),
     }
-    line(b"HOLD OK: FULL RESCAN");
+    if !scan_pending {
+        line(b"HOLD OK: FULL RESCAN");
+    }
     rows
 }
 
@@ -239,6 +304,7 @@ pub fn fcp_charger_lines(
 pub fn afc_charger_lines(
     findings: Option<AfcFindings>,
     status: Option<firmware_core::single_wire::Status>,
+    scan_pending: bool,
 ) -> Lines {
     let mut rows = [[b' '; 24]; 8];
     let mut row = 0;
@@ -289,19 +355,21 @@ pub fn afc_charger_lines(
         Some(AfcFindings::Unverified) => {
             line(b"AFC NOT VERIFIED");
             if let Some(failure) = failure {
-                line(failure.as_bytes());
+                line(failure.as_str().as_bytes());
             }
             line(b"SUPPORT NOT DETERMINED");
         }
         Some(AfcFindings::Absent) => {
             line(b"NO AFC");
             if let Some(failure) = failure {
-                line(failure.as_bytes());
+                line(failure.as_str().as_bytes());
             }
         }
         None => line(b"NOT TESTED YET"),
     }
-    line(b"HOLD OK: FULL RESCAN");
+    if !scan_pending {
+        line(b"HOLD OK: FULL RESCAN");
+    }
     rows
 }
 
@@ -351,7 +419,12 @@ pub fn qc_charger_sections(findings: Option<QcFindings>) -> u32 {
 
 /// Section `section` of [`qc_charger_sections`]: what each Quick Charge
 /// version took in the last probe, or how to get one.
-pub fn qc_charger_lines(findings: Option<QcFindings>, mode: QcMode, section: u32) -> Lines {
+pub fn qc_charger_lines(
+    findings: Option<QcFindings>,
+    mode: QcMode,
+    section: u32,
+    scan_pending: bool,
+) -> Lines {
     let mut rows = [[b' '; 24]; 8];
     let mut row = 0;
     let mut line = |text: &[u8]| {
@@ -403,16 +476,13 @@ pub fn qc_charger_lines(findings: Option<QcFindings>, mode: QcMode, section: u32
                             .as_bytes(),
                     );
                 }
-                None => {
-                    line(b"NOT SUPPORTED");
-                    line(b"NO 0.2V STEPS");
-                }
+                None => line(b"0.2V STEPS NOT VERIFIED"),
             }
         }
         Some(QcFindings::Failed(Failure::NotDcp)) => {
             line(b"QUICK CHARGE");
-            line(b"NOT A CHARGING PORT");
-            line(b"D+ D- NOT SHORTED");
+            line(b"ENTRY NOT VERIFIED");
+            line(b"CHECK D+ D- AND VBUS");
         }
         Some(QcFindings::Failed(Failure::NoEntry)) => {
             line(b"QUICK CHARGE");
@@ -422,14 +492,18 @@ pub fn qc_charger_lines(findings: Option<QcFindings>, mode: QcMode, section: u32
         None if mode == QcMode::Pd => {
             line(b"QUICK CHARGE");
             line(b"NOT SCANNED YET");
-            line(b"HOLD OK: FULL RESCAN");
-            line(b"(QC/SCP/FCP/AFC AND PD)");
+            if !scan_pending {
+                line(b"HOLD OK: FULL RESCAN");
+                line(b"(QC/SCP/FCP/AFC AND PD)");
+            }
         }
         None => {
             line(b"QUICK CHARGE");
             line(b"NOT TESTED YET");
-            line(b"HOLD OK: FULL SCAN");
-            line(b"(QC/SCP/FCP/AFC)");
+            if !scan_pending {
+                line(b"HOLD OK: FULL SCAN");
+                line(b"(QC/SCP/FCP/AFC)");
+            }
         }
     }
     rows

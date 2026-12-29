@@ -50,6 +50,13 @@ pub enum Failure {
     Silent,
     /// No SCP/FCP discovery ping saw D− high in the response window.
     NoPing,
+    /// Discovery succeeded but a fresh opening ping for a register did not.
+    RegisterPing,
+    /// First exhausted register read, before any communication reset.
+    Read {
+        register: u8,
+        error: single_wire_protocols::Error<core::convert::Infallible>,
+    },
     Wire(single_wire_protocols::Error<core::convert::Infallible>),
     Control(single_wire_protocols::control::ControlError<core::convert::Infallible>),
 }
@@ -70,13 +77,30 @@ impl Failure {
         )
     }
 
-    /// Flash reserves zero for older scans without a failure reason.
-    pub fn saved_code(self) -> u32 {
-        u32::from(self.code()) + 1
+    /// Only a failed exchange gets an address, not a negative answer.
+    /// Zero is reserved for older records and faults outside identification.
+    pub fn at_register(self, register: u8) -> Self {
+        use single_wire_protocols::Error;
+        match self {
+            Self::Wire(Error::NotScp | Error::NotFcp | Error::Nack) => self,
+            Self::Wire(error) if register != 0 => Self::Read { register, error },
+            _ => self,
+        }
     }
 
-    pub fn from_saved_code(code: u8) -> Option<Self> {
-        Self::from_code(code.checked_sub(1)?)
+    /// Flash reserves zero for older scans without a failure reason. Keep
+    /// the reason in the low byte, and the optional address above it.
+    pub fn saved_code(self) -> u32 {
+        let register = match self {
+            Self::Read { register, .. } => register,
+            _ => 0,
+        };
+        u32::from(u16::from_be_bytes([register, self.code()])) + 1
+    }
+
+    pub fn from_saved_code(word: u16) -> Option<Self> {
+        let [register, code] = word.to_be_bytes();
+        Some(Self::from_code(code.checked_sub(1)?)?.at_register(register))
     }
 
     /// A single-wire failure: its kind in the high nibble, details in the
@@ -95,7 +119,8 @@ impl Failure {
             Failure::NoShort => 5,
             Failure::NoRelease => 6,
             Failure::NoPing => 7,
-            Failure::Wire(error) => 0x10 | error_code(error),
+            Failure::RegisterPing => 8,
+            Failure::Wire(error) | Failure::Read { error, .. } => 0x10 | error_code(error),
             Failure::Control(ControlError::Wire(error)) => 0x20 | error_code(error),
             Failure::Control(ControlError::Request(_)) => 0x30,
             Failure::Control(ControlError::Readback) => 0x31,
@@ -117,6 +142,7 @@ impl Failure {
                 Self::NoShort,
                 Self::NoRelease,
                 Self::NoPing,
+                Self::RegisterPing,
             ]
             .get(usize::from(kind))?,
             (1, error) => Self::Wire(wire_error(error)?),
@@ -155,6 +181,13 @@ fn error_code(error: single_wire_protocols::Error<core::convert::Infallible>) ->
         Error::Ack => 6,
         Error::NotScp => 7,
         Error::NotFcp => 8,
+        Error::ReplyPingTimeout => 9,
+        Error::DataTimeout => 10,
+        Error::FinalPingTimeout => 11,
+        Error::SlowSample => 12,
+        Error::LateSample => 13,
+        Error::LongSync => 14,
+        Error::LongPulse => 15,
     }
 }
 
@@ -170,6 +203,13 @@ fn wire_error(code: u8) -> Option<single_wire_protocols::Error<core::convert::In
         Error::Ack,
         Error::NotScp,
         Error::NotFcp,
+        Error::ReplyPingTimeout,
+        Error::DataTimeout,
+        Error::FinalPingTimeout,
+        Error::SlowSample,
+        Error::LateSample,
+        Error::LongSync,
+        Error::LongPulse,
     ]
     .get(usize::from(code))
     .copied()

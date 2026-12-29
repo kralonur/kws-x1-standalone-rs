@@ -4,8 +4,9 @@ use core::sync::atomic::Ordering;
 
 use embassy_time::{Instant, Timer};
 use firmware_core::buttons::{self as button_logic, Detail, Page, Tab};
+use firmware_core::charger_scan::{ChargerScan, RecoveryStatus};
 use firmware_core::settings::{
-    AfcFindings, FcpFindings, NextBoot, QcFindings, ScpFindings, Screen,
+    AfcFindings, FcpFindings, NextBoot, QcFindings, ScanCheckpoint, ScpFindings, Screen,
 };
 use hc32f460_hal::gpio::InputPin;
 
@@ -15,9 +16,31 @@ use crate::panel::Orientation;
 use crate::tasks::screen_orientation;
 use crate::{
     BUTTON_GAP_MS, BUTTON_STATE, CABLE_ASKED, DETAIL_VIEW, METER_MEAN, ORIENTATION, PD_COMMANDS,
-    QC_STATUS, SETTINGS_SAVE, WindowPeak, qc_drive, settings_store, single_wire_drive,
-    with_observation,
+    QC_PHASE, QC_PHASE_HANDLED, QC_STATUS, SETTINGS_SAVE, WindowPeak, qc_drive, settings_store,
+    single_wire_drive, with_observation,
 };
+
+/// Only an interrupted Charger scan can accept a fresh OK during startup.
+/// Standalone probes keep their full release gate and any-key retry veto.
+pub async fn startup_release(
+    inputs: &[InputPin],
+    requested: NextBoot,
+    resume: Option<Screen>,
+) -> u8 {
+    if requested != NextBoot::LocalProbe {
+        return 0;
+    }
+    if resume != Some(Screen::Charger) {
+        return button_logic::DEFAULT_THRESHOLD;
+    }
+    for _ in 0..button_logic::DEFAULT_THRESHOLD {
+        Timer::after_millis(u64::from(button_logic::POLL_MS)).await;
+        if inputs.iter().any(InputPin::is_low) {
+            return button_logic::DEFAULT_THRESHOLD;
+        }
+    }
+    0
+}
 
 /// Navigation is retained even when a press and release both finish during
 /// a frame. Only a potential settings rollover waits for display/I2C idle.
@@ -29,6 +52,8 @@ pub async fn button_task(
     // What the previous boot asked this one to be, and the screen it opens on.
     requested: NextBoot,
     resume: Option<Screen>,
+    mut interrupted_scan: Option<ScanCheckpoint>,
+    mut release_keys: u8,
 ) {
     // `pd-boot-diagnostic`: open on the PD page so the state before a
     // source Hard Reset is on screen (docs/SAFETY.md).
@@ -41,12 +66,31 @@ pub async fn button_task(
         .is_some_and(|record| record.error >= flash_log::PANIC);
     #[cfg(not(feature = "cable-log"))]
     let fatal = false;
-    let mut navigation = if cfg!(feature = "pd-boot-diagnostic") || fatal {
+    let diagnostic = cfg!(feature = "pd-boot-diagnostic") || fatal;
+    let mut navigation = if diagnostic {
         button_logic::Navigation::new(Page::Groups(Tab::detail(Detail::Pd)), saved)
     } else if let Some(screen) = resume {
         button_logic::Navigation::new(Page::resume(screen, requested.silent()), saved)
     } else {
         button_logic::Navigation::new(Page::default(), saved)
+    };
+    // An interrupted full scan may still have OK held at power-up. Its
+    // confirmation must be a fresh press. Any key also vetoes auto-retry.
+    // RSTF0 bit 0 (power-on) must stand alone for scan recovery.
+    const POWER_ON: u16 = 1;
+    let mut recovery = match resume {
+        _ if requested != NextBoot::LocalProbe || diagnostic => RecoveryStatus::Ineligible,
+        Some(Screen::Scp | Screen::Fcp) => RecoveryStatus::WaitingForPort,
+        _ if crate::reset_flags() != POWER_ON => RecoveryStatus::ResetFlags,
+        None => RecoveryStatus::NotCleared,
+        Some(Screen::Charger) if interrupted_scan.is_some_and(ScanCheckpoint::early_qc) => {
+            if release_keys == 0 {
+                RecoveryStatus::WaitingForPort
+            } else {
+                RecoveryStatus::BootKey
+            }
+        }
+        _ => RecoveryStatus::Ineligible,
     };
     let input_sender = &BUTTON_STATE;
     let mut release = QC_STATUS.updates();
@@ -73,8 +117,33 @@ pub async fn button_task(
         if screen_orientation(rotation, sensed_rotation) == Orientation::Inverted {
             raw = button_logic::swap_arrows(raw);
         }
+        if raw != 0 {
+            if navigation.cancel_recovery() {
+                // An OK that stopped identification cannot start a full scan.
+                recovery = RecoveryStatus::KeyCancelled;
+                release_keys = button_logic::DEFAULT_THRESHOLD;
+            } else if recovery == RecoveryStatus::WaitingForPort {
+                recovery = RecoveryStatus::KeyBeforeQuiet;
+            }
+        }
+        if release_keys > 0 {
+            release_keys = if raw == 0 {
+                release_keys - 1
+            } else {
+                button_logic::DEFAULT_THRESHOLD
+            };
+            raw = 0;
+        }
         // Selecting needs a sink session that has received the charger's offer.
         let (silent, restarting_pd, settled) = with_observation(|observation| {
+            if !observation.can_retry_probe() {
+                if navigation.cancel_recovery() {
+                    recovery = RecoveryStatus::PortChanged;
+                }
+            } else if recovery == RecoveryStatus::WaitingForPort && release_keys == 0 {
+                navigation.retry_probe(interrupted_scan);
+                recovery = RecoveryStatus::Attempted;
+            }
             navigation
                 .set_selectable(observation.spr.is_some() && observation.capabilities.is_some());
             navigation.set_passthrough(observation.pc13_high == Some(true));
@@ -154,11 +223,23 @@ pub async fn button_task(
         };
         // Once handed off, don't start another trigger during the voltage
         // checks. A failed restart leaves navigation and snapshots available.
-        let (input, command) = navigation.update(if restart_pending || restarting_pd {
+        let raw = if restart_pending || restarting_pd {
             0
         } else {
             raw
+        };
+        let phase = QC_PHASE.try_take();
+        let (mut input, command) = navigation.update_with_vbus(raw, phase, || {
+            let (at, mv) = crate::METER_VBUS.get()?;
+            // Allow one missed meter period, never a stale reading after a stall.
+            mv.filter(|_| at.elapsed() <= crate::METER_READ_PERIOD * 2)
         });
+        if matches!(input.scan, ChargerScan::Running { .. }) || input.scan_restart_pending() {
+            interrupted_scan = None;
+        }
+        input.interrupted_scan = interrupted_scan;
+        input.recovery = recovery;
+        input.release_keys = release_keys != 0;
         let command = scan_end.or(command);
         rotation = input.settings.rotation;
         let log_changed = log_enabled != input.settings.log_enabled;
@@ -186,6 +267,11 @@ pub async fn button_task(
             SETTINGS_SAVE.send_changed(store.status());
         }
         input_sender.send_changed(input);
+        // A cancellation or failed save must also wake the line task. A
+        // failed write leaves the previous verified marker, not a retry.
+        if phase.is_some() {
+            QC_PHASE_HANDLED.signal(());
+        }
         if restart {
             // Discard any status from before withdrawing the trigger, even
             // one sent while saving settings. A cached Off may be stale.

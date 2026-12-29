@@ -116,16 +116,18 @@ impl DetailState {
         header: &Header<'_>,
         page: Detail,
         scrolling: bool,
+        scan_pending: bool,
     ) -> ListView {
         self.view.end = self.rows.saturating_sub(LIST_ROWS);
         // Only the sink's PD session page scans; passthrough only listens.
-        let sink = matches!(
-            header,
-            Header::Tabs {
-                passthrough: false,
-                ..
-            }
-        );
+        let sink = !scan_pending
+            && matches!(
+                header,
+                Header::Tabs {
+                    passthrough: false,
+                    ..
+                }
+            );
         scrollbar(
             target,
             u32::from(self.rows),
@@ -141,7 +143,7 @@ impl DetailState {
                 (true, false) if page == Detail::Charger => "OK done",
                 (true, _) => "< > scroll  OK done",
                 (false, true) => match page {
-                    Detail::Charger => "< > tabs  OK scroll  hold OK scan",
+                    Detail::Charger if !scan_pending => "< > tabs  OK scroll  hold OK scan",
                     Detail::Pd if sink => "< > tabs  OK scroll  hold OK scan",
                     Detail::Cable => "< > tabs  OK scroll  hold OK read",
                     _ => "< > tabs  OK scroll",
@@ -165,6 +167,7 @@ pub fn draw_detail<D: Target, const WIDTH: usize>(
     sections: &mut dyn Iterator<Item = [[u8; WIDTH]; 8]>,
     top: u16,
     scrolling: bool,
+    scan_pending: bool,
 ) -> ListView {
     const { assert!(WIDTH <= WIDE_COLUMNS, "detail rows wider than the screen") };
     let (_, accent) = tab_style(Tab::detail(page), false);
@@ -183,5 +186,8 @@ pub fn draw_detail<D: Target, const WIDTH: usize>(
             state.push_row(target, section as u16, index, line);
         }
     }
-    state.finish(target, header, page, scrolling)
+    if scan_pending && let Some(snapshot) = target.snapshot() {
+        snapshot.mark_scan_restart_pending();
+    }
+    state.finish(target, header, page, scrolling, scan_pending)
 }
