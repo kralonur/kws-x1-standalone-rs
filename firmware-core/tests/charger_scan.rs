@@ -15,6 +15,8 @@ use qc_protocol::detect::Report;
 use qc_protocol::qc2::Failure;
 
 const CHARGER: Page = Page::Tabs(Tab::detail(Detail::Charger));
+/// Long enough to pass the 500 ms OK hold and debounce, in milliseconds.
+const HOLD_MS: u32 = 600;
 const REPORT: Report = Report {
     v9: true,
     v12: true,
@@ -24,7 +26,6 @@ const REPORT: Report = Report {
 
 fn hold_ok(nav: &mut Navigation) -> (Input, Option<PdCommand>) {
     // The public UI's long-press gesture, including debounce and release.
-    const HOLD_MS: u32 = 600;
     let mut input = Input::default();
     let mut command = None;
     for (pressed, samples) in [(OK, HOLD_MS / POLL_MS), (0, u32::from(DEFAULT_THRESHOLD))] {
@@ -44,6 +45,46 @@ fn local_scan() -> Navigation {
     assert_eq!(input.page, Page::Open(Open::Probe(QcPage::Charger)));
     assert_eq!(input.qc_request(), Some(QcTarget::Detect));
     nav
+}
+
+// If the divider transition cuts power while OK is still down, the next
+// boot must veto recovery. Don't drive or arm a checkpoint until release.
+#[test]
+fn local_scan_waits_for_a_clean_release_before_qc() {
+    let mut nav = Navigation::new(CHARGER, Settings::default());
+    for _ in 0..HOLD_MS / POLL_MS {
+        let (input, command) = nav.update_with_vbus(OK, None, || Some(5100));
+        assert_eq!(command, None);
+        assert_eq!(input.qc_request(), None);
+        assert_eq!(input.settings.next_boot, NextBoot::Normal);
+    }
+    for key in [BACK, OK | RIGHT] {
+        let mut mixed = nav;
+        for raw in [key, 0] {
+            for _ in 0..DEFAULT_THRESHOLD {
+                assert_eq!(mixed.update(raw).0.qc_request(), None);
+            }
+        }
+    }
+    let mut cancelled = nav;
+    cancelled.set_selectable(true);
+    cancelled.set_selectable(false);
+    for _ in 0..DEFAULT_THRESHOLD {
+        assert_eq!(cancelled.update(0).0.qc_request(), None);
+    }
+    // A bounce restarts the same three-sample debounce as an ordinary tap.
+    let short_release = |nav: &mut Navigation| {
+        for _ in 1..DEFAULT_THRESHOLD {
+            assert_eq!(nav.update(0).0.qc_request(), None);
+        }
+    };
+    short_release(&mut nav);
+    assert_eq!(nav.update(OK).0.qc_request(), None);
+    short_release(&mut nav);
+    let started = nav.update_with_vbus(0, None, || Some(5100)).0;
+    assert_eq!(started.qc_request(), Some(QcTarget::Detect));
+    assert_eq!(started.settings.next_boot, NextBoot::LocalProbe);
+    assert!(started.settings.scan_checkpoint.is_some());
 }
 
 #[test]

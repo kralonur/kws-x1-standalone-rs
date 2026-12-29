@@ -605,6 +605,14 @@ impl ScanCheckpoint {
         })
     }
 
+    /// Only a power loss before QC requests can qualify for identification.
+    pub fn early_qc(self) -> bool {
+        matches!(
+            self.stage,
+            CheckpointStage::Qc(QcPhase::Divider | QcPhase::Handshake)
+        )
+    }
+
     pub fn vbus_mv(self) -> Option<u16> {
         (self.voltage != 0)
             .then(|| (Self::MIN_MV + u32::from(self.voltage - 1) * Self::STEP_MV) as u16)

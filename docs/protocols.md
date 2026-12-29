@@ -325,8 +325,9 @@ that keeps 5 V up but talks again while the meter stays silent has ended the
 contract, and the scan goes on without a replug. The 5 A cable test in step 3
 always needs the power cycle.
 
-Without PD, QC, SCP, FCP and AFC identification run directly and finish on Charger
-info, without a PD restart. If power is interrupted, the meter reopens
+Without PD, release OK at `RELEASE OK TO START`. Only then does the meter
+begin QC, SCP, FCP and AFC testing. It finishes on Charger info without a
+PD restart. If power is interrupted, the meter reopens
 Charger rather than repeating a voltage-changing scan. After a power-on
 reset during QC divider preparation or handshake it can identify SCP and
 FCP once at 5 V on a quiet port. It starts from new measurements, skips

@@ -6,7 +6,9 @@
 //! the device.
 
 use crate::calibration::{Calibration, Mean, Wizard};
-use crate::charger_scan::{AfcOutcome, CancelOutcome, ChargerScan, Recovery, ScanMode, ScanStage};
+use crate::charger_scan::{
+    AfcOutcome, CancelOutcome, ChargerScan, Recovery, RecoveryStatus, ScanMode, ScanStage,
+};
 use crate::power_history::{GraphTrace, GraphWindow};
 use crate::qc;
 use crate::ripple::{Scale as RippleScale, Timebase as RippleTimebase};
@@ -1023,6 +1025,7 @@ pub struct Input {
     pub scan: ChargerScan,
     /// Previous boot's diagnostic, kept separate from current results.
     pub interrupted_scan: Option<ScanCheckpoint>,
+    pub recovery: RecoveryStatus,
     /// A held key from before the interruption cannot confirm a retry.
     pub release_keys: bool,
     /// A probe's request is withdrawn until the charger has given PD up
@@ -1554,10 +1557,7 @@ impl Navigation {
         {
             return;
         }
-        let early_qc = matches!(
-            interrupted.map(|c| c.stage),
-            Some(CheckpointStage::Qc(QcPhase::Divider | QcPhase::Handshake))
-        );
+        let early_qc = interrupted.is_some_and(ScanCheckpoint::early_qc);
         self.input.page = match self.input.page {
             Page::Tabs(Tab::Detail {
                 page: Detail::Charger,
@@ -1628,6 +1628,11 @@ impl Navigation {
             self.confirm_log_clear(raw_pressed);
             return (self.input, None);
         }
+        // A chord consumes OK without a physical release. Cancel before the
+        // shortcut can hide that key from the debouncer.
+        if self.input.scan == ChargerScan::AwaitRelease && raw_pressed & !OK != 0 {
+            self.input.scan = ChargerScan::Idle;
+        }
         let raw_pressed = self.log_shortcut(raw_pressed);
         let before = self.debounce.stable();
         let after = self.debounce.update(raw_pressed, DEFAULT_THRESHOLD);
@@ -1680,8 +1685,12 @@ impl Navigation {
                 }
             }
         } else {
-            if falling & OK != 0 && !self.ok_long {
-                command = self.ok().or(command);
+            if falling & OK != 0 {
+                if self.input.scan == ChargerScan::AwaitRelease {
+                    self.input.scan.start_local();
+                } else if !self.ok_long {
+                    command = self.ok().or(command);
+                }
             }
             self.ok_held = 0;
             self.ok_long = false;
@@ -1890,10 +1899,17 @@ impl Navigation {
                 ChargerScan::schedule_persisted(&mut self.input.settings, self.plug_in_charger);
                 Some(Some(PdCommand::Restart))
             }
-            // Without PD, test directly and return to Charger info.
+            // The first drive can cut power immediately. A key held into
+            // that boot would veto read-only recovery.
             Detail::Charger => {
-                self.input.scan.start_local();
-                self.input.page = Page::Open(Open::Probe(QcPage::Charger));
+                if self.input.pressed == OK
+                    && !self.input.passthrough
+                    && !self.input.scan.is_running()
+                {
+                    self.input.trigger = None;
+                    self.input.scan = ChargerScan::AwaitRelease;
+                    self.input.page = Page::Tabs(Tab::detail(Detail::Charger));
+                }
                 Some(None)
             }
             _ => None,

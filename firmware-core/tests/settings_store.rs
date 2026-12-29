@@ -595,7 +595,9 @@ fn standalone_results_do_not_consume_flash_records() {
 // one word; a changing voltage must neither wear flash nor invent findings.
 #[test]
 fn local_scan_checkpoints_only_stage_starts() {
-    use firmware_core::buttons::{Detail, Navigation, OK, POLL_MS, Page, QcTarget, Tab};
+    use firmware_core::buttons::{
+        DEFAULT_THRESHOLD, Detail, Navigation, OK, POLL_MS, Page, QcTarget, Tab,
+    };
     use firmware_core::charger_scan::Recovery;
     use firmware_core::settings::{
         AfcFindings, CheckpointStage::*, FcpFindings, NextBoot, QcFindings, QcPhase, ScpFindings,
@@ -618,6 +620,9 @@ fn local_scan_checkpoints_only_stage_starts() {
     let mut nav = Navigation::new(Page::Tabs(Tab::detail(Detail::Charger)), baseline);
     for _ in 0..600 / POLL_MS {
         nav.update_with_vbus(OK, None, || Some(5049));
+    }
+    for _ in 0..DEFAULT_THRESHOLD {
+        nav.update_with_vbus(0, None, || Some(5049));
     }
     for (stage, sample, expected) in [
         (Qc(QcPhase::Start), Some(5049), Some(5000)),

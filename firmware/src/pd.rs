@@ -313,7 +313,8 @@ pub fn interrupted_scan_lines(
     flags: u16,
     input: &firmware_core::buttons::Input,
 ) -> ui::Lines {
-    use firmware_core::settings::{CheckpointStage, QcPhase};
+    use firmware_core::charger_scan::RecoveryStatus;
+    use firmware_core::settings::{CheckpointStage, FcpFindings, QcPhase, ScpFindings};
 
     let mut rows = [[b' '; 24]; 8];
     put(&mut rows[0], b"SCAN INTERRUPTED");
@@ -344,16 +345,36 @@ pub fn interrupted_scan_lines(
     put(&mut rows[5], b"DISCONNECT ANY LOAD");
     put(
         &mut rows[6],
-        match (input.settings.scp_findings, input.settings.fcp_findings) {
-            (Some(_), Some(_)) => b"SCP/FCP RESULTS BELOW",
-            (Some(_), None) => b"SCP RESULT BELOW",
-            _ => b"RETRY ON THE SAME PORT",
+        match input.recovery {
+            RecoveryStatus::Ineligible => b"NO AUTO ID: SCAN STAGE",
+            RecoveryStatus::ResetFlags => b"NO AUTO ID: RESET FLAGS",
+            RecoveryStatus::NotCleared => b"NO AUTO ID: CLEAR FAILED",
+            RecoveryStatus::BootKey => b"NO AUTO ID: KEY AT BOOT",
+            RecoveryStatus::WaitingForPort => b"WAITING FOR QUIET PORT",
+            RecoveryStatus::KeyBeforeQuiet => b"KEY BEFORE PORT READY",
+            RecoveryStatus::KeyCancelled => b"AUTO ID CANCELLED: KEY",
+            RecoveryStatus::PortChanged => b"STOPPED: PORT CHANGED",
+            RecoveryStatus::Attempted => {
+                match (input.settings.scp_findings, input.settings.fcp_findings) {
+                    (_, Some(FcpFindings::Failed(_) | FcpFindings::Unverified)) => {
+                        b"FCP FAILED: SEE BELOW"
+                    }
+                    (_, Some(_)) => b"SCP/FCP RESULTS BELOW",
+                    (Some(ScpFindings::Failed(_) | ScpFindings::Unverified), _) => {
+                        b"SCP FAILED: SEE BELOW"
+                    }
+                    (Some(_), _) => b"SCP RESULT BELOW",
+                    _ => b"NO AUTO ID: NOT READY",
+                }
+            }
         },
     );
     put(
         &mut rows[7],
         if input.release_keys {
             b"RELEASE KEYS"
+        } else if input.recovery == RecoveryStatus::WaitingForPort {
+            b"ANY KEY CANCELS AUTO ID"
         } else {
             b"HOLD OK: FULL SCAN"
         },

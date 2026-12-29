@@ -4,7 +4,7 @@ use core::sync::atomic::Ordering;
 
 use embassy_time::{Instant, Timer};
 use firmware_core::buttons::{self as button_logic, Detail, Page, Tab};
-use firmware_core::charger_scan::ChargerScan;
+use firmware_core::charger_scan::{ChargerScan, RecoveryStatus};
 use firmware_core::settings::{
     AfcFindings, FcpFindings, NextBoot, QcFindings, ScanCheckpoint, ScpFindings, Screen,
 };
@@ -76,17 +76,22 @@ pub async fn button_task(
     };
     // An interrupted full scan may still have OK held at power-up. Its
     // confirmation must be a fresh press. Any key also vetoes auto-retry.
-    let local = requested == NextBoot::LocalProbe;
-    // RSTF0 bit 0 (power-on) must stand alone for scan recovery. A pin
-    // reset, ambiguous flags or a key during startup leaves only the notice.
+    // RSTF0 bit 0 (power-on) must stand alone for scan recovery.
     const POWER_ON: u16 = 1;
-    let mut retry = local
-        && !diagnostic
-        && match resume {
-            Some(Screen::Scp | Screen::Fcp) => true,
-            Some(Screen::Charger) => release_keys == 0 && crate::reset_flags() == POWER_ON,
-            _ => false,
-        };
+    let mut recovery = match resume {
+        _ if requested != NextBoot::LocalProbe || diagnostic => RecoveryStatus::Ineligible,
+        Some(Screen::Scp | Screen::Fcp) => RecoveryStatus::WaitingForPort,
+        _ if crate::reset_flags() != POWER_ON => RecoveryStatus::ResetFlags,
+        None => RecoveryStatus::NotCleared,
+        Some(Screen::Charger) if interrupted_scan.is_some_and(ScanCheckpoint::early_qc) => {
+            if release_keys == 0 {
+                RecoveryStatus::WaitingForPort
+            } else {
+                RecoveryStatus::BootKey
+            }
+        }
+        _ => RecoveryStatus::Ineligible,
+    };
     let input_sender = &BUTTON_STATE;
     let mut release = QC_STATUS.updates();
     let mut orientation_updates = ORIENTATION.updates();
@@ -113,10 +118,12 @@ pub async fn button_task(
             raw = button_logic::swap_arrows(raw);
         }
         if raw != 0 {
-            retry = false;
             if navigation.cancel_recovery() {
                 // An OK that stopped identification cannot start a full scan.
+                recovery = RecoveryStatus::KeyCancelled;
                 release_keys = button_logic::DEFAULT_THRESHOLD;
+            } else if recovery == RecoveryStatus::WaitingForPort {
+                recovery = RecoveryStatus::KeyBeforeQuiet;
             }
         }
         if release_keys > 0 {
@@ -130,10 +137,12 @@ pub async fn button_task(
         // Selecting needs a sink session that has received the charger's offer.
         let (silent, restarting_pd, settled) = with_observation(|observation| {
             if !observation.can_retry_probe() {
-                navigation.cancel_recovery();
-            } else if retry && release_keys == 0 {
+                if navigation.cancel_recovery() {
+                    recovery = RecoveryStatus::PortChanged;
+                }
+            } else if recovery == RecoveryStatus::WaitingForPort && release_keys == 0 {
                 navigation.retry_probe(interrupted_scan);
-                retry = false;
+                recovery = RecoveryStatus::Attempted;
             }
             navigation
                 .set_selectable(observation.spr.is_some() && observation.capabilities.is_some());
@@ -229,6 +238,7 @@ pub async fn button_task(
             interrupted_scan = None;
         }
         input.interrupted_scan = interrupted_scan;
+        input.recovery = recovery;
         input.release_keys = release_keys != 0;
         let command = scan_end.or(command);
         rotation = input.settings.rotation;

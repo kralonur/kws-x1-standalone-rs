@@ -162,7 +162,12 @@ and checks AFC at 5 V, 9 V and 12 V. It saves the current stage and completed re
 (including available SCP ratings) for source restarts and the PD/cable boot.
 The final PD/cable part asks for the EPR offer and shows the carried results.
 
-Without PD, a user-started test saves its tab before probing. A full scan
+Without PD, a full scan waits for the initiating OK hold to be released
+before saving its checkpoint or starting QC. A second key cancels the
+prompt, as does a live PD offer. This keeps the original hold from
+blocking recovery if the first drive interrupts power.
+
+A user-started local test saves its tab before probing. A full scan
 always saves **Charger**, never a standalone trigger. Its marker reuses the
 otherwise empty QC/SCP fields for a diagnostic checkpoint at the start of
 each stage. During QC, the line task waits for a save attempt before the

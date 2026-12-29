@@ -570,6 +570,13 @@ pub fn draw_qc2<D: Target>(target: &mut D, header: &Header<'_>, page: &Qc2) {
     hint(target, header, hint_text);
 }
 
+/// The hold has not started a probe. A second key cancels the prompt.
+pub fn draw_scan_start<D: Target>(target: &mut D, header: &Header<'_>) {
+    draw_header(target, header);
+    notice(target, "RELEASE OK TO START", "Disconnect any load", ORANGE);
+    hint(target, header, "BACK cancel  up to 20V on the output");
+}
+
 /// The probe, on either Quick Charge tab: what it is asking the charger.
 pub fn draw_probe<D: Target>(target: &mut D, header: &Header<'_>, status: Status) {
     if let Some(snapshot) = target.snapshot() {

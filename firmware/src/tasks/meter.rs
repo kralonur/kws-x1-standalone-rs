@@ -5,6 +5,7 @@ use core::sync::atomic::Ordering;
 use embassy_time::{Instant, Timer};
 use firmware_core::buttons::{self as button_logic, Detail, MAX_TABS, Page, QcTarget, Tab, View};
 use firmware_core::calibration::{Average, Calibration};
+use firmware_core::charger_scan::{ChargerScan, RecoveryStatus};
 use firmware_core::dcp::Driven;
 use firmware_core::energy::{Totals, Tracker};
 use firmware_core::power_history::{self, History};
@@ -690,6 +691,10 @@ fn draw_view(
     state: &FrameState<'_>,
 ) -> Option<(Detail, ui::ListView)> {
     let input = state.input;
+    if input.scan == ChargerScan::AwaitRelease {
+        ui::draw_scan_start(canvas, header);
+        return None;
+    }
     let last_raw_v = state.last_raw_v;
     let last_raw_i = state.last_raw_i;
     let lines = state.lines;
@@ -1044,7 +1049,9 @@ fn draw_view(
                         })),
                         if before_scan { 0 } else { top },
                         scrolling,
-                        scan_pending || input.release_keys,
+                        scan_pending
+                            || input.release_keys
+                            || input.recovery == RecoveryStatus::WaitingForPort,
                     )
                 }
                 Detail::Cable => ui::draw_detail(

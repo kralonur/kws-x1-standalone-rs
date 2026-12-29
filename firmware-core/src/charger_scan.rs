@@ -84,11 +84,29 @@ pub enum Recovery {
     Fcp(u8),
 }
 
+/// Why this boot did or did not attempt read-only identification. Volatile:
+/// completed protocols report their findings separately on Charger.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RecoveryStatus {
+    #[default]
+    Ineligible,
+    ResetFlags,
+    NotCleared,
+    BootKey,
+    WaitingForPort,
+    KeyBeforeQuiet,
+    Attempted,
+    KeyCancelled,
+    PortChanged,
+}
+
 /// Explicit state of a Charger-page scan.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ChargerScan {
     #[default]
     Idle,
+    /// The local hold was accepted, but no probe or boot marker is armed yet.
+    AwaitRelease,
     Recover(Recovery),
     Running {
         mode: ScanMode,
@@ -468,7 +486,7 @@ impl ChargerScan {
     pub fn cancel(&mut self, settings: &mut Settings, silent: bool) -> CancelOutcome {
         match *self {
             Self::Idle => CancelOutcome::NotScanning,
-            Self::Recover(_) => {
+            Self::AwaitRelease | Self::Recover(_) => {
                 *self = Self::Idle;
                 CancelOutcome::Cancelled { restart: false }
             }
@@ -516,7 +534,8 @@ impl ChargerScan {
     pub fn abort_local(&mut self) {
         if matches!(
             self,
-            Self::Recover(_)
+            Self::AwaitRelease
+                | Self::Recover(_)
                 | Self::Running {
                     mode: ScanMode::Local,
                     ..
