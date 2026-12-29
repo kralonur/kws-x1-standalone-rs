@@ -88,13 +88,7 @@ pub(super) fn single_wire_error(error: firmware_core::single_wire::Failure) -> L
 /// rated power. Power is never derived from the voltage and current maxima,
 /// which need not be available together. Steps are on Charger info.
 pub(super) fn scp_range(cap: Capabilities) -> Label {
-    let line = Label::new()
-        .hundredths(u32::from(cap.min_mv))
-        .push(b"-")
-        .hundredths(u32::from(cap.max_mv))
-        .push(b"V  ")
-        .hundredths(u32::from(cap.max_ma))
-        .push(b"A");
+    let line = Label::supply_range(cap.min_mv, cap.max_mv, cap.max_ma);
     // Whole watts as EPR AVS shows them; a tenth only when there is one.
     match cap.max_power_dw {
         Some(dw) if dw % 10 == 0 => line.push(b"  ").fixed(u32::from(dw / 10), 0).push(b"W"),
@@ -116,7 +110,7 @@ pub(super) fn scp_steps(cap: Capabilities) -> Label {
         }
     }
 
-    let label = Label::new().push(b"STEP: ");
+    let label = Label::from_text(b"STEP: ");
     if cap.vstep_mv.value().is_some() && cap.istep_ma.value().is_some() {
         let volts = step(label, cap.vstep_mv, b"MV");
         step(volts.push(b" / "), cap.istep_ma, b"MA")
@@ -169,15 +163,13 @@ pub fn scp_charger_lines(
                 ratings
             };
             if let Some(cap) = ratings {
-                let vout = Label::new()
-                    .push(b"RATED V: ")
+                let vout = Label::from_text(b"RATED V: ")
                     .fixed(u32::from(cap.min_mv) / 100, 1)
                     .push(b"-")
                     .fixed(u32::from(cap.max_mv) / 100, 1)
                     .push(b"V");
                 line(vout.as_str().as_bytes());
-                let iout = Label::new()
-                    .push(b"RATED I: ")
+                let iout = Label::from_text(b"RATED I: ")
                     .hundredths(u32::from(cap.min_ma))
                     .push(b"-")
                     .hundredths(u32::from(cap.max_ma))
@@ -185,12 +177,11 @@ pub fn scp_charger_lines(
                 line(iout.as_str().as_bytes());
                 line(scp_steps(cap).as_str().as_bytes());
                 if let Some(reason) = missing_scp_rating(cap) {
-                    let why = Label::new().push(b"READ ONLY: ").push(reason.as_bytes());
+                    let why = Label::from_text(b"READ ONLY: ").push(reason.as_bytes());
                     line(why.as_str().as_bytes());
                 }
                 if let Some(dw) = cap.max_power_dw {
-                    let power = Label::new()
-                        .push(b"MAX POWER: ")
+                    let power = Label::from_text(b"MAX POWER: ")
                         .fixed(u32::from(dw), 1)
                         .push(b"W");
                     line(power.as_str().as_bytes());
@@ -258,20 +249,18 @@ pub fn fcp_charger_lines(
                     .levels()
                     .iter()
                     .enumerate()
-                    .fold(Label::new().push(b"VOUT: "), |label, (index, &mv)| {
+                    .fold(Label::from_text(b"VOUT: "), |label, (index, &mv)| {
                         let label = if index > 0 { label.push(b" / ") } else { label };
                         label.fixed(u32::from(mv) / 100, 1)
                     })
                     .push(b"V"),
-                None => Label::new()
-                    .push(b"VOUT: UP TO ")
+                None => Label::from_text(b"VOUT: UP TO ")
                     .fixed(u32::from(max_mv) / 100, 1)
                     .push(b"V"),
             };
             line(vout.as_str().as_bytes());
             if let Some(mw) = max_power_mw {
-                let power = Label::new()
-                    .push(b"MAX POWER: ")
+                let power = Label::from_text(b"MAX POWER: ")
                     .fixed(mw / 100, 1)
                     .push(b"W");
                 line(power.as_str().as_bytes());
@@ -343,7 +332,7 @@ pub fn afc_charger_lines(
                         VoltageCheck::NotVerified => b"NOT VERIFIED",
                         VoltageCheck::Verified => b"VERIFIED",
                     };
-                    line(Label::new().push(prefix).push(result).as_str().as_bytes());
+                    line(Label::from_text(prefix).push(result).as_str().as_bytes());
                 }
                 if report.restore_failed {
                     return rows;
@@ -394,8 +383,7 @@ pub(super) fn step_span(report: Report) -> Option<Label> {
         Voltage::V12
     };
     Some(
-        Label::new()
-            .fixed(u32::from(MIN_MV) / 100, 1)
+        Label::number(u32::from(MIN_MV) / 100, 1)
             .push(b"-")
             .fixed(u32::from(max.millivolts()) / 1000, 0)
             .push(b"V"),
@@ -404,7 +392,7 @@ pub(super) fn step_span(report: Report) -> Option<Label> {
 
 /// "0.2V", the Quick Charge 3.0 step.
 pub(super) fn step_size() -> Label {
-    Label::new().fixed(u32::from(STEP_MV) / 100, 1).push(b"V")
+    Label::number(u32::from(STEP_MV) / 100, 1).push(b"V")
 }
 
 /// Sections of the charger page's Quick Charge part: Quick Charge 2.0 and
@@ -453,7 +441,7 @@ pub fn qc_charger_lines(
             ];
             for (volts, taken) in fixed {
                 let answer: &[u8] = if taken { b"  YES" } else { b"  NO" };
-                line(Label::new().push(volts).push(answer).as_str().as_bytes());
+                line(Label::from_text(volts).push(answer).as_str().as_bytes());
             }
         }
         Some(QcFindings::Detected(report)) => {
@@ -462,15 +450,13 @@ pub fn qc_charger_lines(
                 Some(span) => {
                     line(b"SUPPORTED");
                     line(
-                        Label::new()
-                            .push(b"RANGE ")
+                        Label::from_text(b"RANGE ")
                             .push(span.as_str().as_bytes())
                             .as_str()
                             .as_bytes(),
                     );
                     line(
-                        Label::new()
-                            .push(b"STEP ")
+                        Label::from_text(b"STEP ")
                             .push(step_size().as_str().as_bytes())
                             .as_str()
                             .as_bytes(),

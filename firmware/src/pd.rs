@@ -1323,6 +1323,6 @@ fn put(row: &mut [u8], text: &[u8]) {
 fn hex8(row: &mut [u8; 24], offset: usize, value: u8) {
     crate::render::hex(row, offset, 2, value.into());
 }
-fn hex(row: &mut [u8], offset: usize, value: u16) {
+fn hex<const N: usize>(row: &mut [u8; N], offset: usize, value: u16) {
     crate::render::hex(row, offset, 4, value.into());
 }

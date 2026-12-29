@@ -401,7 +401,7 @@ pub async fn meter_task(
             next_read = now + METER_READ_PERIOD;
             let raw_v = read_meter(ina226::BUS_VOLTAGE).await;
             let raw_i = read_meter(ina226::CURRENT).await;
-            changed |= (reads_current || pd_details || calibrating || view == View::Ripple)
+            changed |= (reads_current || pd_details || calibrating || matches!(view, View::Ripple))
                 && (raw_v != last_raw_v || raw_i != last_raw_i);
             changed |= pd_details;
             last_raw_v = raw_v;
@@ -463,7 +463,7 @@ pub async fn meter_task(
             next_save = energy_memory
                 .seconds()
                 .map(|seconds| Instant::now() + embassy_time::Duration::from_secs(seconds));
-            dirty |= view == View::Energy;
+            dirty |= matches!(view, View::Energy);
         }
 
         while let Ok(transaction) = dm_sniff::TRANSACTIONS.try_receive() {
@@ -485,13 +485,13 @@ pub async fn meter_task(
             && !input.ripple_hold
         {
             ripple_reference = update;
-            changed |= view == View::Ripple;
+            changed |= matches!(view, View::Ripple);
         }
         if let Some(update) = ripple_updates.next()
             && !input.ripple_hold
         {
             ripple_reading = update;
-            changed |= view == View::Ripple;
+            changed |= matches!(view, View::Ripple);
         }
         if let Some(update) = scp_updates.next() {
             scp_status = Some(update);
@@ -514,10 +514,10 @@ pub async fn meter_task(
             };
             changed |= view.quick_charge();
         }
-        if qc_status != qc_drive::Status::Off {
+        if !matches!(qc_status, qc_drive::Status::Off) {
             passive_lines.reset();
             if driven.take().is_some() {
-                dirty |= view == View::Overview;
+                dirty |= matches!(view, View::Overview);
             }
         } else if line_scanned {
             let vbus_mv = reading(last_raw_v, last_raw_i, input.settings.calibration).map(|r| r.mv);
@@ -532,7 +532,7 @@ pub async fn meter_task(
             };
             if next != driven {
                 driven = next;
-                dirty |= view == View::Overview;
+                dirty |= matches!(view, View::Overview);
             }
         }
 
@@ -552,7 +552,7 @@ pub async fn meter_task(
             last_secs = secs;
             dirty = true;
         }
-        if view == View::Overview {
+        if matches!(view, View::Overview) {
             changed |= pulses != overview.pulses || pulse_now != overview.alive;
         }
 
@@ -691,7 +691,7 @@ fn draw_view(
     state: &FrameState<'_>,
 ) -> Option<(Detail, ui::ListView)> {
     let input = state.input;
-    if input.scan == ChargerScan::AwaitRelease {
+    if matches!(input.scan, ChargerScan::AwaitRelease) {
         ui::draw_scan_start(canvas, header);
         return None;
     }

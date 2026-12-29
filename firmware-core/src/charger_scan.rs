@@ -336,7 +336,7 @@ impl ChargerScan {
         findings: ScpFindings,
         next_fcp_attempt: u8,
     ) -> bool {
-        if *self == Self::Recover(Recovery::Scp(attempt)) {
+        if matches!(*self, Self::Recover(Recovery::Scp(current)) if current == attempt) {
             settings.scp_findings = Some(findings);
             // Only a definite answer warrants another handshake.
             *self = match findings {
@@ -382,7 +382,7 @@ impl ChargerScan {
         findings: FcpFindings,
         next_afc_attempt: u8,
     ) -> bool {
-        if *self == Self::Recover(Recovery::Fcp(attempt)) {
+        if matches!(*self, Self::Recover(Recovery::Fcp(current)) if current == attempt) {
             settings.fcp_findings = Some(findings);
             *self = Self::Idle;
             return true;

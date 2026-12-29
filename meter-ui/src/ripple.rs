@@ -39,14 +39,7 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
     // yellow; `color` otherwise.
     let setting = |target: &mut D, content: &str, field, point, alignment, color| {
         let focused = page.focus == Some(field);
-        let label = if focused {
-            Label::new()
-                .push(b"< ")
-                .push(content.as_bytes())
-                .push(b" >")
-        } else {
-            Label::new().push(content.as_bytes())
-        };
+        let label = Label::framed(content, focused);
         let color = if focused { YELLOW } else { color };
         text(target, &PLAIN, label.as_str(), point, alignment, color);
         PLAIN.width(label.as_str())
@@ -56,8 +49,8 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
     let mv = normalized.and_then(|(r, reference)| r.peak_to_peak_mv(reference, REFERENCE_MV));
     let rms = normalized.and_then(|(r, reference)| r.rms_tenths_mv(reference, REFERENCE_MV));
     let value = mv.map_or_else(
-        || Label::new().push(b"--"),
-        |mv| Label::new().fixed(u32::from(mv), 0),
+        || Label::from_text(b"--"),
+        |mv| Label::number(u32::from(mv), 0),
     );
     value_with_unit(
         target,
@@ -68,11 +61,10 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
         VOLTS,
     );
     let rms = match rms {
-        Some(rms) => Label::new()
-            .push(b"RMS ")
+        Some(rms) => Label::from_text(b"RMS ")
             .fixed(u32::from(rms), 1)
             .push(b"mV"),
-        None => Label::new().push(b"RMS --mV"),
+        None => Label::from_text(b"RMS --mV"),
     };
     text(
         target,
@@ -83,13 +75,12 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
         WHITE,
     );
     let bus = match page.bus {
-        Some(bus) => Label::new()
-            .fixed(bus.mv, 3)
+        Some(bus) => Label::number(bus.mv, 3)
             .push(b"V ")
             .push(if bus.ma < 0 { b"-" } else { b"" })
             .fixed(bus.ma.unsigned_abs(), 3)
             .push(b"A"),
-        None => Label::new().push(b"--V --A"),
+        None => Label::from_text(b"--V --A"),
     };
     text(
         target,
@@ -103,21 +94,19 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
         .reading
         .map(|r| r.plot_scale(page.scale, page.reference, REFERENCE_MV));
     let scale = match (plot.and_then(|plot| plot.mv_per_div), page.scale) {
-        (Some(mv), scale) => Label::new()
-            .push(if scale == Scale::Auto {
-                b"AUTO "
-            } else {
-                b"LOCK "
-            })
-            .fixed(u32::from(mv), 0)
-            .push(b"mV/div"),
+        (Some(mv), scale) => Label::from_text(if scale == Scale::Auto {
+            b"AUTO "
+        } else {
+            b"LOCK "
+        })
+        .fixed(u32::from(mv), 0)
+        .push(b"mV/div"),
         // Before a capture: the chosen scale, not yet a voltage.
-        (None, Scale::Auto) if page.reading.is_none() => Label::new().push(b"AUTO"),
-        (None, scale) if page.reading.is_none() => Label::new()
-            .push(b"LOCK ")
+        (None, Scale::Auto) if page.reading.is_none() => Label::from_text(b"AUTO"),
+        (None, scale) if page.reading.is_none() => Label::from_text(b"LOCK ")
             .fixed(u32::from(scale.millivolts().unwrap_or(0)), 0)
             .push(b"mV/div"),
-        (None, _) => Label::new().push(b"RAW AUTO"),
+        (None, _) => Label::from_text(b"RAW AUTO"),
     };
     setting(
         target,
@@ -287,11 +276,10 @@ pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple
     // ASCII `us` is microseconds; `~` marks a nominal, unmeasured timebase.
     let timebase = page.reading.map_or(page.timebase, |r| r.timebase);
     let timebase = match page.clock_hz.and_then(|hz| timebase.sampling(hz)) {
-        Some(_) => Label::new()
-            .push(b"~")
+        Some(_) => Label::from_text(b"~")
             .fixed(timebase.us_per_div(), 0)
             .push(b"us/div"),
-        None => Label::new().push(b"--us/div"),
+        None => Label::from_text(b"--us/div"),
     };
     setting(
         target,

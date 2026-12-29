@@ -37,13 +37,13 @@ pub fn identify(sources: &Sources<'_>) -> Protocol {
     let observation = sources.observation;
     let type_c = pd::type_c_current(observation, sources.lines);
     // With this meter's trigger off, the lines show the port and any device.
-    let lines = sources.lines.filter(|_| sources.qc == Status::Off);
+    let lines = sources.lines.filter(|_| matches!(sources.qc, Status::Off));
     own_quick_charge(sources.qc)
         .or_else(|| pd::protocol(observation))
         .or_else(|| {
             sources
                 .driven
-                .filter(|_| sources.qc == Status::Off)
+                .filter(|_| matches!(sources.qc, Status::Off))
                 .map(|driven| match driven {
                     Driven::Qc2 { mv } => Protocol::Qc2 { mv },
                     Driven::Qc3 => Protocol::Qc3 { mv: None },

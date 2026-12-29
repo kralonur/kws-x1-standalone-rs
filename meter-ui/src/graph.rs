@@ -48,11 +48,11 @@ fn graph_scale(peak: u32) -> u32 {
 /// is "25", 1500 is "1.5" and 250 is "0.25".
 fn scale_label(milli: u32) -> Label {
     if milli.is_multiple_of(1000) {
-        Label::new().fixed(milli / 1000, 0)
+        Label::number(milli / 1000, 0)
     } else if milli.is_multiple_of(100) {
-        Label::new().fixed(milli / 100, 1)
+        Label::number(milli / 100, 1)
     } else {
-        Label::new().fixed(milli / 10, 2)
+        Label::number(milli / 10, 2)
     }
 }
 
@@ -156,17 +156,7 @@ pub fn draw_graph<D: Target>(
     );
     // Top right of the plot, under the trace like the scale: the trace in
     // its colour, then the window; arrows round the one Left/Right change.
-    let framed = |content: &str, focused: bool| {
-        if focused {
-            Label::new()
-                .push(b"< ")
-                .push(content.as_bytes())
-                .push(b" >")
-        } else {
-            Label::new().push(content.as_bytes())
-        }
-    };
-    let span = framed(window.label(), focus == Some(GraphFocus::Window));
+    let span = Label::framed(window.label(), focus == Some(GraphFocus::Window));
     let span_width = PLAIN.width(span.as_str());
     text(
         target,
@@ -183,7 +173,7 @@ pub fn draw_graph<D: Target>(
     text(
         target,
         &PLAIN,
-        framed(trace.label(), focus == Some(GraphFocus::Trace)).as_str(),
+        Label::framed(trace.label(), focus == Some(GraphFocus::Trace)).as_str(),
         Point::new(PLOT_RIGHT - span_width - GRAPH_LABEL_GAP, label_baseline),
         HorizontalAlignment::Right,
         color,
