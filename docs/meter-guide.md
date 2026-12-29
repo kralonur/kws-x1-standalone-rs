@@ -968,11 +968,17 @@ parts are the charger's claims; legacy results come from active probes. It
 scrolls (OK) through the parts; a long offer takes two screens.
 
 **If power drops during testing without PD**, keep the load disconnected.
-The meter returns to the test's tab. Release OK, then hold it again on
-**Charger** for a new full scan, or press it on **QC 2.0**, **QC 3.0**
-or **AFC** to test again. A standalone **SCP** or **FCP** identification
-can retry once automatically on a quiet 5 V sink connection. Back cancels.
-No voltage request is restored.
+The meter returns to the test's tab. No voltage request is restored.
+A standalone **SCP** or **FCP** identification can retry once on a quiet
+5 V sink connection. Back cancels. On **QC 2.0**, **QC 3.0** or **AFC**,
+release OK and press it again to repeat the test.
+
+If a full scan stopped at **QC DIVIDER** or **QC HANDSHAKE**, leave the
+keys released. On a quiet 5 V port the meter may check SCP and then FCP
+once and return to **Charger**. Press any key to cancel these checks.
+Scroll below **SCAN INTERRUPTED** for the new results. QC and AFC voltages
+are **not** tested automatically. Release OK, then hold it again on the
+same port for a new full scan.
 
 **`SCAN INTERRUPTED`** shows the last saved stage of a local full scan and
 the reset flags (see **System**). The flags can include earlier resets.

@@ -775,11 +775,11 @@ async fn main(spawner: Spawner) {
             InputPin::new_pull_up(Port::C, 14),
         ]
     };
-    let logger_boot = button_inputs
+    let boot_keys = button_inputs
         .iter()
         .enumerate()
-        .fold(0, |mask, (i, pin)| mask | (u8::from(pin.is_low()) << i))
-        == button_logic::LOG_CHORD;
+        .fold(0, |mask, (i, pin)| mask | (u8::from(pin.is_low()) << i));
+    let logger_boot = boot_keys == button_logic::LOG_CHORD;
     #[cfg(any(feature = "pd-boot-diagnostic", feature = "cable-log"))]
     if !logger_boot {
         flash_log::start();
@@ -807,8 +807,8 @@ async fn main(spawner: Spawner) {
     // session's start window, when the charger asks the cable question.
     let requested = settings.next_boot;
     let resume = settings.resume;
-    // Preserve only the diagnostic across marker consumption. Warm resets
-    // can show it on Charger but still cannot open a recovery page.
+    // Keep the checkpoint separate from findings. A warm reset can show
+    // it on Charger but cannot open a recovery page or start identification.
     let interrupted_scan = settings.scan_checkpoint;
     // A normal new attachment must not inherit another charger's results.
     // Carry evidence only through explicit scan continuations.
@@ -1014,7 +1014,13 @@ async fn main(spawner: Spawner) {
             tasks::buttons::startup_release(&button_inputs, requested, resume),
         )
         .await;
-        release_keys = gate;
+        // A key already down at power-up vetoes automatic identification
+        // even if it was released before the panel started.
+        release_keys = if requested == NextBoot::LocalProbe && boot_keys != 0 {
+            button_logic::DEFAULT_THRESHOLD
+        } else {
+            gate
+        };
         if !ready {
             // Backlight is already on, so a lit blank screen means the panel
             // sequence failed; a dark screen means we failed before this point.

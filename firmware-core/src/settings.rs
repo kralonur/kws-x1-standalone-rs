@@ -547,9 +547,10 @@ pub enum CheckpointStage {
     Afc,
 }
 
-/// Display only. The QC detected bit selects the original four stages.
-/// With it clear, nonzero SCP bits identify the new QC phases. The low
-/// nibble of the QC field holds VBUS in both layouts.
+/// Never a finding or authorization to request a voltage. The QC detected
+/// bit selects the original four stages. With it clear, nonzero SCP bits
+/// identify the new QC phases. The low nibble of the QC field holds
+/// VBUS in both layouts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScanCheckpoint {
     pub stage: CheckpointStage,
@@ -620,7 +621,7 @@ pub struct Settings {
     /// ([`TimerMode::record`]), which [`Self::encode`] leaves out.
     pub timer_mode: TimerMode,
     pub next_boot: NextBoot,
-    /// Diagnostic only; never a request to resume a scan.
+    /// Identifies an interrupted stage, never a request to repeat it.
     pub scan_checkpoint: Option<ScanCheckpoint>,
     /// The full scan's Quick Charge result, for its PD part to show; that
     /// boot clears it.
@@ -774,7 +775,7 @@ impl Settings {
     /// 23..19, the next boot in 18..16, the resume screen in 15..10, rotation
     /// in 9..8, SCP findings in 7..6, energy memory in 5..3, brightness in 2..0.
     /// For a local Charger marker the findings fields instead hold a
-    /// display-only checkpoint; neither is a result on the next boot.
+    /// checkpoint; neither is a result on the next boot.
     /// Earlier records kept the cable test in bit 16 and Quick Charge mode in
     /// 17, which read as the same next boot here.
     pub fn encode(&self) -> u32 {

@@ -172,18 +172,29 @@ write cannot hide the confirming sample. After each save it reads the current
 request, both lines and VBUS again. D+ must still be mid and D− low at
 default VBUS before probing. There are at most three extra settings records,
 none per pulse or sample. A failed write can leave an earlier checkpoint.
-No checkpoint can supply a protocol finding, authorize an output or
-select a stage to resume.
+A checkpoint cannot supply a protocol finding, authorize an output or
+resume a full scan.
 Completion and Back clear the marker. After power loss the meter consumes
 it before starting tasks. A warm reset or failed clear disables recovery;
 the diagnostic can still be inspected on Charger.
 Quick Charge, AFC and full scans require a new OK gesture after release.
 For Charger the three idle polls can complete during display initialization.
 A key held across startup still blocks input until all keys are released.
-Only standalone SCP/FCP identification can retry once, with no key pressed,
-after sink startup finds a quiet port without PD and the line driver verifies
-4.5–5.5 V. A reconnect can look like a power cut, so the retry starts from
-scratch, never using earlier measurements, ratings or setpoints.
+After a local interruption the only automatic probes are read-only SCP
+and FCP identification. The meter must clear the marker first, see no key pressed
+and find a quiet sink port without PD. A reconnect can look like a power
+cut, so it starts from scratch, never using earlier measurements, ratings
+or setpoints.
+
+A standalone probe retries that protocol once. For a local full scan,
+one new identification pass requires a `QC DIVIDER` or `QC HANDSHAKE`
+checkpoint and the power-on flag alone. Before each handshake the meter
+checks for 4.5–5.5 V and both undriven data lines at or below 1 V for
+300 ms. It verifies the short and sustained release as in a local scan,
+but discards the QC session. Only a definite SCP answer leads to FCP.
+There is no divider pull-down, raised D+, communication reset, QC or AFC
+request, or new boot marker. Any key cancels the pass and must be released
+before a new hold.
 
 SCP detection is read-only: only the type registers (0x7E, legacy 0x80/0x81)
 and the rating registers (0x90–0x97, 0x9C) are read. Register writes exist

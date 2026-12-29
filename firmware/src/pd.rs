@@ -307,11 +307,11 @@ pub fn type_c_current(observation: &Observation, lines: Option<LineVoltages>) ->
     .map(type_c)
 }
 
-/// Passive history, not a live measurement or a diagnosis of the reset.
+/// Keep the previous checkpoint distinct from this boot's fresh results.
 pub fn interrupted_scan_lines(
     checkpoint: firmware_core::settings::ScanCheckpoint,
     flags: u16,
-    release_keys: bool,
+    input: &firmware_core::buttons::Input,
 ) -> ui::Lines {
     use firmware_core::settings::{CheckpointStage, QcPhase};
 
@@ -342,13 +342,20 @@ pub fn interrupted_scan_lines(
         put(&mut rows[4], b"NO FLAGS SET");
     }
     put(&mut rows[5], b"DISCONNECT ANY LOAD");
-    put(&mut rows[6], b"RETRY ON THE SAME PORT");
+    put(
+        &mut rows[6],
+        match (input.settings.scp_findings, input.settings.fcp_findings) {
+            (Some(_), Some(_)) => b"SCP/FCP RESULTS BELOW",
+            (Some(_), None) => b"SCP RESULT BELOW",
+            _ => b"RETRY ON THE SAME PORT",
+        },
+    );
     put(
         &mut rows[7],
-        if release_keys {
+        if input.release_keys {
             b"RELEASE KEYS"
         } else {
-            b"HOLD OK TO RETRY"
+            b"HOLD OK: FULL SCAN"
         },
     );
     rows

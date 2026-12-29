@@ -6,7 +6,7 @@
 //! the device.
 
 use crate::calibration::{Calibration, Mean, Wizard};
-use crate::charger_scan::{AfcOutcome, CancelOutcome, ChargerScan, ScanMode, ScanStage};
+use crate::charger_scan::{AfcOutcome, CancelOutcome, ChargerScan, Recovery, ScanMode, ScanStage};
 use crate::power_history::{GraphTrace, GraphWindow};
 use crate::qc;
 use crate::ripple::{Scale as RippleScale, Timebase as RippleTimebase};
@@ -654,6 +654,8 @@ pub enum QcTarget {
         voltage: Voltage,
         attempt: u8,
     },
+    /// One-shot identification after an interrupted scan, at 0.6 V D+ only.
+    Recover(Recovery),
     /// Read-only SCP uses the same exclusive line owner as QC.
     Scp(u8),
     /// Explicit standalone output request; never used by automatic scans.
@@ -1380,9 +1382,13 @@ impl Navigation {
             .scan
             .finish_fcp(&mut self.input.settings, attempt, findings, next_afc)
         {
-            self.input.afc_adapter = None;
-            self.input.afc_attempt = next_afc;
-            self.input.page = Page::Open(Open::Afc);
+            if let Some(page) = self.input.scan.page() {
+                self.input.afc_adapter = None;
+                self.input.afc_attempt = next_afc;
+                self.input.page = page;
+            } else {
+                self.input.page = Page::Tabs(Tab::detail(Detail::Charger));
+            }
             return None;
         }
         self.input.settings.fcp_findings = Some(findings);
@@ -1454,9 +1460,13 @@ impl Navigation {
             .scan
             .finish_scp(&mut self.input.settings, attempt, findings, next_fcp)
         {
-            self.input.fcp_adapter = None;
-            self.input.fcp_attempt = next_fcp;
-            self.input.page = Page::Open(Open::Fcp);
+            if let Some(page) = self.input.scan.page() {
+                self.input.fcp_adapter = None;
+                self.input.fcp_attempt = next_fcp;
+                self.input.page = page;
+            } else {
+                self.input.page = Page::Tabs(Tab::detail(Detail::Charger));
+            }
             return None;
         }
         self.input.settings.scp_findings = Some(findings);
@@ -1535,19 +1545,43 @@ impl Navigation {
     /// After a consumed local boot request and a quiet sink startup, only
     /// reopen identification. The line driver checks live 5 V before entry.
     /// No OK event is synthesized: it could select an output or start QC.
-    pub fn retry_probe(&mut self) {
+    pub fn retry_probe(&mut self, interrupted: Option<ScanCheckpoint>) {
         if self.input.passthrough
             || self.selectable
             || self.input.trigger.is_some()
-            || self.input.scan_restart_pending()
+            || self.input.settings.next_boot != NextBoot::Normal
+            || self.input.scan.is_running()
         {
             return;
         }
+        let early_qc = matches!(
+            interrupted.map(|c| c.stage),
+            Some(CheckpointStage::Qc(QcPhase::Divider | QcPhase::Handshake))
+        );
         self.input.page = match self.input.page {
+            Page::Tabs(Tab::Detail {
+                page: Detail::Charger,
+                ..
+            }) if early_qc => {
+                self.input.scp_attempt = self.input.scp_attempt.wrapping_add(1);
+                self.input.scan = ChargerScan::Recover(Recovery::Scp(self.input.scp_attempt));
+                Page::Open(Open::Scp)
+            }
             Page::Tabs(Tab::Scp) => Page::Open(Open::Scp),
             Page::Tabs(Tab::Fcp) => Page::Open(Open::Fcp),
             page => page,
         };
+    }
+
+    /// Withdraw both read-only probes if a key is pressed or the port stops
+    /// being quiet. Never leave a standalone probe open after cancelling.
+    pub fn cancel_recovery(&mut self) -> bool {
+        if !matches!(self.input.scan, ChargerScan::Recover(_)) {
+            return false;
+        }
+        self.input.scan = ChargerScan::Idle;
+        self.input.page = Page::Tabs(Tab::detail(Detail::Charger));
+        true
     }
 
     /// Capture a recent meter sample only when entering a local scan stage.

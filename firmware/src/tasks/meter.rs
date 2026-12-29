@@ -993,7 +993,7 @@ fn draw_view(
                         partner + qc_sections + 3
                     };
                     let interrupted = input.interrupted_scan.map(|checkpoint| {
-                        pd::interrupted_scan_lines(checkpoint, reset_flags(), input.release_keys)
+                        pd::interrupted_scan_lines(checkpoint, reset_flags(), input)
                     });
                     let sections = warning
                         .into_iter()

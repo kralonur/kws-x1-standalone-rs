@@ -327,7 +327,13 @@ always needs the power cycle.
 
 Without PD, QC, SCP, FCP and AFC identification run directly and finish on Charger
 info, without a PD restart. If power is interrupted, the meter reopens
-Charger for a fresh long OK rather than repeating a voltage-changing scan.
+Charger rather than repeating a voltage-changing scan. After a power-on
+reset during QC divider preparation or handshake it can identify SCP and
+FCP once at 5 V on a quiet port. It starts from new measurements, skips
+FCP if SCP could not be verified, and stops without running QC or AFC
+voltage tests. Any key cancels identification. A new full scan always
+requires a fresh long OK.
+
 The interruption notice shows the last saved checkpoint, not a live reading
 or proof that the charger removed power. QC records a checkpoint before
 driving the lines, another on a divider port after two consecutive

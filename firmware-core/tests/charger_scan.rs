@@ -774,7 +774,7 @@ fn back_and_local_charger_scan_do_not_leak_persisted_qc_boots() {
     assert_eq!(pending.next_boot, NextBoot::LocalProbe);
     assert_eq!(pending.resume, Some(Screen::Charger));
     let mut restarted = after_power_loss(&mut local);
-    restarted.retry_probe();
+    restarted.retry_probe(None);
     let idle = restarted.update(0).0;
     assert_eq!(idle.page, CHARGER);
     assert_eq!(idle.qc_request(), None);
@@ -795,6 +795,60 @@ fn back_and_local_charger_scan_do_not_leak_persisted_qc_boots() {
     let afc = local.update(0).0;
     assert_eq!(afc.page, Page::Open(Open::Afc));
     assert_eq!(afc.settings.persistent(), pending);
+}
+
+// Recovery must neither re-arm itself on another power cut nor fall
+// through from FCP to the full scan's AFC voltage checks.
+#[test]
+fn interrupted_entry_only_reads_scp_and_fcp_once() {
+    use firmware_core::charger_scan::Recovery;
+    use firmware_core::settings::QcPhase;
+
+    let mut saved = local_scan()
+        .update_with_vbus(0, Some(QcPhase::Divider), || Some(5100))
+        .0
+        .settings
+        .persistent();
+    let checkpoint = saved.scan_checkpoint;
+    saved.finish_boot();
+    let mut nav = Navigation::new(CHARGER, saved);
+    nav.retry_probe(checkpoint);
+    let scp = nav.update(0).0;
+    assert_eq!(
+        scp.qc_request(),
+        Some(QcTarget::Recover(Recovery::Scp(scp.scp_attempt)))
+    );
+    assert_eq!(scp.settings.persistent(), saved);
+
+    let mut failed = nav;
+    failed.finish_scp(scp.scp_attempt, ScpFindings::Failed(WireFailure::Vbus));
+    assert_eq!(failed.update(0).0.page, CHARGER);
+    assert_eq!(failed.update(0).0.qc_request(), None);
+
+    nav.finish_scp(scp.scp_attempt, ScpFindings::Confirmed);
+    let fcp = nav.update(0).0;
+    assert_eq!(
+        fcp.qc_request(),
+        Some(QcTarget::Recover(Recovery::Fcp(fcp.fcp_attempt)))
+    );
+    assert_eq!(fcp.settings.persistent(), saved);
+    let mut cancelled = nav;
+    assert!(cancelled.cancel_recovery());
+    cancelled.finish_fcp(fcp.fcp_attempt, FcpFindings::Absent, None);
+    assert_eq!(cancelled.update(0).0.settings.fcp_findings, None);
+    assert_eq!(cancelled.update(0).0.qc_request(), None);
+
+    assert_eq!(
+        nav.finish_fcp(fcp.fcp_attempt, FcpFindings::Absent, None),
+        None
+    );
+    let done = nav.update(0).0;
+    assert_eq!(done.page, CHARGER);
+    assert_eq!(done.qc_request(), None);
+    assert_eq!(done.settings.scp_findings, Some(ScpFindings::Confirmed));
+    assert_eq!(done.settings.fcp_findings, Some(FcpFindings::Absent));
+    assert_eq!(done.settings.persistent(), saved);
+    assert_eq!(hold_ok(&mut nav).0.qc_request(), Some(QcTarget::Detect));
 }
 
 // Regression: stale attempt IDs must never advance an active scan stage or

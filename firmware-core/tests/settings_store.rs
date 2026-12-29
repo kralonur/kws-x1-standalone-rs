@@ -595,7 +595,8 @@ fn standalone_results_do_not_consume_flash_records() {
 // one word; a changing voltage must neither wear flash nor invent findings.
 #[test]
 fn local_scan_checkpoints_only_stage_starts() {
-    use firmware_core::buttons::{Detail, Navigation, OK, POLL_MS, Page, Tab};
+    use firmware_core::buttons::{Detail, Navigation, OK, POLL_MS, Page, QcTarget, Tab};
+    use firmware_core::charger_scan::Recovery;
     use firmware_core::settings::{
         AfcFindings, CheckpointStage::*, FcpFindings, NextBoot, QcFindings, QcPhase, ScpFindings,
         Screen, Settings,
@@ -647,8 +648,14 @@ fn local_scan_checkpoints_only_stage_starts() {
         assert_eq!(saved, baseline);
         // No checkpoint can turn a power cut into a voltage request.
         let mut after_reset = Navigation::new(page, saved);
-        after_reset.retry_probe();
-        assert_eq!(after_reset.update(0).0.qc_request(), None);
+        after_reset.retry_probe(Some(checkpoint));
+        let after = after_reset.update(0).0;
+        let eligible = matches!(stage, Qc(QcPhase::Divider | QcPhase::Handshake));
+        assert_eq!(
+            after.qc_request(),
+            eligible.then_some(QcTarget::Recover(Recovery::Scp(after.scp_attempt)))
+        );
+        assert_eq!(after.settings.persistent(), baseline);
         match stage {
             Qc(QcPhase::Requests) => nav.finish_scan(QcFindings::Detected(Default::default())),
             Qc(_) => continue,
@@ -690,7 +697,7 @@ fn local_probe_is_consumed_before_a_single_read_only_retry() {
         assert!(store.save(saved));
         let mut nav = Navigation::new(page, saved);
         assert_eq!(nav.update(0).0.qc_request(), None);
-        nav.retry_probe();
+        nav.retry_probe(None);
         let retry = nav.update(0).0;
         let expected = match tab {
             Tab::Scp => Some(QcTarget::Scp(retry.scp_attempt)),

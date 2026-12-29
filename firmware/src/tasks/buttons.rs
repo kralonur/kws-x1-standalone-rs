@@ -4,6 +4,7 @@ use core::sync::atomic::Ordering;
 
 use embassy_time::{Instant, Timer};
 use firmware_core::buttons::{self as button_logic, Detail, Page, Tab};
+use firmware_core::charger_scan::ChargerScan;
 use firmware_core::settings::{
     AfcFindings, FcpFindings, NextBoot, QcFindings, ScanCheckpoint, ScpFindings, Screen,
 };
@@ -76,7 +77,16 @@ pub async fn button_task(
     // An interrupted full scan may still have OK held at power-up. Its
     // confirmation must be a fresh press. Any key also vetoes auto-retry.
     let local = requested == NextBoot::LocalProbe;
-    let mut retry = local && !diagnostic && matches!(resume, Some(Screen::Scp | Screen::Fcp));
+    // RSTF0 bit 0 (power-on) must stand alone for scan recovery. A pin
+    // reset, ambiguous flags or a key during startup leaves only the notice.
+    const POWER_ON: u16 = 1;
+    let mut retry = local
+        && !diagnostic
+        && match resume {
+            Some(Screen::Scp | Screen::Fcp) => true,
+            Some(Screen::Charger) => release_keys == 0 && crate::reset_flags() == POWER_ON,
+            _ => false,
+        };
     let input_sender = &BUTTON_STATE;
     let mut release = QC_STATUS.updates();
     let mut orientation_updates = ORIENTATION.updates();
@@ -104,6 +114,10 @@ pub async fn button_task(
         }
         if raw != 0 {
             retry = false;
+            if navigation.cancel_recovery() {
+                // An OK that stopped identification cannot start a full scan.
+                release_keys = button_logic::DEFAULT_THRESHOLD;
+            }
         }
         if release_keys > 0 {
             release_keys = if raw == 0 {
@@ -115,14 +129,16 @@ pub async fn button_task(
         }
         // Selecting needs a sink session that has received the charger's offer.
         let (silent, restarting_pd, settled) = with_observation(|observation| {
+            if !observation.can_retry_probe() {
+                navigation.cancel_recovery();
+            } else if retry && release_keys == 0 {
+                navigation.retry_probe(interrupted_scan);
+                retry = false;
+            }
             navigation
                 .set_selectable(observation.spr.is_some() && observation.capabilities.is_some());
             navigation.set_passthrough(observation.pc13_high == Some(true));
             navigation.set_cable_test(observation.listen.is_some(), observation.cable_test);
-            if retry && release_keys == 0 && observation.can_retry_probe() {
-                navigation.retry_probe();
-                retry = false;
-            }
             (
                 observation.quick_charge && observation.phase == crate::pd::Phase::Hold,
                 observation.quick_charge && observation.phase == crate::pd::Phase::Negotiating,
@@ -209,7 +225,7 @@ pub async fn button_task(
             // Allow one missed meter period, never a stale reading after a stall.
             mv.filter(|_| at.elapsed() <= crate::METER_READ_PERIOD * 2)
         });
-        if input.scan.is_running() || input.scan_restart_pending() {
+        if matches!(input.scan, ChargerScan::Running { .. }) || input.scan_restart_pending() {
             interrupted_scan = None;
         }
         input.interrupted_scan = interrupted_scan;

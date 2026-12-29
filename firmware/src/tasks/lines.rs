@@ -80,7 +80,7 @@ pub async fn line_task(mut adc: line_adc::LineAdc, mut trigger: qc_drive::Trigge
             _ => None,
         });
         // A cancellation during the ADC or I2C awaits wins over the old scan.
-        if phase.is_some()
+        if (phase.is_some() || matches!(request, Some(button_logic::QcTarget::Recover(_))))
             && BUTTON_STATE.get().and_then(button_logic::Input::qc_request) != request
         {
             continue;

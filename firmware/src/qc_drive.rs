@@ -10,6 +10,7 @@
 
 use embassy_time::Duration;
 use firmware_core::buttons::QcTarget;
+use firmware_core::charger_scan::Recovery;
 use firmware_core::dcp::{self, Dcp};
 use firmware_core::lines::LineVoltages;
 use firmware_core::qc::{FixedCheck, Probe, ScanEntry};
@@ -231,11 +232,15 @@ impl Trigger {
         phase: Option<QcPhase>,
     ) -> Result<Status, QcPhase> {
         let wire = match target {
-            Some(QcTarget::Scp(attempt)) => Some((Protocol::Scp, attempt, None)),
+            Some(QcTarget::Scp(attempt) | QcTarget::Recover(Recovery::Scp(attempt))) => {
+                Some((Protocol::Scp, attempt, None))
+            }
             Some(QcTarget::ScpOutput { attempt, mv, ma }) => {
                 Some((Protocol::Scp, attempt, Some((mv, ma))))
             }
-            Some(QcTarget::Fcp(attempt)) => Some((Protocol::Fcp, attempt, None)),
+            Some(QcTarget::Fcp(attempt) | QcTarget::Recover(Recovery::Fcp(attempt))) => {
+                Some((Protocol::Fcp, attempt, None))
+            }
             Some(QcTarget::FcpOutput { attempt, mv }) => {
                 Some((Protocol::Fcp, attempt, Some((mv, 0))))
             }
@@ -251,7 +256,9 @@ impl Trigger {
         if let State::Wire(attempt, trigger) = &mut self.state
             && (trigger.stopping()
                 || wire.is_none_or(|(protocol, current, _)| {
-                    protocol != trigger.protocol() || current != *attempt
+                    protocol != trigger.protocol()
+                        || current != *attempt
+                        || trigger.recovering() != matches!(target, Some(QcTarget::Recover(_)))
                 }))
         {
             let status = trigger.stop(now_ms, &mut self.drive, adc, vbus_mv);
@@ -265,6 +272,9 @@ impl Trigger {
                 if *current == attempt && trigger.protocol() == protocol)
             {
                 let trigger = match target {
+                    Some(QcTarget::Recover(_)) => {
+                        single_wire_drive::Trigger::recover(protocol, now_ms, &mut self.drive)
+                    }
                     Some(QcTarget::AfcScan(_) | QcTarget::AfcCancel(_)) => {
                         single_wire_drive::Trigger::start_afc_scan(now_ms, &mut self.drive)
                     }
@@ -540,7 +550,8 @@ impl Trigger {
             // SCP, FCP and AFC are dispatched before the QC state machine is
             // entered.
             (
-                QcTarget::Scp(_)
+                QcTarget::Recover(_)
+                | QcTarget::Scp(_)
                 | QcTarget::ScpOutput { .. }
                 | QcTarget::Fcp(_)
                 | QcTarget::FcpOutput { .. }

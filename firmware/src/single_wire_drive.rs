@@ -5,7 +5,7 @@
 use core::convert::Infallible;
 use core::ops::RangeInclusive;
 use cortex_m::peripheral::{DWT, SYST};
-use firmware_core::qc::VDP_SRC_MV;
+use firmware_core::qc::{ScanEntry, VDP_SRC_MV};
 use firmware_core::single_wire::LineFault;
 use qc_protocol::qc2::{Handshake, Progress};
 use single_wire_protocols::{
@@ -26,6 +26,9 @@ pub use firmware_core::single_wire::{Adapter, DEFAULT_VBUS_MV, Failure, Output, 
 /// well past the charger's 20 ms minimum glitch filter (CHY100
 /// TGLITCH(V)CHANGE), so the charger sees the lines idle.
 pub(crate) const RELEASE_MS: u64 = 100;
+/// Passive D+/D− ceiling in mV for a one-shot recovery. Application guard
+/// below the 1.2 V bias range (TPS2513 §7.5); never clear a divider again.
+const RECOVERY_IDLE_MAX_MV: u16 = 1_000;
 /// Time in ms after release for VBUS to reach the default window before the
 /// probe gives up. Application choice.
 const SETTLE_MS: u64 = 1_000;
@@ -201,6 +204,8 @@ pub struct Trigger {
 
 struct Run {
     protocol: Protocol,
+    /// One-shot identification: no divider drive, raised D+ or bus reset.
+    recovering: bool,
     /// D+ while D− carries data: the level the charger answered at.
     dp: WireDp,
     /// Activity without a valid ping is not a silent bus.
@@ -214,6 +219,7 @@ enum State {
     Releasing(u64),
     Divider(u64),
     Entering(Handshake),
+    Recovering(ScanEntry),
     /// Wait before a discovery group or for D+ to settle.
     Settling(u64, u8),
     /// Remaining discovery attempts, including this one.
@@ -248,6 +254,7 @@ impl Trigger {
         Self {
             run: Run {
                 protocol,
+                recovering: false,
                 dp: WireDp::Mid,
                 malformed_ping: false,
                 first_fault: None,
@@ -255,6 +262,12 @@ impl Trigger {
             },
             afc_scan: None,
         }
+    }
+
+    pub fn recover(protocol: Protocol, now_ms: u64, drive: &mut DataDrive) -> Self {
+        let mut trigger = Self::start(protocol, now_ms, drive);
+        trigger.run.recovering = true;
+        trigger
     }
 
     pub fn start_afc_scan(now_ms: u64, drive: &mut DataDrive) -> Self {
@@ -272,6 +285,10 @@ impl Trigger {
 
     pub fn protocol(&self) -> Protocol {
         self.run.protocol
+    }
+
+    pub fn recovering(&self) -> bool {
+        self.run.recovering
     }
 
     pub fn update(
@@ -358,10 +375,34 @@ impl Run {
         let state = core::mem::replace(&mut self.state, State::Failed(Failure::Vbus));
         // Only a read-only probe at 0.6 V may reset. Holding D− high
         // with raised D+ could look like a QC 20 V request.
-        let can_reset = request.is_none()
+        let can_reset = !self.recovering
+            && request.is_none()
             && dp == WireDp::Mid
             && matches!(state, State::Pinging(_) | State::Detecting(_));
         self.state = match state {
+            _ if self.recovering && !at_default => State::Failed(Failure::Vbus),
+            _ if self.recovering && lines.is_none() => {
+                State::Failed(Failure::Line(LineFault::Unreadable))
+            }
+            State::Releasing(since) if self.recovering => match lines {
+                Some(l) if l.dp_mv > RECOVERY_IDLE_MAX_MV => {
+                    State::Failed(Failure::Line(LineFault::DpHigh))
+                }
+                Some(l) if l.dm_mv > RECOVERY_IDLE_MAX_MV => {
+                    State::Failed(Failure::Line(LineFault::DmHigh))
+                }
+                _ if now_ms.saturating_sub(since) < DEFAULT_SETTLE_MS => State::Releasing(since),
+                _ => {
+                    drive.set(Some(qc_protocol::qc2::Level::Mid), None);
+                    State::Recovering(ScanEntry::AwaitShort(now_ms))
+                }
+            },
+            State::Recovering(entry) => match entry.poll(now_ms, lines, vbus_mv) {
+                Ok(ScanEntry::Ready(_)) => State::Settling(now_ms, DISCOVERY_PINGS),
+                Ok(next) => State::Recovering(next),
+                Err(qc_protocol::qc2::Failure::NotDcp) => State::Failed(Failure::NoShort),
+                Err(qc_protocol::qc2::Failure::NoEntry) => State::Failed(Failure::NoRelease),
+            },
             State::Releasing(since) if now_ms.saturating_sub(since) < RELEASE_MS => {
                 State::Releasing(since)
             }
@@ -441,7 +482,9 @@ impl Run {
             }
             // Compatibility policy, not a protocol requirement: reserve
             // the last group for raised D+ only after complete silence.
-            State::Settling(_, PINGS_PER_GROUP) if dp == WireDp::Mid && !self.malformed_ping => {
+            State::Settling(_, PINGS_PER_GROUP)
+                if !self.recovering && dp == WireDp::Mid && !self.malformed_ping =>
+            {
                 self.dp = WireDp::Scp;
                 drive.wire(self.dp, None);
                 State::Settling(embassy_time::Instant::now().as_millis(), PINGS_PER_GROUP)
@@ -584,7 +627,9 @@ impl Run {
             }
         }
         match self.state {
-            State::Releasing(_) | State::Divider(_) | State::Entering(_) => Status::Entering,
+            State::Releasing(_) | State::Divider(_) | State::Entering(_) | State::Recovering(_) => {
+                Status::Entering
+            }
             State::Settling(..)
             | State::Pinging(_)
             | State::ResetBus
