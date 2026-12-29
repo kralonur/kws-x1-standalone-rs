@@ -28,7 +28,7 @@ Some chargers briefly switch off their output as the meter starts Quick Charge d
 
 @venustrg [recorded a power drop lasting about 120 ms](https://github.com/kralonur/kws-x1-standalone-rs/issues/85#issuecomment-8175389207). Their [follow-up snapshots](https://github.com/kralonur/kws-x1-standalone-rs/issues/85#issuecomment-8190237573) showed SCP at 40 W and FCP at 24 W after the restart. A second scan verified Quick Charge 2.0 and 3.0 and AFC at 9 V and 12 V.
 
-Related: #85 · #90
+Related: [#85](https://github.com/kralonur/kws-x1-standalone-rs/issues/85) · [#90](https://github.com/kralonur/kws-x1-standalone-rs/pull/90)
 
 ### SCP and FCP
 
@@ -43,7 +43,7 @@ Related: #85 · #90
 | `RATINGS MISSING` | The meter identified the charger but could not read its ratings. |
 | `NO SAFE SETPOINT` | The meter could not find an output setting within the allowed limits. |
 
-Related: #85 · #86 · #90
+Related: [#85](https://github.com/kralonur/kws-x1-standalone-rs/issues/85) · [#86](https://github.com/kralonur/kws-x1-standalone-rs/pull/86) · [#90](https://github.com/kralonur/kws-x1-standalone-rs/pull/90)
 
 ### Quick Charge
 
@@ -51,21 +51,21 @@ Related: #85 · #86 · #90
 - `ENTRY NOT VERIFIED` means the meter could not confirm the handshake. It no longer labels the port as unable to charge.
 - `0.2V STEPS NOT VERIFIED` means the meter did not measure the expected voltage change. It does not rule out Quick Charge 3.0 support.
 
-Related: #90
+Related: [#90](https://github.com/kralonur/kws-x1-standalone-rs/pull/90)
 
 ### USB Power Delivery and 5 A cable testing
 
 - On a quiet USB-A port, Charger now shows `NO PD SESSION` instead of `PD STOPPED, ERROR 0002` when no PD session started. The PD Session page retains the diagnostic code.
 - While a Full Scan or 5 A cable test is waiting for a restart, the trigger tabs show `SCAN PENDING`. You can still scroll and save snapshots without replacing the pending test.
 
-Related: #88 · #90
+Related: [#88](https://github.com/kralonur/kws-x1-standalone-rs/pull/88) · [#90](https://github.com/kralonur/kws-x1-standalone-rs/pull/90)
 
 ### Snapshots and documentation
 
 - The [Web Viewer](https://kralonur.github.io/kws-x1-standalone-rs/) shows the new diagnostics in saved snapshots. Older snapshots remain readable.
 - The [setup guide](https://github.com/kralonur/kws-x1-standalone-rs/blob/firmware-v0.16.1/README.md#try-the-viewer-without-a-meter) now walks through a sample 5 V to 9 V negotiation and explains how to record and export your own sessions.
 
-Related: #90 · #91
+Related: [#90](https://github.com/kralonur/kws-x1-standalone-rs/pull/90) · [#91](https://github.com/kralonur/kws-x1-standalone-rs/pull/91)
 
 ## Firmware memory usage
 
@@ -84,7 +84,7 @@ The v0.16.1 test build used **11,168 more bytes of flash** than v0.16.0. Chargin
 - Formatting, strict Clippy checks, firmware compilation, packaging, image audit and flasher dry run passed.
 - The firmware and both license files matched the test build's SHA-256 checksums. A local rebuild of the same source revision produced an identical firmware image.
 - In 5,310 simulated scan starts, the meter waited for **OK** to be released before driving the data lines.
-- The physical charger tests in #85 confirmed scan recovery on an earlier experimental build. The v0.16.1 checks above were offline.
+- The physical charger tests in [#85](https://github.com/kralonur/kws-x1-standalone-rs/issues/85) confirmed scan recovery on an earlier experimental build. The v0.16.1 checks above were offline.
 
 [View firmware checks](https://github.com/kralonur/kws-x1-standalone-rs/actions/runs/52583714129)
 
@@ -95,12 +95,12 @@ The v0.16.1 test build used **11,168 more bytes of flash** than v0.16.0. Chargin
 
 | PR | Description |
 | --- | --- |
-| #86 | Separate SCP and FCP discovery from register retries |
-| #87 | Archive published release notes and sync corrections |
-| #88 | Distinguish a quiet port from a failed USB PD session |
-| #89 | Check release notes before publishing firmware or flasher updates |
-| #90 | Recover interrupted USB-A scans and protect pending USB PD and cable tests |
-| #91 | Update the setup guide, charging log instructions and Web Viewer walkthrough |
+| [#86](https://github.com/kralonur/kws-x1-standalone-rs/pull/86) | Separate SCP and FCP discovery from register retries |
+| [#87](https://github.com/kralonur/kws-x1-standalone-rs/pull/87) | Archive published release notes and sync corrections |
+| [#88](https://github.com/kralonur/kws-x1-standalone-rs/pull/88) | Distinguish a quiet port from a failed USB PD session |
+| [#89](https://github.com/kralonur/kws-x1-standalone-rs/pull/89) | Check release notes before publishing firmware or flasher updates |
+| [#90](https://github.com/kralonur/kws-x1-standalone-rs/pull/90) | Recover interrupted USB-A scans and protect pending USB PD and cable tests |
+| [#91](https://github.com/kralonur/kws-x1-standalone-rs/pull/91) | Update the setup guide, charging log instructions and Web Viewer walkthrough |
 
 </details>
 
