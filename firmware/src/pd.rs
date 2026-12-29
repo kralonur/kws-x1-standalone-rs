@@ -17,6 +17,9 @@ use crate::ui::{self, Protocol};
 pub use fusb302_pd::observation::{Phase, SprObservation};
 pub use fusb302_pd::snapshot::Snapshot;
 
+/// PD Session diagnostic 0002: the CC or input voltage check prevented startup.
+pub(crate) const ERR_NOT_STARTED: u8 = 0x02;
+
 #[derive(Clone, Copy)]
 pub struct Observation {
     pub phy: fusb302_pd::observation::Observation,

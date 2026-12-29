@@ -1002,7 +1002,10 @@ unplugging the meter. Wait for it to power off and reconnect it to the
   - `5A TEST DID NOT START` / `HOLD OK TO TRY AGAIN`.
   - The `EPR: …` states listed under the
     [PD Profiles](#6-pd-profiles) hint row.
-  - `NO PD SESSION`, `NO OFFER YET`.
+  - `NO PD SESSION`: no PD session started. This is normal on a USB-A
+    port with no PD traffic. The PD Session page still records `ERR:0002`
+    if the meter could not select a CC line.
+  - `NO OFFER YET`: the meter has not received a PD offer.
   - `PD STOPPED, ERROR xxxx`: PD ended with an error before the first offer.
     Save a snapshot and reconnect the meter. In the 5 A cable test, Back
     restarts it.
