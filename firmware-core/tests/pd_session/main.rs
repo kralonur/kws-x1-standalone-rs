@@ -905,6 +905,74 @@ fn gets_the_five_amp_offer_as_the_cable() {
     assert!(matches!(end, End::Script), "{end:?}");
 }
 
+async fn passive_sniffer(bus: &mut Bus<'_>) -> fusb302_pd::sniffer::ActiveSniffer {
+    let before = snapshot(bus).await.unwrap();
+    let released = pd_cc::passive().release(bus, before).await.unwrap();
+    pd_sniff::once()
+        .start(bus, &mut Delay, released)
+        .await
+        .unwrap()
+}
+
+/// Both pins looked like Rp in failed passthrough captures. Never report
+/// the probe route as the attached pin or lose the packet that identifies it.
+#[test]
+fn passthrough_follows_the_first_checked_packet_on_either_cc() {
+    use fusb302_pd::service::Outcome;
+
+    for (cc, pin) in [([2, 3], 1), ([3, 2], 2)] {
+        let chip = RefCell::new(Chip::new());
+        chip.borrow_mut().passive_cc = Some(cc);
+        simulate(async {
+            let mut bus = Bus(&chip);
+            let mut tap = passive_sniffer(&mut bus).await;
+            assert_eq!(tap.cc_status(), cc);
+            assert_eq!(tap.selected(), None);
+            // No switching in the middle of traffic, no lock on activity alone.
+            chip.borrow_mut().passive_cc = Some([0x42, 0x43]);
+            tap.poll(&mut bus, true).await.unwrap();
+            chip.borrow_mut().passive_cc = Some(cc);
+            if pin == 1 {
+                tap.poll(&mut bus, true).await.unwrap();
+            }
+            assert_eq!(tap.selected(), None);
+            // SWITCHES0 must measure only the expected pin (DS Table 18).
+            assert_eq!(snapshot(&mut bus).await.unwrap().values[1], pin << 2);
+            // SOP Accept, including when the next switch is due.
+            let accept = 0x01a3u16;
+            assert!(!chip.borrow_mut().hear(To::Port, &accept.to_le_bytes()));
+            let (Outcome::Packet(first), _) = tap.poll(&mut bus, true).await.unwrap() else {
+                panic!("lost the first PD packet")
+            };
+            assert_eq!(first.header(), accept);
+            assert_eq!(tap.selected(), Some(pin));
+            tap.poll(&mut bus, true).await.unwrap();
+            tap.check(&mut bus).await.unwrap();
+            assert_eq!(tap.selected(), Some(pin));
+            assert!(chip.borrow().sent.is_empty());
+        });
+    }
+}
+
+#[test]
+fn passthrough_stops_on_transmit_evidence_during_cc_search() {
+    use fusb302_pd::{service, sniffer::Error};
+
+    let chip = RefCell::new(Chip::new());
+    chip.borrow_mut().passive_cc = Some([3, 3]);
+    simulate(async {
+        let mut bus = Bus(&chip);
+        let mut tap = passive_sniffer(&mut bus).await;
+        chip.borrow_mut().events[1] = 1; // I_GCRCSENT
+        assert_eq!(
+            tap.poll(&mut bus, true).await,
+            Err(Error::Rx(service::Error::UnexpectedTransmission))
+        );
+        assert_eq!(tap.flags()[1], 1);
+        assert_eq!(tap.poll(&mut bus, true).await, Err(Error::Stopped));
+    });
+}
+
 /// A short power loss restarts the meter, but the controller keeps its registers, and
 /// the charger is already sending its offer.
 #[test]

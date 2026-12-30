@@ -93,6 +93,8 @@ pub struct Chip {
     registers: [u8; 0x44],
     /// INTERRUPTA, INTERRUPTB, INTERRUPT.
     pub events: [u8; 3],
+    /// In passthrough the external endpoints set both STATUS0 levels.
+    pub passive_cc: Option<[u8; 2]>,
     pub reset_during_recovery: bool,
     pub gate_delay_ms: u64,
     pub gate_fault: bool,
@@ -137,6 +139,7 @@ impl Chip {
         let mut chip = Self {
             registers: [0; 0x44],
             events: [0; 3],
+            passive_cc: None,
             reset_during_recovery: false,
             gate_delay_ms: 0,
             gate_fault: false,
@@ -179,7 +182,7 @@ impl Chip {
     }
 
     /// A message for the port. Returns whether it was acknowledged, as a plug on SOP'.
-    fn hear(&mut self, to: To, frame: &[u8]) -> bool {
+    pub fn hear(&mut self, to: To, frame: &[u8]) -> bool {
         if to != To::Port && self.registers[CONTROL1] & 1 << to as u8 == 0 {
             return false;
         }
@@ -215,6 +218,11 @@ impl Chip {
             0x3e => std::mem::take(&mut self.events[0]),
             0x3f => std::mem::take(&mut self.events[1]),
             0x42 => std::mem::take(&mut self.events[2]),
+            0x40 if let Some(cc) = self.passive_cc => match self.registers[SWITCHES0] {
+                4 => cc[0],
+                8 => cc[1],
+                _ => 0,
+            },
             0x40 => {
                 let millivolts = self.cc1_mv();
                 let level = match millivolts {
@@ -341,6 +349,15 @@ impl Chip {
 
     fn access(&mut self, address: u8, operations: &mut [Operation<'_>]) {
         assert_eq!(address, 0x22);
+        if self.passive_cc.is_some()
+            && let [Operation::Write(bytes)] = operations
+        {
+            // Passive release/measure, receiver power and RX_FLUSH only.
+            assert!(matches!(
+                *bytes,
+                [0x02, 0 | 4 | 8] | [0x0b, 7 | 9] | [0x07, 4]
+            ));
+        }
         if let Some((at, _)) = self.marker_reply
             && Instant::now() >= at
             && let Some((_, frame)) = self.marker_reply.take()

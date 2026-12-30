@@ -265,11 +265,15 @@ pub fn protocol(observation: &Observation) -> Option<Protocol> {
                     mv: mv.min(u32::from(u16::MAX)) as u16,
                     ma: ma.min(u32::from(u16::MAX)) as u16,
                 },
-                Supply::Raw => Protocol::PdOffer,
+                Supply::Raw => Protocol::PdTraffic,
             });
         }
         if sniff.caps_count > 0 {
             return Some(Protocol::PdOffer);
+        }
+        // Joining mid-exchange proves PD, not the offer or its voltage.
+        if sniff.log.messages != 0 || sniff.log.goodcrc != 0 {
+            return Some(Protocol::PdTraffic);
         }
     }
     if let Some(spr) = observation.spr
@@ -820,7 +824,7 @@ fn sniff_lines(sniff: &SniffObservation) -> [[u8; 24]; 8] {
                 .hex(register as u32, 2)
                 .text(b"=")
                 .hex(value as u32, 2),
-            SniffStop::Boundary(status) => head.text(b"FLUSH ST ").hex(status as u32, 2),
+            SniffStop::Boundary(status) => head.text(b"FIFO ST ").hex(status as u32, 2),
             SniffStop::Bus(register) => head.text(b"BUS ").hex(register as u32, 2),
             SniffStop::HardReset => head.text(b"HARD RESET"),
             SniffStop::Overflow => head.text(b"RX OVERFLOW"),
@@ -861,6 +865,8 @@ fn sniff_lines(sniff: &SniffObservation) -> [[u8; 24]; 8] {
                 &mut rows[5],
                 if sniff.cc.is_some() {
                     b"WAITING FOR PD TRAFFIC"
+                } else if sniff.cc_status.is_some() {
+                    b"SCANNING CC1 / CC2"
                 } else {
                     b"STARTING"
                 },

@@ -163,16 +163,23 @@ async fn passthrough(observation: &mut pd::Observation) -> Option<pd::Snapshot> 
 /// Longest gap between two full sniffer polls. In between, a 1 ms STATUS1
 /// sample starts one as soon as a message arrives, so this only bounds how
 /// late the latched interrupt flags (Hard Reset, collision) and the Rp level
-/// are read. Each full poll is five I2C reads, and each read wakes the PD
+/// are read. A normal idle poll is five I2C reads, and each read wakes the PD
 /// executor several times: polling them every 1 ms measured a 63% PD
 /// executor load with the screen starved, against 6% in the I2C handlers.
 const SNIFF_FULL_POLL: embassy_time::Duration = embassy_time::Duration::from_millis(10);
 
+/// With two possible CCs, try both early in the first offer window
+/// (tFirstSourceCap, 250 ms). Double the dwell to avoid repeatedly missing
+/// periodic traffic, up to the first doubling longer than tPPSRequest (10 s).
+const FIRST_CC_DWELL_MS: u64 = 50;
+const MAX_CC_DWELL_MS: u64 = 12_800;
+
 /// Receive-only passthrough sniffer: verified start (orientation, flush,
 /// listen), then per I2C3 lock every nominal 1 ms a STATUS1 sample or a full
 /// poll (see [`SNIFF_FULL_POLL`]) and a read-only configuration check every
-/// second. Any error stops it for good, without
-/// cleanup writes; bus errors and configuration mismatches also latch the bus.
+/// second. Only an unresolved dual-Rp search can change the receiver route.
+/// Any error stops it for good without cleanup writes; bus errors and
+/// configuration mismatches also latch the bus.
 async fn sniff(observation: &mut pd::Observation, released: pd::Snapshot) {
     let mut view = pd::SniffObservation::new();
     observation.sniff = Some(view);
@@ -188,7 +195,7 @@ async fn sniff(observation: &mut pd::Observation, released: pd::Snapshot) {
             match pd_sniff::once().start(bus, &mut delay, released).await {
                 Ok(mut sniffer) => {
                     view.cc_status = Some(sniffer.cc_status());
-                    view.cc = Some(sniffer.selected());
+                    view.cc = sniffer.selected();
                     view.flags = sniffer.flags();
                     Some(sniffer)
                 }
@@ -212,6 +219,8 @@ async fn sniff(observation: &mut pd::Observation, released: pd::Snapshot) {
     };
     let mut next_check = Instant::now() + embassy_time::Duration::from_secs(1);
     let mut next_poll = Instant::now();
+    let mut dwell_ms = FIRST_CC_DWELL_MS;
+    let mut next_switch = next_poll + Duration::from_millis(dwell_ms);
     while view.stop.is_none() {
         Timer::after_millis(1).await;
         let mut changed = false;
@@ -234,7 +243,12 @@ async fn sniff(observation: &mut pd::Observation, released: pd::Snapshot) {
                 match due {
                     Ok(true) => {
                         next_poll = now + SNIFF_FULL_POLL;
-                        sniffer.poll(bus).await.map(Some)
+                        let switch = sniffer.selected().is_none() && now >= next_switch;
+                        if switch {
+                            dwell_ms = (2 * dwell_ms).min(MAX_CC_DWELL_MS);
+                            next_switch = now + Duration::from_millis(dwell_ms);
+                        }
+                        sniffer.poll(bus, switch).await.map(Some)
                     }
                     Ok(false) => Ok(None),
                     Err(error) => Err(error),
@@ -243,6 +257,10 @@ async fn sniff(observation: &mut pd::Observation, released: pd::Snapshot) {
             view.flags = sniffer.flags();
             match result {
                 Ok(Some((outcome, status0))) => {
+                    view.cc = sniffer.selected();
+                    if view.cc.is_none() {
+                        continue;
+                    }
                     // BC_LVL is only meaningful between BMC transmissions.
                     let rp = firmware_core::pd_sniff::rp(status0);
                     if firmware_core::pd_sniff::quiet(status0) && rp != view.rp {
