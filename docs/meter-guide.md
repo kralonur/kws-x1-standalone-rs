@@ -1443,6 +1443,11 @@ its offer and no contract has followed yet (`PD`, `CC1 offer, 5V`); once
 the device requests one it reads like `PD 3.x`, `CC2 9V 3.00A`. The
 chevrons show which way power flows.
 
+If the meter misses the offer, it shows `PD` and `contract ?`. It can
+infer `PPS` from two compatible requests for the same profile with different
+message IDs. A retransmission doesn't count, and a request that also fits
+a fixed profile stays unconfirmed.
+
 #### 2. Ripple in passthrough
 
 The **Ripple** screen (`RIPPLE` in Monitor, after Graph) also works with a charger
