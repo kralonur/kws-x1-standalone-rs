@@ -400,7 +400,8 @@ use in the `PROTOCOL` strip along the bottom. The meter starts on it.
     target. A steady 5 V alone does not establish QC 2.0.
   - `QC 3.0`: this meter's requested step voltage (`7.40V`), not a
     measurement. Check VBUS on the QC 3.0 page.
-  - `PD`: the charger sent an offer, no contract known yet.
+  - `PD`: the charger sent an offer, or the meter heard PD traffic but
+    could not decode the contract (`contract ?`).
   - `PD 2.0` / `PD 3.x`: fixed PD contract and the revision family in the
     message header. For the exact revision, see `REV` on the Charger page
     when the partner answers Get_Revision.
@@ -433,7 +434,8 @@ use in the `PROTOCOL` strip along the bottom. The meter starts on it.
     (`5V 1.00A`), 2.7 V and 2 V for 10 W (`5V 2.00A`), 2.7 V on both for
     12 W (`5V 2.40A`).
   - `1.2V DCP`: 1.2 V on both lines, which some tablet chargers use
-    (section 8.3.4); no rating is published.
+    (section 8.3.4); no rating is published. Both this and `DIVIDER`
+    require a measured 4.5–5.5 V on the bus.
   - `BC1.2`: a dedicated charging port with D+ shorted to D- (`5V
     shorted`). Only the Quick Charge test can see the short, so this shows
     after it ran.
@@ -441,8 +443,8 @@ use in the `PROTOCOL` strip along the bottom. The meter starts on it.
   - `NONE`: no source identified yet.
 - **Status text** after the protocol, in white: the CC pin in use (`CC1` or `CC2`),
   then one of `no source`, `5V default`, `5V 1.50A`, `5V 3.00A`,
-  `offer, 5V`, the contract (for example `9V 3.00A`), or the Quick Charge
-  and port values above.
+  `offer, 5V`, `contract ?`, the contract (for example `9V 3.00A`), or the
+  Quick Charge and port values above.
 - **Chevrons** `< < <` or `> > >` (in the strip): the direction current
   flows, drawn above a small threshold. One is lit at a time, stepping the
   way the current flows every half second. They follow the screen rotation.
@@ -1441,6 +1443,11 @@ its offer and no contract has followed yet (`PD`, `CC1 offer, 5V`); once
 the device requests one it reads like `PD 3.x`, `CC2 9V 3.00A`. The
 chevrons show which way power flows.
 
+If the meter misses the offer, it shows `PD` and `contract ?`. It can
+infer `PPS` from two compatible requests for the same profile with different
+message IDs. A retransmission doesn't count, and a request that also fits
+a fixed profile stays unconfirmed.
+
 #### 2. Ripple in passthrough
 
 The **Ripple** screen (`RIPPLE` in Monitor, after Graph) also works with a charger
@@ -1463,8 +1470,12 @@ scrolls (OK) through two sections.
 - **`SNIFF CC1 RP3.0A M:9`**: the CC pin carrying PD, the charger's Type-C
   current advertisement (`RPDEF`, `RP1.5A`, `RP3.0A`), and `M` the number of
   messages seen (GoodCRC acknowledgements are not counted).
+- **`SCANNING CC1 / CC2`**: both pins look active. The meter listens on
+  one at a time until it receives a valid PD packet. It does not request
+  another negotiation. If the endpoints have already finished and stay
+  silent, the meter cannot identify their contract.
 - **`SNIFF STOP …`**: listening stopped: `CC ?`, `GUARD`, `VERIFY`, `DRIFT`
-  (register checks), `FLUSH ST`, `BUS`, `HARD RESET`, `RX OVERFLOW`,
+  (register checks), `FIFO ST`, `BUS`, `HARD RESET`, `RX OVERFLOW`,
   `BAD FRAME`, `TX FLAG`, `PHY FAULT` or `HALTED`.
 - **Each message row**:
   - `SRC` / `SNK`: who sent it (as the message claims).
@@ -1482,7 +1493,7 @@ scrolls (OK) through two sections.
 - **`CHARGER OFFER  GCRC:n`** (next section): the charger's last offer, one
   object per row as on the Charger screen, and the GoodCRC count.
 - Before any message: `PASSTHROUGH RX ONLY`, `NO TX NO GOODCRC`, and
-  `STARTING` or `WAITING FOR PD TRAFFIC`.
+  `STARTING`, `SCANNING CC1 / CC2` or `WAITING FOR PD TRAFFIC`.
 
 #### Known limitation: a laptop that draws no power
 

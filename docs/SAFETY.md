@@ -85,6 +85,15 @@ The slider is sampled three times at boot. Only three low samples select a
 sink session; an uncertain level selects passthrough. Passthrough releases Rd
 from a verified baseline and then listens without GoodCRC, transmission or
 reset signaling. A changed configuration or any transmit evidence halts it.
+
+When both quiet CC pins look like loaded Rp, the sniffer alternates the
+receiver between them until a CRC-checked partner packet identifies a pin.
+It checks the passive configuration before switching, waits for an idle
+receiver, turns off reception and verifies the FIFO boundary before changing
+the measurement pin. Only startup flushes the FIFO. A late frame at that
+boundary stops capture rather than assigning it to the wrong pin. The
+meter never asks the endpoints to repeat a missed exchange.
+
 The hold diagnostic keeps Rd but does not start the policy engine.
 
 A boot into a saved silent mode stops the sink after the CC check: verified
