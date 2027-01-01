@@ -285,6 +285,7 @@ fn status(protocol: Protocol, cc: Option<u8>) -> Label {
         Protocol::Unknown => label.push(b"no source"),
         Protocol::TypeC { ma: 0 } => label.push(b"5V default"),
         Protocol::TypeC { ma } => label.push(b"5V ").hundredths(u32::from(ma)).push(b"A"),
+        Protocol::PdTraffic => label.push(b"contract ?"),
         Protocol::PdOffer => label.push(b"offer, 5V"),
         Protocol::Pd { mv, ma, .. }
         | Protocol::Pps { mv, ma }

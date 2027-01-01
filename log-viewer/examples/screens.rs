@@ -1243,6 +1243,22 @@ mod tests {
         let pages: &[(&str, Draw)] = &[
             ("overview", overview),
             ("passthrough overview", passthrough_overview),
+            ("partial PD capture", |canvas| {
+                let mut observation = Observation::new();
+                let mut sniff = SniffObservation::new();
+                sniff.cc = Some(2);
+                sniff.log.goodcrc = 1;
+                observation.sniff = Some(sniff);
+                assert_eq!(pd::protocol(&observation), Some(ui::Protocol::PdTraffic));
+                overview_page(
+                    canvas,
+                    &observation,
+                    Reading { mv: 9_000, ma: 900 },
+                    &[],
+                    true,
+                );
+                Ok(())
+            }),
             ("recording overview", recording_overview),
             ("lines", lines),
             ("energy", energy),
@@ -1306,11 +1322,11 @@ mod tests {
         for &(name, draw) in pages {
             let mut shown = Canvas::new();
             let mut snapshot = Box::new(Snapshot::EMPTY);
-            let passthrough = name == "passthrough overview" || name == "recording overview";
-            let level = match name {
-                "overview" | "passthrough overview" | "recording overview" => 0,
-                _ => 1,
-            };
+            let passthrough = matches!(
+                name,
+                "passthrough overview" | "partial PD capture" | "recording overview"
+            );
+            let level = u8::from(!passthrough && name != "overview");
             snapshot.start(NOT_DETAIL, u8::from(passthrough) | level << 2, 0, 1, "test");
             shown.1 = Some(snapshot);
             draw(&mut shown).unwrap();
@@ -1975,6 +1991,42 @@ mod tests {
         }
         // A real PD offer must still expose its identity/status sections.
         assert_eq!(pd::partner_sections(&five_volt_session()), 5);
+    }
+
+    // In passthrough a missed negotiation can leave both data lines near
+    // the divider boundary while the measured output is already 9 V.
+    #[test]
+    fn divider_ratings_require_a_measured_five_volt_bus() {
+        let mut observation = Observation::new();
+        let mut sniff = SniffObservation::new();
+        sniff.cc_status = Some([3, 2]);
+        observation.sniff = Some(sniff);
+        assert!(pd::lines(&observation)[5].starts_with(b"SCANNING CC1 / CC2"));
+        let mut sources = Sources {
+            observation: &observation,
+            lines: None,
+            driven: None,
+            qc: QcStatus::Off,
+            findings: None,
+            scp: None,
+            vbus_mv: None,
+        };
+        for mv in [2_491, 2_492, 2_700] {
+            sources.lines = Some(LineVoltages {
+                dp_mv: mv,
+                dm_mv: mv,
+                ..Default::default()
+            });
+            for vbus in [None, Some(4_499), Some(5_501), Some(9_000)] {
+                sources.vbus_mv = vbus;
+                assert_eq!(identify(&sources), ui::Protocol::Unknown);
+            }
+        }
+        sources.vbus_mv = Some(5_000);
+        assert_eq!(
+            identify(&sources),
+            ui::Protocol::Dcp(firmware_core::dcp::Dcp::Divider3)
+        );
     }
 
     // A successful exchange is not an applied output: the overview must

@@ -8,9 +8,13 @@ pub use partner::{CAPABILITY_SECTIONS, partner_lines, partner_sections};
 pub use port::{port_lines, port_sections, widen};
 
 use firmware_core::pd_cable::CableStatus;
-use firmware_core::pd_sniff::Supply;
+use firmware_core::pd_sniff::{Entry, Supply};
 use firmware_core::pd_spr::{Advertised, Supply as SessionSupply};
 use firmware_core::settings::NextBoot;
+use pd_message::{
+    Header, PowerRole, SpecRevision,
+    rdo::{ObjectPosition, Rdo},
+};
 
 use crate::line_adc::LineVoltages;
 use crate::ui::{self, Protocol};
@@ -170,9 +174,8 @@ pub struct SniffObservation {
     /// Header and decoded supply of the newest Request, kept beyond the
     /// rolling log: a PPS sink's other traffic soon scrolls it out.
     pub request: Option<(u16, Supply)>,
-    /// Object position of the last Request seen without captured
-    /// capabilities (`uncaptured_request`).
-    uncaptured_position: Option<u32>,
+    /// Set only when the last Request could be a PPS refresh without an offer.
+    pps_position: Option<ObjectPosition>,
 }
 
 impl SniffObservation {
@@ -187,7 +190,7 @@ impl SniffObservation {
             flags: [0; 3],
             stop: None,
             request: None,
-            uncaptured_position: None,
+            pps_position: None,
         }
     }
     /// Log one CRC-checked SOP frame. Source_Capabilities replace the stored
@@ -202,49 +205,65 @@ impl SniffObservation {
             }
             // New capabilities start a new negotiation.
             self.request = None;
-            self.uncaptured_position = None;
+            self.pps_position = None;
         }
         let caps = &self.caps[..self.caps_count as usize];
-        let entry = firmware_core::pd_sniff::Entry::classify(frame.header(), frame.data(), caps);
-        if let Some(supply) = entry.supply {
-            let supply = match supply {
-                Supply::Raw if self.caps_count == 0 => self.uncaptured_request(entry.word),
-                supply => supply,
-            };
-            self.request = Some((entry.header, supply));
-        }
-        self.log.push(entry);
+        self.record_entry(Entry::classify(frame.header(), frame.data(), caps));
     }
 
-    /// A Request seen before any Source_Capabilities: the meter booted from
-    /// the same VBUS after the negotiation, so this is a re-request. A sink
-    /// re-requests on its own only to keep a PPS contract alive (at least
-    /// every 10 s, USB PD tPPSRequest); a fixed sink only answers new
-    /// capabilities, which the sniffer would have captured. So a second such
-    /// Request for the same object is PPS and decodes as a PPS RDO.
-    fn uncaptured_request(&mut self, rdo: u32) -> Supply {
-        let position = rdo >> RDO_POSITION_SHIFT;
-        let repeated = self.uncaptured_position == Some(position);
-        self.uncaptured_position = Some(position);
-        if !repeated {
-            return Supply::Raw;
+    fn record_entry(&mut self, entry: Entry) {
+        self.log.push(entry);
+        let Some(mut supply) = entry.supply else {
+            return;
+        };
+        let header = Header(entry.header);
+        let rdo = Rdo(entry.word);
+        // A PPS sink periodically renews its request (tPPSRequest). Only
+        // infer PPS from two plausible requests for the same missing PDO.
+        if supply == Supply::Raw
+            && self.caps_count == 0
+            && let Some(position) = pps_position(header, rdo)
+        {
+            if self.pps_position.replace(position) == Some(position)
+                && let Some((last, _)) = self.request
+            {
+                // Log retries, but do not count them as fresh evidence or
+                // discard an inferred supply (USB PD 3.2 v1.2 §7.32.2).
+                if Header(last).message_id() == header.message_id() {
+                    return;
+                }
+                supply = Supply::Pps {
+                    mv: rdo.pps_voltage().0,
+                    ma: rdo.apdo_current().0,
+                };
+            }
+        } else {
+            self.pps_position = None;
         }
-        Supply::Pps {
-            mv: (rdo >> PPS_RDO_VOLTAGE_SHIFT & PPS_RDO_VOLTAGE_MASK) * PPS_RDO_VOLTAGE_UNIT_MV,
-            ma: (rdo & PPS_RDO_CURRENT_MASK) * PPS_RDO_CURRENT_UNIT_MA,
-        }
+        self.request = Some((entry.header, supply));
     }
 }
 
-/// Request Data Object fields (USB PD Tables 6.19 and 6.21): object position
-/// in bits 31..28; a PPS RDO carries the output voltage in bits 20..9 in
-/// 20 mV units and the operating current in bits 6..0 in 50 mA units.
-const RDO_POSITION_SHIFT: u32 = 28;
-const PPS_RDO_VOLTAGE_SHIFT: u32 = 9;
-const PPS_RDO_VOLTAGE_MASK: u32 = 0xfff;
-const PPS_RDO_VOLTAGE_UNIT_MV: u32 = 20;
-const PPS_RDO_CURRENT_MASK: u32 = 0x7f;
-const PPS_RDO_CURRENT_UNIT_MA: u32 = 50;
+/// A single-object PD 3.x sink Request. Position 1 is always fixed 5 V.
+/// Round-trip the wire layouts (USB PD Tables 6.19, 6.21) to exclude reserved
+/// bits and requests that also encode matching fixed operating/max currents.
+fn pps_position(header: Header, rdo: Rdo) -> Option<ObjectPosition> {
+    use firmware_core::pd_spr::{MAX_MA, PPS_MIN_MA, PPS_MV};
+
+    let position = rdo.position()?;
+    let mv = rdo.pps_voltage();
+    let ma = rdo.apdo_current();
+    (header.object_count() == 1
+        && header.power_role() == PowerRole::Sink
+        && header.revision() == Some(SpecRevision::Rev3)
+        && position.get() != 1
+        && !position.is_epr()
+        && PPS_MV.contains(&u16::try_from(mv.0).ok()?)
+        && (u32::from(PPS_MIN_MA)..=MAX_MA).contains(&ma.0)
+        && rdo == Rdo::pps(position, mv, ma, rdo.flags())
+        && rdo != Rdo::fixed(position, rdo.fixed_current(), rdo.flags()))
+    .then_some(position)
+}
 
 /// The PD side of the charging protocol: a Request the passthrough sniffer
 /// decoded wins, then this meter's own contract, then a capabilities offer.
@@ -265,11 +284,15 @@ pub fn protocol(observation: &Observation) -> Option<Protocol> {
                     mv: mv.min(u32::from(u16::MAX)) as u16,
                     ma: ma.min(u32::from(u16::MAX)) as u16,
                 },
-                Supply::Raw => Protocol::PdOffer,
+                Supply::Raw => Protocol::PdTraffic,
             });
         }
         if sniff.caps_count > 0 {
             return Some(Protocol::PdOffer);
+        }
+        // Joining mid-exchange proves PD, not the offer or its voltage.
+        if sniff.log.messages != 0 || sniff.log.goodcrc != 0 {
+            return Some(Protocol::PdTraffic);
         }
     }
     if let Some(spr) = observation.spr
@@ -820,7 +843,7 @@ fn sniff_lines(sniff: &SniffObservation) -> [[u8; 24]; 8] {
                 .hex(register as u32, 2)
                 .text(b"=")
                 .hex(value as u32, 2),
-            SniffStop::Boundary(status) => head.text(b"FLUSH ST ").hex(status as u32, 2),
+            SniffStop::Boundary(status) => head.text(b"FIFO ST ").hex(status as u32, 2),
             SniffStop::Bus(register) => head.text(b"BUS ").hex(register as u32, 2),
             SniffStop::HardReset => head.text(b"HARD RESET"),
             SniffStop::Overflow => head.text(b"RX OVERFLOW"),
@@ -861,6 +884,8 @@ fn sniff_lines(sniff: &SniffObservation) -> [[u8; 24]; 8] {
                 &mut rows[5],
                 if sniff.cc.is_some() {
                     b"WAITING FOR PD TRAFFIC"
+                } else if sniff.cc_status.is_some() {
+                    b"SCANNING CC1 / CC2"
                 } else {
                     b"STARTING"
                 },
@@ -1325,4 +1350,50 @@ fn hex8(row: &mut [u8; 24], offset: usize, value: u8) {
 }
 fn hex(row: &mut [u8], offset: usize, value: u16) {
     crate::render::hex(row, offset, 4, value.into());
+}
+
+/// Without the offer, a fixed 1 A RDO also reads as PPS 4 V / 5 A.
+/// A retry must neither establish PPS nor undo a genuine periodic update.
+#[test]
+fn passthrough_pps_needs_distinct_plausible_requests() {
+    use fusb302_pd::header::{REVISION_2, REVISION_3, data, message_id, objects, revision};
+    use pd_message::units::{Milliamps, Millivolts};
+
+    let mut sniff = SniffObservation::new();
+    let mut request = |rev, id, rdo: Rdo| {
+        let header = objects(1) | data::REQUEST | revision(rev) | message_id(id);
+        sniff.record_entry(Entry::classify(header, &rdo.0.to_le_bytes(), &[]));
+        protocol(&Observation {
+            sniff: Some(sniff),
+            ..Observation::new()
+        })
+    };
+    let second = ObjectPosition::from_index(1).unwrap();
+    let fixed = Rdo::fixed(second, Milliamps(1_000), Default::default());
+    let pps = Rdo::pps(
+        second,
+        Millivolts(9_000),
+        Milliamps(2_000),
+        Default::default(),
+    );
+    let unknown = Some(Protocol::PdTraffic);
+    let inferred = Some(Protocol::Pps {
+        mv: 9_000,
+        ma: 2_000,
+    });
+
+    for rev in [REVISION_2, REVISION_3] {
+        assert_eq!(request(rev, 0, fixed), unknown);
+        assert_eq!(request(rev, 0, fixed), unknown);
+        assert_eq!(request(rev, 1, fixed), unknown);
+    }
+    assert_eq!(request(REVISION_2, 2, pps), unknown);
+    assert_eq!(request(REVISION_3, 7, pps), unknown);
+    assert_eq!(request(REVISION_3, 7, pps), unknown);
+    assert_eq!(request(REVISION_3, 0, pps), inferred);
+    assert_eq!(request(REVISION_3, 0, pps), inferred);
+
+    // Bit 7 is reserved for PPS (Table 6.21). Start over after a bad RDO.
+    assert_eq!(request(REVISION_3, 1, Rdo(pps.0 | 1 << 7)), unknown);
+    assert_eq!(request(REVISION_3, 2, pps), unknown);
 }

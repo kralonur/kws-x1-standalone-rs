@@ -39,7 +39,7 @@ const MAX_ATTEMPTS: u8 = 3;
 pub const MAX_REQUEST_MV: u32 = 30_000;
 /// Highest current through a cable, in mA (USB PD section 3.2.5). The board itself
 /// is marked "4-30V 0-12A".
-const MAX_MA: u32 = 5_000;
+pub const MAX_MA: u32 = 5_000;
 /// Maximum EPR power in W: requested voltage ceiling times the PD 5 A cable ceiling.
 pub const MAX_EPR_PDP_W: u16 = (MAX_REQUEST_MV / 1_000 * MAX_MA / 1_000) as u16;
 /// Maximum SPR power in W (USB PD Table 6.70).
@@ -49,7 +49,7 @@ const FIXED_MV: [u16; 6] = [5_000, 9_000, 12_000, 15_000, 20_000, 28_000];
 /// The least current worth a profile, and what the meter itself needs, in mA.
 const REQUEST_MA: u16 = 100;
 /// SPR PPS voltages in mV. Older chargers start at 3.3 V (USB PD Table 6.13).
-const PPS_MV: core::ops::RangeInclusive<u16> = 3_300..=21_000;
+pub const PPS_MV: core::ops::RangeInclusive<u16> = 3_300..=21_000;
 /// iPpsCLLoadStep (USB PD Table 4.8): the most by which one Request may change the
 /// current of a PPS contract, in mA.
 const PPS_STEP_MA: u16 = 500;

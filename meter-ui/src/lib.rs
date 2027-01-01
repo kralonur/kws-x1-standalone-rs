@@ -173,6 +173,8 @@ pub enum Protocol {
     TypeC {
         ma: u16,
     },
+    /// Passive capture confirmed PD traffic but not the contract.
+    PdTraffic,
     /// The source offered PD capabilities, but no contract is known.
     PdOffer,
     /// Fixed PD contract; `revision` is the major PD revision (2 or 3).
@@ -783,7 +785,9 @@ fn protocol_badge(protocol: Protocol) -> (&'static str, Rgb565) {
         Protocol::Unknown => ("NONE", MUTED),
         Protocol::TypeC { ma: 0 } => ("USB", WHITE),
         Protocol::TypeC { .. } => ("TYPE-C", WHITE),
-        Protocol::PdOffer | Protocol::Pd { revision: None, .. } => ("PD", PD_ACCENT),
+        Protocol::PdTraffic | Protocol::PdOffer | Protocol::Pd { revision: None, .. } => {
+            ("PD", PD_ACCENT)
+        }
         Protocol::Pd {
             revision: Some(3), ..
         } => ("PD 3.x", PD_ACCENT),

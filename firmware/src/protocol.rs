@@ -38,6 +38,12 @@ pub fn identify(sources: &Sources<'_>) -> Protocol {
     let type_c = pd::type_c_current(observation, sources.lines);
     // With this meter's trigger off, the lines show the port and any device.
     let lines = sources.lines.filter(|_| sources.qc == Status::Off);
+    // Divider ratings and read-only SCP evidence describe the default 5 V
+    // output, not a raised bus whose negotiation the meter may have missed.
+    let at_default = sources
+        .vbus_mv
+        .and_then(|mv| u16::try_from(mv).ok())
+        .is_some_and(|mv| DEFAULT_VBUS_MV.contains(&mv));
     own_quick_charge(sources.qc)
         .or_else(|| pd::protocol(observation))
         .or_else(|| {
@@ -52,18 +58,12 @@ pub fn identify(sources: &Sources<'_>) -> Protocol {
                     Driven::Scp { mv } => Protocol::DrivenScp { mv },
                 })
         })
-        .or_else(|| {
-            // Never label a raised, unnegotiated output as an SCP contract.
-            let at_default = sources
-                .vbus_mv
-                .and_then(|mv| u16::try_from(mv).ok())
-                .is_some_and(|mv| DEFAULT_VBUS_MV.contains(&mv));
-            (sources.scp == Some(ScpFindings::Confirmed) && at_default)
-                .then_some(Protocol::ScpDetected)
-        })
+        .or((sources.scp == Some(ScpFindings::Confirmed) && at_default)
+            .then_some(Protocol::ScpDetected))
         .or(type_c.filter(|protocol| *protocol != Protocol::TypeC { ma: 0 }))
         .or_else(|| {
             lines
+                .filter(|_| at_default)
                 .and_then(|lines| dcp::read(lines.dp_mv, lines.dm_mv))
                 .map(Protocol::Dcp)
         })
