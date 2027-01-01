@@ -93,6 +93,14 @@ pub fn port_sections(observation: &Observation) -> u32 {
     partner(observation).map_or(0, |info| sections(info.port).count() as u32)
 }
 
+/// Whether holding OK on the PD Session page scans the partner: only a
+/// PD 3.x one, after its offer, and not during the 5 A cable test.
+pub fn can_scan_port(observation: &Observation) -> bool {
+    !observation.cable_test
+        && partner(observation).is_some()
+        && observation.spr.and_then(|spr| spr.peer_revision) == Some(3)
+}
+
 pub fn port_lines(observation: &Observation, section: u32, scan_pending: bool) -> Rows {
     let mut rows = [[b' '; SINK_PDO_COLUMNS]; 8];
     let Some(info) = partner(observation) else {

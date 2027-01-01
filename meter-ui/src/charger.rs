@@ -221,7 +221,6 @@ pub fn fcp_charger_lines(
     findings: Option<FcpFindings>,
     adapter: Option<single_wire_protocols::fcp::Adapter>,
     status: Option<firmware_core::single_wire::Status>,
-    scan_pending: bool,
 ) -> Lines {
     let mut rows = [[b' '; 24]; 8];
     let mut row = 0;
@@ -283,9 +282,6 @@ pub fn fcp_charger_lines(
         }
         None => line(b"NOT TESTED YET"),
     }
-    if !scan_pending {
-        line(b"HOLD OK: FULL RESCAN");
-    }
     rows
 }
 
@@ -293,7 +289,6 @@ pub fn fcp_charger_lines(
 pub fn afc_charger_lines(
     findings: Option<AfcFindings>,
     status: Option<firmware_core::single_wire::Status>,
-    scan_pending: bool,
 ) -> Lines {
     let mut rows = [[b' '; 24]; 8];
     let mut row = 0;
@@ -356,9 +351,6 @@ pub fn afc_charger_lines(
         }
         None => line(b"NOT TESTED YET"),
     }
-    if !scan_pending {
-        line(b"HOLD OK: FULL RESCAN");
-    }
     rows
 }
 
@@ -406,7 +398,8 @@ pub fn qc_charger_sections(findings: Option<QcFindings>) -> u32 {
 }
 
 /// Section `section` of [`qc_charger_sections`]: what each Quick Charge
-/// version took in the last probe, or how to get one.
+/// version took in the last probe. Before one, a PD offer's notes say how to
+/// scan; without PD this does.
 pub fn qc_charger_lines(
     findings: Option<QcFindings>,
     mode: QcMode,
@@ -478,10 +471,6 @@ pub fn qc_charger_lines(
         None if mode == QcMode::Pd => {
             line(b"QUICK CHARGE");
             line(b"NOT SCANNED YET");
-            if !scan_pending {
-                line(b"HOLD OK: FULL RESCAN");
-                line(b"(QC/SCP/FCP/AFC AND PD)");
-            }
         }
         None => {
             line(b"QUICK CHARGE");

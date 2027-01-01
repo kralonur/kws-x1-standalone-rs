@@ -303,7 +303,7 @@ fn capability_rows(observation: &Observation, scan_pending: bool) -> [[u8; 24]; 
     } else if scan_pending {
         b""
     } else if !scanned {
-        b"HOLD OK: FULL RESCAN"
+        b"HOLD OK: FULL SCAN"
     } else if !epr_capable(live[0].raw) || spr.peer_revision != Some(3) {
         b""
     } else {

@@ -606,7 +606,6 @@ fn charger_scp(canvas: &mut Canvas) -> Result<()> {
                 )),
                 Some(fcp_fixture_adapter()?),
                 None,
-                false,
             ),
         ],
         0,
@@ -799,8 +798,8 @@ fn charger_sections(observation: Observation, findings: Settings) -> Vec<[[u8; 2
         )
         .chain([
             ui::scp_charger_lines(findings.scp_findings, findings.scp_ratings, None),
-            ui::fcp_charger_lines(findings.fcp_findings, None, None, false),
-            ui::afc_charger_lines(findings.afc_findings, None, false),
+            ui::fcp_charger_lines(findings.fcp_findings, None, None),
+            ui::afc_charger_lines(findings.afc_findings, None),
         ])
         .chain((offer..partner).map(|section| pd::partner_lines(&observation, section, false)))
         .collect()
@@ -2019,11 +2018,8 @@ mod tests {
             sources.qc = QcStatus::Afc(1, status);
             assert!(!matches!(identify(&sources), ui::Protocol::Afc { .. }));
         }
-        let rows = ui::afc_charger_lines(
-            Some(firmware_core::settings::AfcFindings::Detected),
-            None,
-            false,
-        );
+        let rows =
+            ui::afc_charger_lines(Some(firmware_core::settings::AfcFindings::Detected), None);
         let text = String::from_utf8(rows.into_iter().flatten().collect()).unwrap();
         assert!(text.contains("AFC DETECTED"));
         assert!(text.contains("5V EXCHANGE CHECKED"));
@@ -2039,7 +2035,6 @@ mod tests {
                 restore_failed: true,
             })),
             None,
-            false,
         );
         let text = String::from_utf8(rows.into_iter().flatten().collect()).unwrap();
         assert!(text.contains("9V: NOT VERIFIED"));
@@ -2053,7 +2048,6 @@ mod tests {
                 ..ScanReport::default()
             })),
             None,
-            false,
         );
         let text = String::from_utf8(rows.into_iter().flatten().collect()).unwrap();
         assert!(text.contains("UNPLUG AND RECONNECT"));
@@ -2074,6 +2068,30 @@ mod tests {
         );
         assert!(rows[1].starts_with(b"VERIFIED UP TO 9V"));
         assert!(rows[4].starts_with(b"12V  NO"));
+    }
+
+    // One hold scans everything: repeated under each protocol, the hint read
+    // as that protocol's own action (#94).
+    #[test]
+    fn scan_hints_show_once_and_only_where_a_hold_scans() {
+        let text: String = charger_sections(five_volt_session(), Settings::default())
+            .iter()
+            .flatten()
+            .map(|row| String::from_utf8_lossy(row).into_owned())
+            .collect();
+        assert_eq!(text.matches("HOLD OK").count(), 1, "{text}");
+
+        let session = five_volt_session();
+        assert!(pd::can_scan_port(&session));
+        let mut no_offer = session;
+        no_offer.capabilities = None;
+        let mut pd2 = session;
+        pd2.spr.as_mut().unwrap().peer_revision = Some(2);
+        let mut cable_test = session;
+        cable_test.cable_test = true;
+        for blocked in [no_offer, pd2, cable_test] {
+            assert!(!pd::can_scan_port(&blocked));
+        }
     }
 
     // The probe still checks 12 V and 20 V after a missed 9 V request.
@@ -2103,24 +2121,14 @@ mod tests {
         let scp = ui::scp_charger_lines(Some(ScpFindings::failed(Failure::NoShort)), None, None);
         assert!(scp[1].starts_with(b"SCP NOT VERIFIED"));
         assert!(scp[2].starts_with(b"D- DID NOT FOLLOW D+"));
-        let fcp = ui::fcp_charger_lines(
-            Some(FcpFindings::failed(Failure::Silent)),
-            None,
-            None,
-            false,
-        );
+        let fcp = ui::fcp_charger_lines(Some(FcpFindings::failed(Failure::Silent)), None, None);
         assert!(fcp[1].starts_with(b"FCP NOT VERIFIED"));
         assert!(fcp[2].starts_with(b"FIRST EXCHANGE TIMEOUT"));
-        let silent = ui::fcp_charger_lines(
-            Some(FcpFindings::failed(Failure::NoPing)),
-            None,
-            None,
-            false,
-        );
+        let silent = ui::fcp_charger_lines(Some(FcpFindings::failed(Failure::NoPing)), None, None);
         assert!(silent[1].starts_with(b"FCP NOT VERIFIED"));
         assert!(silent[2].starts_with(b"NO PING RESPONSE"));
         let error = Failure::Wire(single_wire_protocols::Error::Timeout).at_register(0x30);
-        let fcp = ui::fcp_charger_lines(Some(FcpFindings::failed(error)), None, None, false);
+        let fcp = ui::fcp_charger_lines(Some(FcpFindings::failed(error)), None, None);
         assert!(fcp[2].starts_with(b"0x30 OPEN PING TIMEOUT"));
     }
 
