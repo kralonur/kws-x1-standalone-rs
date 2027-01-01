@@ -321,9 +321,10 @@ While Left/Right move between groups, every hint row reads
 `< > groups  OK tabs`. The scrolling screens (PD Session, Charger, Cable,
 System, PD Sniff) share one hint row: `< > tabs  OK scroll`, then
 `< > scroll  OK done` while scrolling, or `< > tabs  BACK groups` when
-everything fits on one screen. Charger and Cable add their hold action,
-`hold OK scan` and `hold OK read`, which replaces `BACK groups` when
-everything fits.
+everything fits on one screen. PD Session, Charger and Cable add their hold
+action, `hold OK scan` or `hold OK read`, which replaces `BACK groups` when
+everything fits. PD Session shows it only when a port check can run: after
+a PD 3.x charger's offer, and not during the 5 A cable test.
 
 Every hint row lists its buttons in the same order: Left/Right first, then
 OK, then a hold or Back, then any note, so on a tab it always starts with
@@ -1040,7 +1041,7 @@ unplugging the meter. Wait for it to power off and reconnect it to the
 - **`*`** after a row: offered at that current only with a 5 A cable. Then
   the note `* ONLY WITH 5A CABLE`.
 - **Notes**:
-  - `HOLD OK: FULL RESCAN` / `QC/SCP/FCP/AFC; RESTARTS` (`ALL + 5A TEST; RESTARTS`
+  - `HOLD OK: FULL SCAN` / `QC/SCP/FCP/AFC; RESTARTS` (`ALL + 5A TEST; RESTARTS`
     with the plug in the charger): hold OK for the
     [full scan](protocols.md#full-charger-offer-and-5-a-without-a-cable).
   - The EPR (28 V and up) request: `ASKING CHARGER`,
@@ -1079,7 +1080,7 @@ A failed handshake shows one `QUICK CHARGE` section. `ENTRY NOT VERIFIED`
 means the line or VBUS checks did not confirm entry, not that the port
 cannot charge. `NO QUICK CHARGE` means D− did not stay low after the short.
 Before any result it shows `NOT SCANNED YET`
-with `HOLD OK: FULL RESCAN` and `(QC/SCP/FCP/AFC AND PD)`, or without a PD
+(the offer's notes say how to scan), or without a PD
 contract `NOT TESTED YET` with `HOLD OK: FULL SCAN` and `(QC/SCP/FCP/AFC)`,
 which runs QC, read-only SCP and FCP identification, then AFC voltage tests
 and returns to Charger info without opening the trigger controls.

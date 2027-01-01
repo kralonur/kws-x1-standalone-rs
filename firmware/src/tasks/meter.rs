@@ -940,22 +940,26 @@ fn draw_view(
             let observation = detail_observation(last_raw_v, input.settings.calibration);
             let scan_pending = input.scan_restart_pending();
             let view = match detail {
-                Detail::Pd => ui::draw_detail(
-                    canvas,
-                    header,
-                    detail,
-                    &mut core::iter::once(pd::lines(&observation))
-                        .chain(pd::startup_lines(&observation))
-                        .chain(pd::caps_lines(&observation))
-                        .map(pd::widen)
-                        .chain(
-                            (0..pd::port_sections(&observation))
-                                .map(|section| pd::port_lines(&observation, section, scan_pending)),
-                        ),
-                    top,
-                    scrolling,
-                    scan_pending,
-                ),
+                Detail::Pd => {
+                    // Offer the scan only when holding OK starts one.
+                    let no_scan = scan_pending || !pd::can_scan_port(&observation);
+                    ui::draw_detail(
+                        canvas,
+                        header,
+                        detail,
+                        &mut core::iter::once(pd::lines(&observation))
+                            .chain(pd::startup_lines(&observation))
+                            .chain(pd::caps_lines(&observation))
+                            .map(pd::widen)
+                            .chain(
+                                (0..pd::port_sections(&observation))
+                                    .map(|section| pd::port_lines(&observation, section, no_scan)),
+                            ),
+                        top,
+                        scrolling,
+                        no_scan,
+                    )
+                }
                 Detail::Charger => {
                     // Replace the PD sections on a reset timeout. Only a
                     // scan returning from silent mode has results to keep.
@@ -1016,7 +1020,9 @@ fn draw_view(
                                     pd::partner_lines(&observation, section, scan_pending)
                                 })
                             } else if section < scp_section {
-                                ui::qc_charger_lines(qc, mode, section - offer, scan_pending)
+                                // The interrupted scan's notice has the hint already.
+                                let hinted = scan_pending || input.interrupted_scan.is_some();
+                                ui::qc_charger_lines(qc, mode, section - offer, hinted)
                             } else if section == scp_section {
                                 ui::scp_charger_lines(
                                     scp,
@@ -1032,7 +1038,6 @@ fn draw_view(
                                     fcp_status
                                         .filter(|(attempt, _)| *attempt == input.fcp_attempt)
                                         .map(|(_, status)| status),
-                                    scan_pending,
                                 )
                             } else if section == afc_section {
                                 ui::afc_charger_lines(
@@ -1040,7 +1045,6 @@ fn draw_view(
                                     afc_status
                                         .filter(|(attempt, _)| *attempt == input.afc_attempt)
                                         .map(|(_, status)| status),
-                                    scan_pending,
                                 )
                             } else {
                                 pd::partner_lines(

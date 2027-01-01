@@ -30,7 +30,8 @@ pub const NOT_DETAIL: u8 = u8::MAX;
 pub const PASSTHROUGH: u8 = 1 << 0;
 pub const SCROLLING: u8 = 1 << 1;
 pub const LEVEL_SHIFT: u8 = 2;
-/// Detail footer omits scan actions while a full scan awaits a restart.
+/// Detail footer omits the scan action: a full scan awaits a restart, or
+/// holding OK would not start one.
 pub const SCAN_RESTART_PENDING: u8 = 1 << 4;
 pub const TRUNCATED: u8 = 1 << 7;
 /// Entry tags.

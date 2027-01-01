@@ -296,7 +296,7 @@ Without sufficient evidence the row shows `SENT`.
 
 ## Full charger offer and 5 A without a cable
 
-**The full scan.** Hold OK on the Charger screen (`HOLD OK: FULL RESCAN`). A
+**The full scan.** Hold OK on the Charger screen (`HOLD OK: FULL SCAN`). A
 charger ignores Quick Charge under a PD contract, so the meter:
 
 1. Restarts the charger with a Hard Reset into a boot with PD silent, and
@@ -365,7 +365,7 @@ that question itself, as the source firmware did. It does so only in the
 would through any 3 A cable.
 
 **Running the test.** It is the last part of the full scan: on the charger
-page, hold OK (`HOLD OK: FULL RESCAN`). The charger asks the cable question only
+page, hold OK (`HOLD OK: FULL SCAN`). The charger asks the cable question only
 right after plug-in, so the meter restarts the charger to be asked again:
 
 1. After QC, SCP, FCP and AFC identification, it saves a one-boot "cable test"
