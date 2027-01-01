@@ -97,14 +97,14 @@ pub fn draw_meter<D: Target>(target: &mut D, header: &Header<'_>, meter: &Meter)
         // The meter works in either direction (charger on the plug or on the
         // receptacle), so the current is shown as a magnitude.
         Some(reading) => (
-            Label::new().hundredths(reading.mv),
-            Label::new().hundredths(reading.ma.unsigned_abs()),
+            Label::from_milli(reading.mv),
+            Label::from_milli(reading.ma.unsigned_abs()),
             Label::new().watts(reading.mw()),
         ),
         None => (
-            Label::new().push(b"--.--"),
-            Label::new().push(b"-.--"),
-            Label::new().push(b"--.--"),
+            Label::from_text(b"--.--"),
+            Label::from_text(b"-.--"),
+            Label::from_text(b"--.--"),
         ),
     };
     let cards = [
@@ -134,8 +134,8 @@ pub fn draw_meter<D: Target>(target: &mut D, header: &Header<'_>, meter: &Meter)
 
     outlined_card(target, PEAKS_CARD, "MAX", MAGENTA, meter.reset_hold);
     let peaks = [
-        (Label::new().hundredths(meter.peaks.mv).push(b"V"), VOLTS),
-        (Label::new().hundredths(meter.peaks.ma).push(b"A"), AMPS),
+        (Label::from_milli(meter.peaks.mv).push(b"V"), VOLTS),
+        (Label::from_milli(meter.peaks.ma).push(b"A"), AMPS),
         (Label::new().watts(meter.peaks.mw).push(b"W"), WATTS),
     ];
     for (index, (peak, color)) in peaks.iter().enumerate() {
@@ -232,7 +232,7 @@ pub fn draw_energy<D: Target>(
         (_, firmware_core::energy_store::Status::SaveFailed) => b"save failed",
         (_, firmware_core::energy_store::Status::Ready) => b"save ",
     };
-    let mut hint_text = Label::new().push(b"< > tabs  hold OK reset  ").push(note);
+    let mut hint_text = Label::from_text(b"< > tabs  hold OK reset  ").push(note);
     if memory != EnergyMemory::Off && save_status == firmware_core::energy_store::Status::Ready {
         hint_text = hint_text.push(memory.label().as_bytes());
     }
@@ -278,7 +278,7 @@ fn flow<D: Target>(target: &mut D, ma: i32, flipped: bool, pulses: u32) {
 /// "CC1  20V 3.00A": attached CC pin and contract.
 fn status(protocol: Protocol, cc: Option<u8>) -> Label {
     let label = match cc {
-        Some(cc) => Label::new().push(b"CC").push(&[b'0' + cc % 10, b' ', b' ']),
+        Some(cc) => Label::from_text(b"CC").push(&[b'0' + cc % 10, b' ', b' ']),
         None => Label::new(),
     };
     match protocol {
@@ -337,8 +337,8 @@ const CC2_CARD: Rectangle = Rectangle::new(
 /// A reading in volts from mV, or a blank one before the first.
 pub(super) fn volts_or_blank(mv: Option<u32>) -> Label {
     match mv {
-        Some(mv) => Label::new().hundredths(mv),
-        None => Label::new().push(b"-.--"),
+        Some(mv) => Label::from_milli(mv),
+        None => Label::from_text(b"-.--"),
     }
 }
 

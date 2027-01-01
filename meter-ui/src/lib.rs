@@ -395,6 +395,23 @@ struct Label {
 }
 
 impl Label {
+    // Keep initialization and the first write together, out of line, so each
+    // caller need not set up a separate empty buffer before formatting.
+    #[inline(never)]
+    fn from_text(text: &[u8]) -> Self {
+        Self::new().push(text)
+    }
+
+    #[inline(never)]
+    fn number(value: u32, places: u32) -> Self {
+        Self::new().fixed(value, places)
+    }
+
+    #[inline(never)]
+    fn from_milli(milli: u32) -> Self {
+        Self::new().hundredths(milli)
+    }
+
     fn new() -> Self {
         Self {
             bytes: [0; 36],
@@ -470,6 +487,28 @@ impl Label {
             self.fixed(mv / 1000, 0).push(b"V")
         } else {
             self.hundredths(mv).push(b"V")
+        }
+    }
+
+    fn voltage_range(min_mv: u16, max_mv: u16) -> Self {
+        Self::from_milli(u32::from(min_mv))
+            .push(b"-")
+            .hundredths(u32::from(max_mv))
+            .push(b"V  ")
+    }
+
+    fn supply_range(min_mv: u16, max_mv: u16, ma: u16) -> Self {
+        Self::voltage_range(min_mv, max_mv)
+            .hundredths(u32::from(ma))
+            .push(b"A")
+    }
+
+    /// Frame the setting that Left/Right change with arrows.
+    fn framed(content: &str, focused: bool) -> Self {
+        if focused {
+            Self::from_text(b"< ").push(content.as_bytes()).push(b" >")
+        } else {
+            Self::from_text(content.as_bytes())
         }
     }
 

@@ -1630,7 +1630,7 @@ impl Navigation {
         }
         // A chord consumes OK without a physical release. Cancel before the
         // shortcut can hide that key from the debouncer.
-        if self.input.scan == ChargerScan::AwaitRelease && raw_pressed & !OK != 0 {
+        if matches!(self.input.scan, ChargerScan::AwaitRelease) && raw_pressed & !OK != 0 {
             self.input.scan = ChargerScan::Idle;
         }
         let raw_pressed = self.log_shortcut(raw_pressed);
@@ -1686,7 +1686,7 @@ impl Navigation {
             }
         } else {
             if falling & OK != 0 {
-                if self.input.scan == ChargerScan::AwaitRelease {
+                if matches!(self.input.scan, ChargerScan::AwaitRelease) {
                     self.input.scan.start_local();
                 } else if !self.ok_long {
                     command = self.ok().or(command);

@@ -62,7 +62,7 @@ pub async fn run(mut adc: Option<Adc1>, clock_hz: u32) {
     loop {
         let live = crate::BUTTON_STATE
             .get()
-            .filter(|input| input.page.view() == View::Ripple && !input.ripple_hold);
+            .filter(|input| matches!(input.page.view(), View::Ripple) && !input.ripple_hold);
         match live {
             Some(input) => {
                 // Peaks at another sample rate are not comparable.

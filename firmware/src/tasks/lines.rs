@@ -35,7 +35,9 @@ pub async fn line_task(mut adc: line_adc::LineAdc, mut trigger: qc_drive::Trigge
         }
         // Decode another device's FCP/SCP while this meter leaves D− alone.
         adc.listen(
-            request.is_none() && status == qc_drive::Status::Off && Instant::now() >= listen_after,
+            request.is_none()
+                && matches!(status, qc_drive::Status::Off)
+                && Instant::now() >= listen_after,
         );
         let show_temperature = input.is_some_and(|input| {
             matches!(
@@ -52,7 +54,7 @@ pub async fn line_task(mut adc: line_adc::LineAdc, mut trigger: qc_drive::Trigge
             || show_temperature
             || input.is_some_and(|input| {
                 let view = input.page.view();
-                view.shows_lines() || (view == View::Ripple && !input.ripple_hold)
+                view.shows_lines() || (matches!(view, View::Ripple) && !input.ripple_hold)
             }) {
             adc.read(show_temperature).await
         } else {

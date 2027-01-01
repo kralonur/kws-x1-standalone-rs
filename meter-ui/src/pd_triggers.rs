@@ -96,9 +96,9 @@ pub fn draw_fixed<D: Target>(target: &mut D, header: &Header<'_>, offer: &Offer,
         .take(PROFILE_ROWS)
         .enumerate()
     {
-        let amps = Label::new().hundredths(u32::from(profile.ma)).push(b"A");
+        let amps = Label::from_milli(u32::from(profile.ma)).push(b"A");
         let watts = u32::from(profile.mv) * u32::from(profile.ma) / 1_000_000;
-        let watts = Label::new().fixed(watts, 0).push(b"W");
+        let watts = Label::number(watts, 0).push(b"W");
         let active = offer
             .contract
             .is_some_and(|contract| contract.kind == Kind::Fixed && contract.mv == profile.mv);
@@ -265,15 +265,9 @@ pub fn draw_pps<D: Target>(
         target,
         "PPS RANGE",
         PPS_ACCENT,
-        ranges.iter().map(|range| {
-            Label::new()
-                .hundredths(u32::from(range.min_mv))
-                .push(b"-")
-                .hundredths(u32::from(range.max_mv))
-                .push(b"V  ")
-                .hundredths(u32::from(range.max_ma))
-                .push(b"A")
-        }),
+        ranges
+            .iter()
+            .map(|range| Label::supply_range(range.min_mv, range.max_mv, range.max_ma)),
     );
 
     let set = offer.preview.filter(|preview| preview.kind == Kind::Pps);
@@ -338,23 +332,14 @@ pub fn draw_avs<D: Target>(
         return;
     }
     let line = |range: &AvsRange| {
-        let line = Label::new()
-            .hundredths(u32::from(range.min_mv))
-            .push(b"-")
-            .hundredths(u32::from(range.max_mv))
-            .push(b"V  ")
-            .hundredths(u32::from(range.ma_15v))
-            .push(b"A");
         // EPR AVS states its power instead of a current.
         if let Some(pdp) = range.pdp_w {
-            Label::new()
-                .hundredths(u32::from(range.min_mv))
-                .push(b"-")
-                .hundredths(u32::from(range.max_mv))
-                .push(b"V  ")
+            return Label::voltage_range(range.min_mv, range.max_mv)
                 .fixed(u32::from(pdp), 0)
-                .push(b"W  EPR")
-        } else if range.ma_20v == 0 {
+                .push(b"W  EPR");
+        }
+        let line = Label::supply_range(range.min_mv, range.max_mv, range.ma_15v);
+        if range.ma_20v == 0 {
             line
         } else {
             line.push(b" / ")
@@ -394,10 +379,10 @@ pub fn draw_avs<D: Target>(
 fn set_values(set: Option<Supply>) -> (Label, Label) {
     match set {
         Some(set) => (
-            Label::new().hundredths(u32::from(set.mv)),
-            Label::new().hundredths(u32::from(set.ma)),
+            Label::from_milli(u32::from(set.mv)),
+            Label::from_milli(u32::from(set.ma)),
         ),
-        None => (Label::new().push(b"--.--"), Label::new().push(b"-.--")),
+        None => (Label::from_text(b"--.--"), Label::from_text(b"-.--")),
     }
 }
 
@@ -447,12 +432,11 @@ fn supply_status<D: Target>(
         (None, false) => ("", MUTED),
     };
     let line = match live {
-        Some(live) => Label::new()
-            .hundredths(live.mv)
+        Some(live) => Label::from_milli(live.mv)
             .push(b"V  ")
             .hundredths(live.ma.unsigned_abs())
             .push(b"A"),
-        None => Label::new().push(b"--.--V  -.--A"),
+        None => Label::from_text(b"--.--V  -.--A"),
     };
     output_card(target, "OUTPUT", line.as_str(), state);
 }
