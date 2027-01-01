@@ -75,6 +75,7 @@ pub fn draw_settings<D: Target>(
         }
         let name = match item {
             Item::Brightness => "BRIGHTNESS",
+            Item::ScreenTimeout => "SCREEN TIMEOUT",
             Item::Rotation => "ROTATION",
             Item::EnergyMemory => "ENERGY MEMORY",
             Item::TimerMode => "TIMER",
@@ -96,15 +97,22 @@ pub fn draw_settings<D: Target>(
                 settings.brightness,
                 focus == SettingsFocus::Brightness,
             ),
-            Item::Rotation => {
-                let editing = focus == SettingsFocus::Rotation;
-                if editing {
+            Item::ChargingLogs => {}
+            _ => {
+                if !matches!(focus, SettingsFocus::Row(_)) && selected {
                     value_frame(target, 154, baseline);
                 }
-                let value = match settings.rotation {
-                    Rotation::Auto => "AUTO",
-                    Rotation::Normal => "NORMAL",
-                    Rotation::Flipped => "FLIPPED",
+                let value = match item {
+                    Item::ScreenTimeout => settings.screen_timeout.label(),
+                    Item::Rotation => match settings.rotation {
+                        Rotation::Auto => "AUTO",
+                        Rotation::Normal => "NORMAL",
+                        Rotation::Flipped => "FLIPPED",
+                    },
+                    Item::EnergyMemory => settings.energy_memory.label(),
+                    Item::TimerMode => settings.timer_mode.label(),
+                    _ if settings.calibration == Calibration::default() => "FACTORY",
+                    _ => "CUSTOM",
                 };
                 text(
                     target,
@@ -115,50 +123,10 @@ pub fn draw_settings<D: Target>(
                     if selected { YELLOW } else { MUTED },
                 );
             }
-            Item::EnergyMemory => {
-                if focus == SettingsFocus::EnergyMemory {
-                    value_frame(target, 154, baseline);
-                }
-                text(
-                    target,
-                    &ROW,
-                    settings.energy_memory.label(),
-                    Point::new(193, baseline),
-                    HorizontalAlignment::Center,
-                    if selected { YELLOW } else { MUTED },
-                );
-            }
-            Item::TimerMode => {
-                if focus == SettingsFocus::TimerMode {
-                    value_frame(target, 154, baseline);
-                }
-                text(
-                    target,
-                    &ROW,
-                    settings.timer_mode.label(),
-                    Point::new(193, baseline),
-                    HorizontalAlignment::Center,
-                    if selected { YELLOW } else { MUTED },
-                );
-            }
-            Item::Calibration => {
-                text(
-                    target,
-                    &ROW,
-                    if settings.calibration == Calibration::default() {
-                        "FACTORY"
-                    } else {
-                        "CUSTOM"
-                    },
-                    Point::new(193, baseline),
-                    HorizontalAlignment::Center,
-                    if selected { YELLOW } else { MUTED },
-                );
-            }
-            Item::ChargingLogs => {}
         }
     }
     // A failed save stays visible instead of silently promising persistence.
+    // The rows leave it only the hint's line.
     let warning = match save_status {
         firmware_core::settings::SaveStatus::Saved => None,
         firmware_core::settings::SaveStatus::NoSpace => Some("SETTINGS AREA FULL"),
@@ -169,16 +137,18 @@ pub fn draw_settings<D: Target>(
             target,
             &PLAIN,
             warning,
-            Point::new(LEFT + 14, STATUS_BASELINE),
+            Point::new(LEFT, HINT_BASELINE),
             HorizontalAlignment::Left,
             ORANGE,
         );
+        return;
     }
     hint(
         target,
         header,
         match focus {
             SettingsFocus::Brightness => "< > dimmer/brighter  OK done",
+            SettingsFocus::ScreenTimeout => "< > delay  OK done",
             SettingsFocus::Rotation => "< > auto/normal/flipped  OK done",
             SettingsFocus::EnergyMemory => "< > interval  OK done (shorter wears)",
             SettingsFocus::TimerMode => "< > elapsed/active  OK done",

@@ -539,13 +539,14 @@ mod values {
             }
             values::SETTINGS => {
                 use crate::settings_store::Status;
-                use firmware_core::settings::{Rotation, TimerMode};
+                use firmware_core::settings::{Rotation, ScreenTimeout, TimerMode};
                 let settings = Settings {
                     brightness: r.u8()?,
                     rotation: *[Rotation::Auto, Rotation::Normal, Rotation::Flipped]
                         .get(usize::from(r.u8()?))?,
                     energy_memory: *EnergyMemory::ALL.get(usize::from(r.u8()?))?,
                     timer_mode: *TimerMode::ALL.get(usize::from(r.u8()?))?,
+                    screen_timeout: *ScreenTimeout::ALL.get(usize::from(r.u8()?))?,
                     calibration: Calibration {
                         zero_ua: r.u32()? as i32,
                         current_ppm: r.u32()? as i32,
@@ -558,6 +559,7 @@ mod values {
                     0x81 => SettingsFocus::Rotation,
                     0x82 => SettingsFocus::EnergyMemory,
                     0x83 => SettingsFocus::TimerMode,
+                    0x84 => SettingsFocus::ScreenTimeout,
                     item => SettingsFocus::Row(*Item::ALL.get(usize::from(item))?),
                 };
                 let status = *[Status::Saved, Status::NoSpace, Status::WriteFailed]

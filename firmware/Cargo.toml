@@ -42,6 +42,7 @@ embassy-futures.workspace = true
 embassy-sync.workspace = true
 embassy-time = { workspace = true, features = ["tick-hz-1_000"] }
 embedded-graphics.workspace = true
+embedded-hal.workspace = true
 embedded-hal-async.workspace = true
 firmware-core.workspace = true
 firmware-image.workspace = true

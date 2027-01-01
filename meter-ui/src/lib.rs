@@ -1083,7 +1083,7 @@ fn notice<D: Target>(target: &mut D, title: &str, detail: &str, color: Rgb565) {
 
 /// Settings rows: first baseline and pitch.
 const SETTINGS_BASELINE: i32 = 35;
-// Fit the sixth row above the existing save warning and footer.
+// Fit the seventh row above the footer, which a save warning replaces.
 const SETTINGS_PITCH: i32 = 14;
 /// Settings row highlight and edit frame height.
 const SETTINGS_ROW_HEIGHT: u32 = SETTINGS_PITCH as u32 + 1;

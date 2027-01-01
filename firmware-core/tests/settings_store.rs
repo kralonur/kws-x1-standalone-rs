@@ -856,12 +856,12 @@ fn calibration_survives_reopening_and_moving_to_a_new_sector() {
     }
 }
 
-// The timer mode has no bit in the settings word, so it rides in a record of
-// its own: it must survive reopening and a sector rollover, and a sector an
+// The timer mode and screen timeout have no bit in the settings word, so each
+// rides in a record of its own: it must survive reopening and a sector rollover, and a sector an
 // older build claimed, which has no such record, must keep the default.
 #[test]
-fn timer_mode_survives_reopening_and_a_new_sector() {
-    use firmware_core::settings::{Settings, TimerMode};
+fn timer_mode_and_screen_timeout_survive_reopening_and_a_new_sector() {
+    use firmware_core::settings::{ScreenTimeout, Settings, TimerMode};
     use settings_store::Store;
 
     // The first word of a sector claimed for settings ("KWST").
@@ -871,12 +871,13 @@ fn timer_mode_survives_reopening_and_a_new_sector() {
     let (mut store, _) = Store::open();
     let mut settings = Settings {
         timer_mode: TimerMode::Active,
+        screen_timeout: ScreenTimeout::Minutes10,
         ..Settings::default()
     };
     assert!(store.save(settings));
     assert_eq!(Store::open().1, Some(settings));
     // Only the settings word changes from here, enough saves to fill the
-    // first sector: the next one must start with the timer record.
+    // first sector: the next one must start with both records.
     for change in 0..flash::SECTOR / 8 {
         settings.brightness = (change % 2) as u8;
         assert!(store.save(settings));
@@ -892,7 +893,7 @@ fn timer_mode_survives_reopening_and_a_new_sector() {
     );
 
     // An older build's sector: the claim word and a settings word with no
-    // timer record beside it.
+    // record of either beside it.
     flash::reset(flash::BLANK, usize::MAX);
     assert!(flash::write(0, 0, &[CLAIM]));
     let word = Settings::default().encode();
