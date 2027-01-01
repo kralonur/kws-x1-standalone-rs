@@ -111,6 +111,62 @@ impl TimerMode {
     }
 }
 
+/// How long after the last key the backlight turns off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScreenTimeout {
+    #[default]
+    Never,
+    Seconds30,
+    Minute1,
+    Minutes5,
+    Minutes10,
+}
+
+/// Screen timeout record: tag in the top byte and the choice's position in
+/// [`ScreenTimeout::ALL`] below it, beside the full settings word.
+const SCREEN_TIMEOUT_TAG: u32 = 0x54;
+
+impl ScreenTimeout {
+    pub const ALL: [Self; 5] = [
+        Self::Never,
+        Self::Seconds30,
+        Self::Minute1,
+        Self::Minutes5,
+        Self::Minutes10,
+    ];
+
+    pub fn seconds(self) -> Option<u64> {
+        match self {
+            Self::Never => None,
+            Self::Seconds30 => Some(30),
+            Self::Minute1 => Some(60),
+            Self::Minutes5 => Some(5 * 60),
+            Self::Minutes10 => Some(10 * 60),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Never => "NEVER",
+            Self::Seconds30 => "30s",
+            Self::Minute1 => "1 min",
+            Self::Minutes5 => "5 min",
+            Self::Minutes10 => "10 min",
+        }
+    }
+
+    /// The flash record keeping this choice.
+    pub fn record(self) -> u32 {
+        SCREEN_TIMEOUT_TAG << 24 | self as u32
+    }
+
+    /// Unpack [`Self::record`]: `None` unless `word` is one.
+    pub fn read(word: u32) -> Option<Self> {
+        let index = word ^ SCREEN_TIMEOUT_TAG << 24;
+        Self::ALL.get(index as usize).copied()
+    }
+}
+
 /// Screen orientation: follow the tilt sensor, or stay fixed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Rotation {
@@ -628,6 +684,9 @@ pub struct Settings {
     /// What the timer counts; kept in a record of its own
     /// ([`TimerMode::record`]), which [`Self::encode`] leaves out.
     pub timer_mode: TimerMode,
+    /// Kept in a record of its own ([`ScreenTimeout::record`]), like the
+    /// timer mode.
+    pub screen_timeout: ScreenTimeout,
     pub next_boot: NextBoot,
     /// Identifies an interrupted stage, never a request to repeat it.
     pub scan_checkpoint: Option<ScanCheckpoint>,
@@ -664,6 +723,7 @@ impl Default for Settings {
             rotation: Rotation::Auto,
             energy_memory: EnergyMemory::Off,
             timer_mode: TimerMode::Elapsed,
+            screen_timeout: ScreenTimeout::Never,
             next_boot: NextBoot::Normal,
             scan_checkpoint: None,
             qc_findings: None,
@@ -854,6 +914,7 @@ impl Settings {
             rotation,
             energy_memory,
             timer_mode: TimerMode::default(),
+            screen_timeout: ScreenTimeout::default(),
             next_boot,
             scan_checkpoint,
             qc_findings,
@@ -874,6 +935,7 @@ impl Settings {
 pub enum Item {
     #[default]
     Brightness,
+    ScreenTimeout,
     Rotation,
     EnergyMemory,
     TimerMode,
@@ -882,8 +944,9 @@ pub enum Item {
 }
 
 impl Item {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Brightness,
+        Self::ScreenTimeout,
         Self::Rotation,
         Self::EnergyMemory,
         Self::TimerMode,

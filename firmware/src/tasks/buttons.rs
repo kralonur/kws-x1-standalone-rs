@@ -97,6 +97,8 @@ pub async fn button_task(
     let mut orientation_updates = ORIENTATION.updates();
     let mut sensed_rotation = Orientation::Normal;
     let mut rotation = saved.rotation;
+    let mut screen_timeout = saved.screen_timeout;
+    let mut screen_idle = button_logic::ScreenIdle::default();
     // A PD restart must not race a legacy transaction or line shutdown.
     let mut restart_pending = false;
     let mut log_enabled = saved.log_enabled;
@@ -117,6 +119,8 @@ pub async fn button_task(
         if screen_orientation(rotation, sensed_rotation) == Orientation::Inverted {
             raw = button_logic::swap_arrows(raw);
         }
+        // Before anything acts on a key: one that lights the screen does only that.
+        raw = screen_idle.update(raw, now.as_millis(), screen_timeout);
         if raw != 0 {
             if navigation.cancel_recovery() {
                 // An OK that stopped identification cannot start a full scan.
@@ -240,8 +244,10 @@ pub async fn button_task(
         input.interrupted_scan = interrupted_scan;
         input.recovery = recovery;
         input.release_keys = release_keys != 0;
+        input.screen_off = screen_idle.is_off();
         let command = scan_end.or(command);
         rotation = input.settings.rotation;
+        screen_timeout = input.settings.screen_timeout;
         let log_changed = log_enabled != input.settings.log_enabled;
         log_enabled = input.settings.log_enabled;
         // Save once editing finishes, or before a restart. The recording

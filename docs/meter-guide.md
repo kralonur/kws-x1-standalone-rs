@@ -97,7 +97,7 @@ point the way it flows (they follow the screen rotation).
 | **Charger** | the offer (`*` = needs a 5 A cable), the charger's identity, maker and peak ratings, power status and source info, the battery of a power bank or a phone powering the meter, QC, SCP, FCP and AFC results | OK to scroll; hold OK: full scan (Quick Charge, SCP/FCP identification, AFC voltage tests, PD, EPR, and the 5 A cable test with the plug in the charger) |
 | **Cable** | the cable's e-marker: a readable summary (type, speed, rating, length, alt modes, maker), identity, ratings, status and modes | OK to scroll; hold OK to read the e-marker (drops to fixed 5 V first) |
 | **System** | serial number, firmware version, estimated meter temperature, I2C bus state and counters, frame and button timing, stack use, `LAST RESET:` cause | OK to scroll |
-| **Settings** | `BRIGHTNESS` (5 levels, 60% at first), `ROTATION` (`AUTO` follows the tilt sensor, `NORMAL`, `FLIPPED`), `ENERGY MEMORY`, `TIMER`, `CALIBRATION` and `CHARGING LOGS` when available | Left/Right row, OK change it, Left/Right value, OK or Back done |
+| **Settings** | `BRIGHTNESS` (5 levels, 60% at first), `SCREEN TIMEOUT`, `ROTATION` (`AUTO` follows the tilt sensor, `NORMAL`, `FLIPPED`), `ENERGY MEMORY`, `TIMER`, `CALIBRATION` and `CHARGING LOGS` when available | Left/Right row, OK change it, Left/Right value, OK or Back done |
 
 The selector pages only show the offer until a sink session has one. A
 profile is requested only after the final OK; Left/Right alone just preview.
@@ -109,7 +109,7 @@ unknown state. A port without PD does not close it.
 
 ### What is saved
 
-Brightness, rotation, the energy-memory interval, timer mode, calibration and
+Brightness, screen timeout, rotation, the energy-memory interval, timer mode, calibration and
 the Charging Logs recording switch are saved to flash once you finish changing
 them, and come back at the next
 power-up, as does the mode the meter restarts the
@@ -1375,6 +1375,10 @@ energy persistence, timer mode, calibration and
 
 - **`BRIGHTNESS`**: five bars, 20%, 40%, 60%, 80% and 95%. Saved; the backlight
   starts at the restored level, not always the default 60%.
+- **`SCREEN TIMEOUT`**: `NEVER` (default), `30s`, `1 min`, `5 min` or `10 min`
+  without a key press, after which the backlight turns off. Any key turns it
+  back on and does nothing else. Measurements, energy totals, recording and
+  the charger output continue. Saved.
 - **`ROTATION`**: `AUTO` (follows the tilt sensor once the meter has stayed
   turned for 0.3 s, so a jolt from a button press does not flip it),
   `NORMAL` or `FLIPPED`. Saved. Left and Right follow the screen: turned
@@ -1388,7 +1392,8 @@ energy persistence, timer mode, calibration and
   below; holding OK sweeps the row and, once full, restores the factory
   values. Saved.
 - **`CHARGING LOGS`**: OK opens recording controls and log clearing.
-- A failed settings save shows a storage-full or write-failure warning.
+- A failed settings save shows a storage-full or write-failure warning in
+  place of the key hints.
 - **Hint row**: `< > choose  OK change  BACK exit`, then
   `< > dimmer/brighter  OK done`, `< > auto/normal/flipped  OK done`,
   `< > interval  OK done (shorter wears)` or `< > elapsed/active  OK done`;

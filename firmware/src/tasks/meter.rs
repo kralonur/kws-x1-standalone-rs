@@ -29,9 +29,9 @@ use crate::{
     ADC_REFERENCE, AFC_RESULT, ALIVE_A, ALIVE_B, BUTTON_STATE, CABLE_ASKED, CABLE_SVID_STORE,
     DETAIL_VIEW, FAULT, FCP_RESULT, FRAME_MS, IRQ_REG_FAILURES, LINE_VOLTAGES, METER_MEAN,
     METER_READ_PERIOD, METER_TICK_MS, ORIENTATION, PULSES, QC_STATUS, RIPPLE, SCP_RESULT,
-    SETTINGS_SAVE, TEMPERATURE, WindowPeak, backlight_compare, dm_sniff, energy_store, flash,
-    framebuffer, ina226, latest_observation, logger, pd, protocol, qc_drive, reset_flags,
-    single_wire_drive, stack_use, storage_diag, ui, with_observation,
+    SETTINGS_SAVE, TEMPERATURE, WindowPeak, dm_sniff, energy_store, flash, framebuffer, ina226,
+    latest_observation, logger, pd, protocol, qc_drive, reset_flags, single_wire_drive, stack_use,
+    storage_diag, ui, with_observation,
 };
 
 /// The header for `page`: the shown group's tabs, written into `tabs`, and
@@ -165,7 +165,7 @@ pub struct ScpScan {
 
 #[embassy_executor::task]
 pub async fn meter_task(
-    mut backlight: hc32f460_hal::pwm::TimerA4Pwm,
+    mut backlight: crate::Backlight,
     // Legacy results carried into the full scan's PD/cable part.
     findings: (
         Option<QcFindings>,
@@ -237,7 +237,7 @@ pub async fn meter_task(
     let mut power_history = POWER_HISTORY.lock().await;
     let mut graph_reset = input.graph_reset;
     let mut average = Average::default();
-    let mut brightness = input.settings.brightness;
+    let mut backlight_percent = input.settings.brightness_percent();
     // Reads are paced by an absolute deadline, never by subtracting from an
     // `Instant` (embassy-time panics on underflow, e.g. `Instant::now() - 200ms`
     // right after boot). The first read is due one period late on purpose: the
@@ -355,13 +355,16 @@ pub async fn meter_task(
             graph_reset = input.graph_reset;
             power_history.clear();
         }
-        if input.settings.brightness != brightness {
-            brightness = input.settings.brightness;
-            // The compare is inside the period by construction; on an error
-            // the previous level simply stays.
-            backlight
-                .set_compare(backlight_compare(input.settings))
-                .ok();
+        let percent = if input.screen_off {
+            0
+        } else {
+            input.settings.brightness_percent()
+        };
+        if percent != backlight_percent {
+            backlight_percent = percent;
+            // The channel and percentage are valid by construction; on an
+            // error the previous level simply stays.
+            crate::set_backlight(&mut backlight, percent).ok();
         }
 
         // `tilt_task` owns the sensed orientation (it flipped and reconfigured

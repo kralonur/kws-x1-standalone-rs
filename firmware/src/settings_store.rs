@@ -5,7 +5,7 @@
 use firmware_core::calibration::{FIELDS, Found};
 use firmware_core::scp::{load_step, save_step};
 use firmware_core::settings::{
-    AfcFindings, FcpFindings, NextBoot, ScpFindings, Settings, TimerMode,
+    AfcFindings, FcpFindings, NextBoot, ScpFindings, ScreenTimeout, Settings, TimerMode,
 };
 use firmware_core::single_wire::Failure;
 use single_wire_protocols::scp::Capabilities;
@@ -41,8 +41,9 @@ const SCP_FIELDS: usize = 7;
 pub use firmware_core::settings::SaveStatus as Status;
 
 /// Single-word records written for `Settings`, in write order: the settings
-/// word, each calibration field, FCP findings, AFC findings, and timer mode.
-const SINGLES: usize = 4 + FIELDS;
+/// word, each calibration field, FCP findings, AFC findings, timer mode and
+/// screen timeout.
+const SINGLES: usize = 5 + FIELDS;
 
 /// Encode every single-word record for `settings` in write order.
 fn single_records(settings: Settings) -> [u32; SINGLES] {
@@ -52,6 +53,7 @@ fn single_records(settings: Settings) -> [u32; SINGLES] {
     records[1 + FIELDS] = FcpFindings::record(settings.fcp_findings);
     records[2 + FIELDS] = AfcFindings::record(settings.afc_findings);
     records[3 + FIELDS] = TimerMode::record(settings.timer_mode);
+    records[4 + FIELDS] = settings.screen_timeout.record();
     records
 }
 
@@ -84,6 +86,7 @@ struct Records {
     fcp: Option<Option<FcpFindings>>,
     afc: Option<Option<AfcFindings>>,
     timer: Option<TimerMode>,
+    screen_timeout: Option<ScreenTimeout>,
 }
 
 impl Records {
@@ -94,6 +97,7 @@ impl Records {
             && self.fcp.is_some()
             && self.afc.is_some()
             && self.timer.is_some()
+            && self.screen_timeout.is_some()
     }
 
     fn loaded(self) -> Option<Settings> {
@@ -101,7 +105,8 @@ impl Records {
             || self.calibration.any()
             || self.fcp.is_some()
             || self.afc.is_some()
-            || self.timer.is_some())
+            || self.timer.is_some()
+            || self.screen_timeout.is_some())
         .then(|| Settings {
             calibration: self.calibration.calibration(),
             scp_ratings: self.scp_ratings,
@@ -112,6 +117,7 @@ impl Records {
             fcp_findings: self.fcp.flatten(),
             afc_findings: self.afc.flatten(),
             timer_mode: self.timer.unwrap_or_default(),
+            screen_timeout: self.screen_timeout.unwrap_or_default(),
             ..self.settings.unwrap_or_default()
         })
     }
@@ -170,6 +176,8 @@ fn scan(base: usize, found: &mut Records) -> usize {
                     found.afc = Some(afc);
                 } else if let Some(timer) = TimerMode::read(word) {
                     found.timer = Some(timer);
+                } else if let Some(timeout) = ScreenTimeout::read(word) {
+                    found.screen_timeout = Some(timeout);
                 } else if let Some(settings) = Settings::decode(word) {
                     if settings.scp_findings != Some(ScpFindings::Confirmed) {
                         found.scp_ratings = None;

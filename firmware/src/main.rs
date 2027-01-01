@@ -628,9 +628,10 @@ fn stack_use() -> (u32, u32) {
 /// PH2 Func4 is TIMA_4_PWM7 (HC32 Datasheet Table 2-1): TimerA4 channel 7.
 const BACKLIGHT_FUNCTION: u8 = 4;
 const BACKLIGHT_CHANNEL: u8 = 7;
-/// TimerA4 counts PCLK1 / 256 (RM 21.5.4, set up by the HAL), so 1875 counts
-/// give 125 Hz at a 60 MHz PCLK1, 156 Hz at 75 MHz. Retained, hardware-tested.
-const BACKLIGHT_PERIOD: u16 = 1875;
+/// Backlight PWM frequency in Hz: what the original /256, 1875-count setup
+/// gives at a 75 MHz PCLK1 (125 Hz at 60 MHz).
+const BACKLIGHT_HZ: u32 = 156;
+type Backlight = hc32f460_hal::pwm::Pwm<hc32f460_pac::Tmra4>;
 
 /// Reset cause flags other than power-on, the reset pin and "multiple"
 /// (bits 2 to 13, `render::RESET_FLAGS`). Nothing clears the flags, so any
@@ -644,19 +645,22 @@ fn reset_flags() -> u16 {
 }
 
 unsafe fn init_backlight(
-    compare: u16,
-) -> Result<(hc32f460_hal::pwm::TimerA4Pwm, AlternatePin), hc32f460_hal::pwm::Error> {
+    pclk1_hz: u32,
+    percent: u8,
+) -> Result<(Backlight, AlternatePin), hc32f460_hal::pwm::Error> {
     unsafe {
-        let mut pwm = hc32f460_hal::pwm::TimerA4Pwm::new(
-            hc32f460_pac::Tmra4::steal(),
-            BACKLIGHT_CHANNEL,
-            BACKLIGHT_PERIOD,
-        )?;
-
+        let mut pwm = Backlight::new(hc32f460_pac::Tmra4::steal(), pclk1_hz, BACKLIGHT_HZ)?;
         let pin = AlternatePin::new(Port::H, 2, BACKLIGHT_FUNCTION, AlternateMode::DigitalOutput);
-        pwm.start(compare)?;
+        set_backlight(&mut pwm, percent)?;
         Ok((pwm, pin))
     }
+}
+
+/// 0% holds the output low: fully off.
+fn set_backlight(pwm: &mut Backlight, percent: u8) -> Result<(), hc32f460_hal::pwm::Error> {
+    use embedded_hal::pwm::SetDutyCycle;
+    pwm.channel(BACKLIGHT_CHANNEL)?
+        .set_duty_cycle_percent(percent)
 }
 
 /// An interrupt line checked at compile time: call it inside `const { }` so a
@@ -685,11 +689,6 @@ const STORM_BACKOFF: embassy_time::Duration = embassy_time::Duration::from_secs(
 /// I2C3 clock in Hz: Fast-mode 400 kHz, the LIS3DH maximum (LIS Table 8);
 /// the FUSB302B (DS Table 14) and INA226 accept faster clocks.
 const I2C3_HZ: u32 = 400_000;
-
-/// Backlight compare for a settings level, inside `1..BACKLIGHT_PERIOD`.
-fn backlight_compare(settings: firmware_core::settings::Settings) -> u16 {
-    (u32::from(BACKLIGHT_PERIOD) * u32::from(settings.brightness_percent()) / 100) as u16
-}
 
 /// PB14 and PB15 pin functions: Func48 I2C3_SDA and Func49 I2C3_SCL in
 /// Func_Grp2 (HC32 Datasheet Tables 2-1 and 2-2).
@@ -920,7 +919,7 @@ async fn main(spawner: Spawner) {
         //   3. Then claim the line, clear pending and enable NVIC (register()).
         // The timer arguments are constants, so this only fails on an edit
         // that breaks them; stop like a failed clock or panel start.
-        let Ok(backlight) = init_backlight(backlight_compare(settings)) else {
+        let Ok(backlight) = init_backlight(clocks.pclk[1], settings.brightness_percent()) else {
             loop {
                 core::hint::spin_loop();
             }

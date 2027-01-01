@@ -14,7 +14,7 @@ use crate::qc;
 use crate::ripple::{Scale as RippleScale, Timebase as RippleTimebase};
 use crate::settings::{
     AfcFindings, CheckpointStage, FcpFindings, Item, NextBoot, QcFindings, QcPhase, ScanCheckpoint,
-    ScpFindings, Screen, Settings,
+    ScpFindings, Screen, ScreenTimeout, Settings,
 };
 use qc_protocol::detect::Report;
 use qc_protocol::qc2::Voltage;
@@ -63,6 +63,44 @@ impl Debounced {
 
     pub fn stable(&self) -> u8 {
         self.stable
+    }
+}
+
+/// Turns the screen off once no key was pressed for the set time. The press
+/// that turns it back on does nothing else.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ScreenIdle {
+    last_key_ms: u64,
+    off: bool,
+    /// Released samples still due before keys count again after a wake.
+    release: u8,
+}
+
+impl ScreenIdle {
+    pub fn is_off(&self) -> bool {
+        self.off
+    }
+
+    /// Feed one raw sample; returns the keys navigation may see.
+    pub fn update(&mut self, raw: u8, now_ms: u64, timeout: ScreenTimeout) -> u8 {
+        if raw != 0 {
+            self.last_key_ms = now_ms;
+            if self.off {
+                self.off = false;
+                self.release = DEFAULT_THRESHOLD;
+            }
+        } else if let Some(seconds) = timeout.seconds() {
+            self.off |= now_ms.saturating_sub(self.last_key_ms) >= seconds * 1_000;
+        }
+        if self.release == 0 {
+            return raw;
+        }
+        self.release = if raw == 0 {
+            self.release - 1
+        } else {
+            DEFAULT_THRESHOLD
+        };
+        0
     }
 }
 
@@ -715,6 +753,7 @@ pub enum SettingsFocus {
     Row(Item),
     /// Left/Right change the value.
     Brightness,
+    ScreenTimeout,
     Rotation,
     EnergyMemory,
     TimerMode,
@@ -754,6 +793,7 @@ impl SettingsFocus {
         match self {
             Self::Row(item) => item,
             Self::Brightness => Item::Brightness,
+            Self::ScreenTimeout => Item::ScreenTimeout,
             Self::Rotation => Item::Rotation,
             Self::EnergyMemory => Item::EnergyMemory,
             Self::TimerMode => Item::TimerMode,
@@ -938,6 +978,7 @@ impl Page {
             self,
             Self::Settings(
                 SettingsFocus::Brightness
+                    | SettingsFocus::ScreenTimeout
                     | SettingsFocus::Rotation
                     | SettingsFocus::EnergyMemory
                     | SettingsFocus::TimerMode
@@ -1028,6 +1069,8 @@ pub struct Input {
     pub recovery: RecoveryStatus,
     /// A held key from before the interruption cannot confirm a retry.
     pub release_keys: bool,
+    /// The backlight is off until the next key ([`ScreenIdle`]).
+    pub screen_off: bool,
     /// A probe's request is withdrawn until the charger has given PD up
     /// ([`Navigation::wait_for_pd_end`]).
     pub waiting: bool,
@@ -1975,6 +2018,10 @@ impl Navigation {
                 *item = cycle(&Item::ALL, index, forward);
             }
             Page::Settings(SettingsFocus::Brightness) => input.settings.step_brightness(forward),
+            Page::Settings(SettingsFocus::ScreenTimeout) => {
+                let timeout = &mut input.settings.screen_timeout;
+                *timeout = cycle(&ScreenTimeout::ALL, *timeout as usize, forward);
+            }
             Page::Settings(SettingsFocus::Rotation) => input.settings.step_rotation(forward),
             Page::Settings(SettingsFocus::EnergyMemory) => {
                 input.settings.step_energy_memory(forward)
@@ -2261,6 +2308,7 @@ impl Navigation {
             Page::Settings(SettingsFocus::Row(item)) => (
                 Page::Settings(match item {
                     Item::Brightness => SettingsFocus::Brightness,
+                    Item::ScreenTimeout => SettingsFocus::ScreenTimeout,
                     Item::Rotation => SettingsFocus::Rotation,
                     Item::EnergyMemory => SettingsFocus::EnergyMemory,
                     Item::TimerMode => SettingsFocus::TimerMode,

@@ -182,6 +182,7 @@ pub fn record_settings(
         SettingsFocus::Rotation => 0x81,
         SettingsFocus::EnergyMemory => 0x82,
         SettingsFocus::TimerMode => 0x83,
+        SettingsFocus::ScreenTimeout => 0x84,
         // Drawn by their own pages, not the settings list.
         _ => return,
     };
@@ -192,6 +193,7 @@ pub fn record_settings(
             .u8(settings.rotation as u8)
             .u8(settings.energy_memory as u8)
             .u8(settings.timer_mode as u8)
+            .u8(settings.screen_timeout as u8)
             .u32(calibration.zero_ua as u32)
             .u32(calibration.current_ppm as u32)
             .u32(calibration.voltage_ppm as u32)
