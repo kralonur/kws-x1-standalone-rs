@@ -1662,6 +1662,7 @@ impl Navigation {
     }
 
     /// Feed one sample; returns the input state and any PD session request.
+    #[inline(never)]
     pub fn update(&mut self, raw_pressed: u8) -> (Input, Option<PdCommand>) {
         if self.input.scan.is_cancelling_afc() {
             return (self.input, None);
@@ -2145,6 +2146,7 @@ impl Navigation {
         None
     }
 
+    #[inline(never)]
     fn ok(&mut self) -> Option<PdCommand> {
         if self.input.not_ready.is_some() && self.input.scan.can_skip() {
             return self.skip_to_pd(false);

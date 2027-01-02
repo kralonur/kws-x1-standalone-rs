@@ -101,6 +101,7 @@ pub fn can_scan_port(observation: &Observation) -> bool {
         && observation.spr.and_then(|spr| spr.peer_revision) == Some(3)
 }
 
+#[inline(never)]
 pub fn port_lines(observation: &Observation, section: u32, scan_pending: bool) -> Rows {
     let mut rows = [[b' '; SINK_PDO_COLUMNS]; 8];
     let Some(info) = partner(observation) else {

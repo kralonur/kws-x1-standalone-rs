@@ -178,6 +178,7 @@ impl Passive {
         decoded.mv = transaction.requested_mv().or(decoded.mv);
     }
 
+    #[inline(never)]
     pub fn update(
         &mut self,
         now_ms: u64,

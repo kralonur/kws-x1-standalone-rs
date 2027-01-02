@@ -173,6 +173,7 @@ pub struct Values {
 }
 
 impl Values {
+    #[inline(never)]
     pub fn new(kind: u8) -> Self {
         let mut raw = [0; VALUES_MAX];
         raw[0] = kind;

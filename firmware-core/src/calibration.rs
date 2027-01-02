@@ -41,6 +41,7 @@ pub struct Calibration {
 /// `value` scaled by `ppm` and divided by 1000, toward zero.
 /// The division is unsigned: the firmware already links unsigned 64-bit
 /// division, and signed division would add a routine it has no room for.
+#[inline(never)]
 fn scaled_milli(value: i64, ppm: i32) -> i64 {
     let gain = (PPM + i64::from(ppm)) as u64;
     let magnitude = (value.unsigned_abs() * gain / (PPM * 1000) as u64) as i64;

@@ -1007,14 +1007,20 @@ fn draw_view(
                     let interrupted = input.interrupted_scan.map(|checkpoint| {
                         pd::interrupted_scan_lines(checkpoint, reset_flags(), input)
                     });
-                    let sections = warning
-                        .into_iter()
-                        .chain((0..count).filter(|&i| Some(i) != warning));
+                    let notices = u32::from(interrupted.is_some());
                     ui::draw_detail(
                         canvas,
                         header,
                         detail,
-                        &mut interrupted.into_iter().chain(sections.map(|section| {
+                        &mut (0..notices + count).map(|index| {
+                            let Some(index) = index.checked_sub(notices) else {
+                                return interrupted.unwrap_or([[b' '; 24]; 8]);
+                            };
+                            let section = match warning {
+                                Some(first) if index == 0 => first,
+                                Some(first) if index <= first => index - 1,
+                                _ => index,
+                            };
                             if section < offer {
                                 restart.unwrap_or_else(|| {
                                     pd::partner_lines(&observation, section, scan_pending)
@@ -1053,7 +1059,7 @@ fn draw_view(
                                     scan_pending,
                                 )
                             }
-                        })),
+                        }),
                         if before_scan { 0 } else { top },
                         scrolling,
                         scan_pending

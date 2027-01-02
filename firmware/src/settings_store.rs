@@ -58,6 +58,7 @@ fn single_records(settings: Settings) -> [u32; SINGLES] {
 }
 
 /// A failed probe has a reason instead of a ratings group.
+#[inline(never)]
 fn scp_evidence(settings: Settings) -> Option<Result<Capabilities, Failure>> {
     match settings.scp_findings {
         Some(ScpFindings::Failed(error)) => Some(Err(error)),

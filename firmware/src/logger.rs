@@ -447,6 +447,7 @@ impl Writer {
         self.full = true;
         self.fail(message);
     }
+    #[inline(never)]
     fn fail(&mut self, message: &'static str) {
         discard_pd_capture();
         self.active = false;
@@ -497,6 +498,7 @@ fn sectors() -> [&'static [u8]; format::SECTORS] {
 }
 
 /// The export boot never spawns a Writer, so this snapshot stays immutable.
+#[inline(never)]
 pub fn export_disk() -> format::Disk<'static> {
     format::Disk::new(sectors())
 }

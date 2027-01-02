@@ -163,6 +163,7 @@ pub fn seal_snapshot(raw: &[u8], index: u32, out: &mut [u32; PD_BLOCK_WORDS]) ->
     seal(raw, index, 0, out)
 }
 /// Decompress one block's packed bytes.
+#[inline(never)]
 pub fn unpack<'b>(packed: &[u8], out: &'b mut [u8; PD_BLOCK + 1]) -> Option<&'b [u8]> {
     let config = heatshrink::Config::new(WINDOW_BITS, LOOKAHEAD_BITS).ok()?;
     // One spare byte: the decoder stops with an error on a full buffer.
@@ -555,6 +556,7 @@ pub struct DiskReader<'a> {
 }
 impl DiskReader<'_> {
     /// Read any logical block, reusing the last CSV position when possible.
+    #[inline(never)]
     pub fn read(&mut self, lba: u32, block: &mut [u8; BLOCK_BYTES]) {
         self.disk.read_block(lba, block, &mut self.cursor);
     }
@@ -970,6 +972,7 @@ impl<'a> Disk<'a> {
         }
     }
 }
+#[inline(never)]
 fn decimal(out: &mut [u8], mut n: u32) {
     for b in out.iter_mut().rev() {
         *b = b'0' + (n % 10) as u8;

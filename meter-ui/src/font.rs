@@ -198,6 +198,7 @@ impl Font {
     }
 
     /// How far `text` moves the pen.
+    #[inline(never)]
     pub(crate) fn width(&self, text: &str) -> i32 {
         let glyphs = text.chars().filter_map(|character| self.glyph(character));
         glyphs.map(|glyph| glyph.advance).sum()

@@ -369,6 +369,7 @@ pub fn cable_lines(
 /// Section `page` of the readable summary: one labelled item per row, the
 /// alt modes once the cable's SVID list is complete, then the maker's own
 /// name when the cable gave one.
+#[inline(never)]
 fn summary_lines(
     report: &firmware_core::pd_cable::CableReport,
     discovery: &firmware_core::pd_cable_modes::Discovery,

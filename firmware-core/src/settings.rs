@@ -717,6 +717,7 @@ pub struct Settings {
 }
 
 impl Default for Settings {
+    #[inline(never)]
     fn default() -> Self {
         Self {
             brightness: DEFAULT_BRIGHTNESS,
@@ -752,6 +753,7 @@ const LEGACY_SCREEN_MAX: u32 = 13;
 
 impl Settings {
     /// Restart into `boot`, opening on `resume`.
+    #[inline(never)]
     pub fn set_next_boot(&mut self, boot: NextBoot, resume: Option<Screen>) {
         self.next_boot = boot;
         self.scan_checkpoint = None;
@@ -771,6 +773,7 @@ impl Settings {
         self
     }
 
+    #[inline(never)]
     pub fn clear_findings(&mut self) {
         self.qc_findings = None;
         self.scp_findings = None;
@@ -883,6 +886,7 @@ impl Settings {
 
     /// Unpack a word from [`Self::encode`], with the default calibration;
     /// anything else is `None`.
+    #[inline(never)]
     pub fn decode(word: u32) -> Option<Self> {
         match word >> 24 {
             RECORD_TAG | LOG_ENABLED_TAG => {}
