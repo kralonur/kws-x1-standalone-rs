@@ -35,6 +35,22 @@ SECTIONS
   } > SRAM2
 } INSERT AFTER .uninit;
 
+/* An access spanning SRAMH and SRAM1 corrupts data (errata 2.2.1), and the
+ * compiler uses unaligned ones, so no static may cross 0x20000000. Start SRAM1
+ * with the two largest task pools; the rest of .bss must fit below. Being
+ * before __ebss, this section is zeroed with .bss.
+ */
+SECTIONS
+{
+  .bss_sram1 0x20000000 (NOLOAD) :
+  {
+    *(.bss.*7pd_task3run4POOL .bss.*10meter_task4POOL);
+    . = ALIGN(4);
+  } > RAM
+} INSERT AFTER .bss;
+ASSERT(ADDR(.bss) + SIZEOF(.bss) <= 0x20000000,
+       ".bss crosses the SRAMH/SRAM1 boundary: move another static to .bss_sram1");
+
 /* cortex-m-rt takes these from the location counter after .uninit, which is
  * now in SRAM2: keep the stack (and the unused heap start) in RAM. */
 _stack_end = __euninit;
