@@ -251,9 +251,9 @@ You can start a new recording without unplugging.
 
 ### Upgrading from older firmware
 
-Firmware v0.16.1 uses the same charging log format and storage area as
-v0.14.0 through v0.16.0. Use the current [Web Viewer](web-viewer.md) to
-see the new charger diagnostics in saved snapshots.
+Firmware v0.17.0 uses the same charging log format and storage area as
+v0.14.0 through v0.16.1. Use the current [Web Viewer](web-viewer.md) to
+open snapshots saved by this version.
 If you're upgrading from v0.13.x or earlier, the update can overwrite log
 data because the first of the six original log sectors now holds code.
 Firmware v0.14.0 and newer cannot export PD logs recorded before that change.
