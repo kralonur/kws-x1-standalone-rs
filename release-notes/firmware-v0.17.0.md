@@ -71,7 +71,6 @@ Charging log capacity is unchanged.
 <summary><strong>Validation and testing</strong></summary>
 
 - On one meter, 9, 15 and 20 V contracts displayed correctly with this code before the version number changed. The Charger, Ripple, Cable and PD pages also displayed correctly.
-- Peak stack use in that session was 11,800 of 48,688 bytes.
 - The PD passthrough fix was confirmed on experimental builds in [#94](https://github.com/kralonur/kws-x1-standalone-rs/issues/94).
 - Automated tests, formatting, strict Clippy checks, packaging, image audit and flasher dry run passed.
 
