@@ -426,9 +426,11 @@ reception is switched off again before the baseline is verified.
 Clock startup parks on HRC before changing PLL factors and verifies the final
 state before publishing frequencies. The display retains its initialization,
 window offsets and wire byte order. SRAM2 holds only the 64.8 KiB framebuffer;
-startup initializes it before tasks run. The stack stays in SRAMH/SRAM1, leaving
-SRAM3 unused. Stack high-water use is shown under
-**Info → System → Timing and Memory**.
+startup initializes it before tasks run. The stack stays in SRAM1, leaving SRAM3
+unused. No static crosses from SRAMH into SRAM1 at `0x20000000`: an access
+spanning the two corrupts data (errata 2.2.1). `memory.x` starts SRAM1 with the
+largest task pools and fails the build if the rest no longer fits below. Stack
+high-water use is shown under **Info → System → Timing and Memory**.
 
 The application starts at `0x10000`. Release code plus initialized data must
 fit below the footer descriptor at `0x433fc` (209916 bytes), enforced by the
