@@ -130,21 +130,38 @@ pub(super) fn missing_scp_rating(cap: Capabilities) -> Option<&'static str> {
     }
 }
 
+/// A section's rows, filled from the top; text past the last row or column
+/// is left out.
+struct Rows {
+    lines: Lines,
+    next: usize,
+}
+
+impl Rows {
+    fn new() -> Self {
+        Self {
+            lines: [[b' '; 24]; 8],
+            next: 0,
+        }
+    }
+
+    fn push(&mut self, text: &[u8]) {
+        if let Some(row) = self.lines.get_mut(self.next) {
+            for (cell, byte) in row.iter_mut().zip(text) {
+                *cell = *byte;
+            }
+            self.next += 1;
+        }
+    }
+}
+
 pub fn scp_charger_lines(
     findings: Option<ScpFindings>,
     ratings: Option<Capabilities>,
     status: Option<firmware_core::single_wire::Status>,
 ) -> Lines {
-    let mut rows = [[b' '; 24]; 8];
-    let mut row = 0;
-    let mut line = |text: &[u8]| {
-        if let Some(target) = rows.get_mut(row) {
-            for (cell, &byte) in target.iter_mut().zip(text) {
-                *cell = byte;
-            }
-            row += 1;
-        }
-    };
+    let mut rows = Rows::new();
+    let mut line = |text: &[u8]| rows.push(text);
     line(b"SUPERCHARGE (SCP)");
     match findings {
         Some(ScpFindings::Confirmed) => {
@@ -211,7 +228,7 @@ pub fn scp_charger_lines(
             line(b"NOT TESTED YET");
         }
     }
-    rows
+    rows.lines
 }
 
 /// The charger page's FCP section, after SCP's and laid out the same: the
@@ -222,16 +239,8 @@ pub fn fcp_charger_lines(
     adapter: Option<single_wire_protocols::fcp::Adapter>,
     status: Option<firmware_core::single_wire::Status>,
 ) -> Lines {
-    let mut rows = [[b' '; 24]; 8];
-    let mut row = 0;
-    let mut line = |text: &[u8]| {
-        if let Some(target) = rows.get_mut(row) {
-            for (cell, &byte) in target.iter_mut().zip(text) {
-                *cell = byte;
-            }
-            row += 1;
-        }
-    };
+    let mut rows = Rows::new();
+    let mut line = |text: &[u8]| rows.push(text);
     line(b"FAST CHARGE (FCP)");
     let failure = match status {
         Some(firmware_core::single_wire::Status::Failed(error)) => Some(single_wire_error(error)),
@@ -282,7 +291,7 @@ pub fn fcp_charger_lines(
         }
         None => line(b"NOT TESTED YET"),
     }
-    rows
+    rows.lines
 }
 
 /// The charger page's AFC detection and any measured voltage checks.
@@ -290,16 +299,8 @@ pub fn afc_charger_lines(
     findings: Option<AfcFindings>,
     status: Option<firmware_core::single_wire::Status>,
 ) -> Lines {
-    let mut rows = [[b' '; 24]; 8];
-    let mut row = 0;
-    let mut line = |text: &[u8]| {
-        if let Some(target) = rows.get_mut(row) {
-            for (cell, &byte) in target.iter_mut().zip(text) {
-                *cell = byte;
-            }
-            row += 1;
-        }
-    };
+    let mut rows = Rows::new();
+    let mut line = |text: &[u8]| rows.push(text);
     line(b"SAMSUNG AFC");
     let failure = match status {
         Some(firmware_core::single_wire::Status::Failed(error)) => Some(single_wire_error(error)),
@@ -315,7 +316,7 @@ pub fn afc_charger_lines(
                 line(b"UNPLUG AND RECONNECT");
                 // Back can cancel before the initial exchange has completed.
                 if report.v9 == VoltageCheck::NotTested {
-                    return rows;
+                    return rows.lines;
                 }
             }
             line(b"AFC DETECTED");
@@ -330,7 +331,7 @@ pub fn afc_charger_lines(
                     line(Label::from_text(prefix).push(result).as_str().as_bytes());
                 }
                 if report.restore_failed {
-                    return rows;
+                    return rows.lines;
                 }
             } else {
                 line(b"9V/12V NOT TESTED");
@@ -351,7 +352,7 @@ pub fn afc_charger_lines(
         }
         None => line(b"NOT TESTED YET"),
     }
-    rows
+    rows.lines
 }
 
 /// The Quick Charge 3.0 step range, from 3.6 V to the class maximum, e.g.
@@ -406,14 +407,8 @@ pub fn qc_charger_lines(
     section: u32,
     scan_pending: bool,
 ) -> Lines {
-    let mut rows = [[b' '; 24]; 8];
-    let mut row = 0;
-    let mut line = |text: &[u8]| {
-        for (cell, &byte) in rows[row].iter_mut().zip(text) {
-            *cell = byte.to_ascii_uppercase();
-        }
-        row += 1;
-    };
+    let mut rows = Rows::new();
+    let mut line = |text: &[u8]| rows.push(text);
     match findings {
         Some(QcFindings::Detected(report)) if section == 0 => {
             line(b"QUICK CHARGE 2.0");
@@ -481,5 +476,5 @@ pub fn qc_charger_lines(
             }
         }
     }
-    rows
+    rows.lines
 }

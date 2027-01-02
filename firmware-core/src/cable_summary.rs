@@ -86,6 +86,7 @@ impl Summary {
 
 /// The items, or `None` without a valid cable identity. A layout that cannot
 /// be decoded still gives its type, VID/PID and certification ID.
+#[inline(never)]
 pub fn summary(report: &CableReport) -> Option<Summary> {
     if report.status != CableStatus::Identity {
         return None;

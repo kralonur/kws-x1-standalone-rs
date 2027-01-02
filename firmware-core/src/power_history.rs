@@ -182,6 +182,7 @@ impl History {
         (start..self.head + SECONDS).map(|i| self.slot(i % SECONDS))
     }
 
+    #[inline(never)]
     fn slot(&self, i: usize) -> Option<Sample> {
         let mask = 1 << (i % WORD_BITS);
         (self.present[i / WORD_BITS] & mask != 0).then_some(self.samples[i])

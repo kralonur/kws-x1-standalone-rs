@@ -136,6 +136,7 @@ impl Probe {
         self.inner.stage()
     }
 
+    #[inline(never)]
     pub fn poll(&mut self, now_ms: u64, mv: u16) -> Option<Action> {
         if let Stage::Fixed(voltage) = self.stage() {
             let target = voltage.millivolts();

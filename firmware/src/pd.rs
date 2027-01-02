@@ -902,6 +902,7 @@ fn sniff_lines(sniff: &SniffObservation) -> [[u8; 24]; 8] {
 /// Sink startup, after `lines`: both CC samples (STATUS0: BC_LVL in bits
 /// 1:0, ACTIVITY 0x40) and, when both carried Rp, the line the listen chose
 /// and the packets it heard for the partner (SOP) and for a cable (SOP'/'').
+#[inline(never)]
 pub fn startup_lines(observation: &Observation) -> Option<[[u8; 24]; 8]> {
     let cc = observation
         .cc_status
@@ -1348,7 +1349,8 @@ fn put(row: &mut [u8], text: &[u8]) {
 fn hex8(row: &mut [u8; 24], offset: usize, value: u8) {
     crate::render::hex(row, offset, 2, value.into());
 }
-fn hex<const N: usize>(row: &mut [u8; N], offset: usize, value: u16) {
+#[inline(never)]
+fn hex(row: &mut [u8], offset: usize, value: u16) {
     crate::render::hex(row, offset, 4, value.into());
 }
 

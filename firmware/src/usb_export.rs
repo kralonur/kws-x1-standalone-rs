@@ -324,6 +324,7 @@ fn be32(bytes: &[u8], offset: usize) -> u32 {
 const USB_ID: UsbVidPid = UsbVidPid(0x16c0, 0x27df);
 
 /// Call only in export boot, with USB pins unclaimed and the output disconnected.
+#[inline(never)]
 pub unsafe fn run(hclk: u32, disk: Disk<'_>) {
     use hc32f460_hal::gpio::{AnalogPin, Port};
     // SAFETY: the USB PHY exclusively owns these dedicated pads.
