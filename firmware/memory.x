@@ -78,6 +78,9 @@ SECTIONS
     *(.rodata.*_10pd_inspect* .rodata.*_11pd_protocol* .rodata.*_7pd_sink* .rodata.*_10pd_message* .rodata.*_6pd_phy* .rodata.*_10fusb302_pd* .rodata.*_14fusb302_driver* .rodata.*_8firmware7pd_task* .rodata.*_8microfft* .rodata.*_11qc_protocol* .rodata.*_21single_wire_protocols*);
     /* Page snapshots run only after the upper check. */
     *(.text.*_13firmware_core8snapshot* .text.*_8firmware6logger8snapshot* .text.*_8meter_ui6logger10draw_toast* .text.*_8meter_ui6record* .text.*_8meter_ui6values*);
+    /* The charger's PD details and the ripple screen, moved here to free
+     * main flash. Only the meter task draws them, also after that check. */
+    *(.text.*_8firmware2pd7partner* .text.*_8meter_ui6ripple11draw_ripple*);
     . = ALIGN(4);
     __eupper = .;
     /* Logger builds reserve the erase sectors starting at LOGGER_UPPER_END. */

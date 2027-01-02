@@ -445,8 +445,9 @@ erase range `[0x10000, 0x44000)`. Bootloader and settings regions remain outside
 that range. The generated layout passed batch checks and final bootloader
 verification on Linux.
 
-The PD stack, protocol crates and FFT tables run outside the bootloader's
-erase range. Upper code starts at `0x44000` and ends before `0x64000`.
+The PD stack, protocol crates, FFT tables, and the drawing code for the
+charger's PD details and the ripple screen run outside the bootloader's erase
+range. Upper code starts at `0x44000` and ends before `0x64000`.
 On first boot the unpacker runs from RAM
 with interrupts disabled. In a standalone image it checks both compressed
 streams' lengths and hashes before writing the upper region. In a two-stage
